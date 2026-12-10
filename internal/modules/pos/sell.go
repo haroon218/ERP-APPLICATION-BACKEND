@@ -1,0 +1,662 @@
+package pos
+
+import (
+	"context"
+	"encoding/json"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/erp/erp/internal/modules/mfg"
+	"github.com/erp/erp/internal/modules/sales"
+	"github.com/erp/erp/internal/platform/audit"
+	"github.com/erp/erp/internal/platform/auth"
+	"github.com/erp/erp/internal/platform/tenancy"
+	"github.com/erp/erp/internal/shared/apperr"
+	"github.com/erp/erp/internal/shared/dec"
+	"github.com/erp/erp/internal/shared/ids"
+)
+
+// ---------------------------------------------------------------------------------------------
+// Item lookup
+
+// LookupResult is what the register needs to add a scanned item to the cart.
+type LookupResult struct {
+	ItemID      uuid.UUID   `json:"item_id"`
+	Code        string      `json:"code"`
+	Name        string      `json:"name"`
+	ItemType    string      `json:"item_type"`
+	Status      string      `json:"status"`
+	Barcode     string      `json:"barcode"`
+	UomID       uuid.UUID   `json:"uom_id"` // the unit the barcode stands for (base unit when none)
+	UomCode     string      `json:"uom"`
+	Factor      dec.Decimal `json:"factor"` // base units in one of UomID
+	BaseUomCode string      `json:"base_uom"`
+	Price       dec.Decimal `json:"price"` // price of one UomID
+	MinPrice    dec.Decimal `json:"min_price"`
+	Stock       dec.Decimal `json:"stock"` // available, in the base unit, in the terminal's warehouse
+}
+
+// Lookup finds an item by barcode (or by item code when no barcode matches) and returns its price
+// and available stock in the terminal's warehouse, in one indexed query: item_barcodes is unique on
+// (tenant, company, barcode), items on (tenant, company, code), stock_balances is keyed by item.
+// A virtual combo has no stock of its own: its stock is what its components allow.
+func (s *Service) Lookup(ctx context.Context, terminalID uuid.UUID, code string) (LookupResult, error) {
+	var out LookupResult
+	if code == "" {
+		return out, apperr.Validation("code_required", "scan a barcode or type an item code")
+	}
+	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		id, err := who(ctx)
+		if err != nil {
+			return err
+		}
+		var warehouseID uuid.UUID
+		var minPrice *dec.Decimal
+		err = tx.QueryRow(ctx, `
+			WITH hit AS (
+				SELECT b.item_id, b.uom_id, b.barcode, 1 AS prio FROM inventory.item_barcodes b WHERE b.company_id = $1 AND b.barcode = $2
+				UNION ALL
+				SELECT i.id, NULL::uuid, NULL::text, 2 FROM inventory.items i WHERE i.company_id = $1 AND i.code = $2 AND i.deleted_at IS NULL
+				ORDER BY prio LIMIT 1
+			)
+			SELECT i.id, i.code, i.name, i.item_type, i.status, coalesce(hit.barcode, ''), u.id, u.code, coalesce(iu.factor, 1), bu.code,
+				coalesce(iu.sale_price, i.sale_price * coalesce(iu.factor, 1)), i.min_price, t.warehouse_id,
+				coalesce((SELECT sum(sb.qty) FROM inventory.stock_balances sb
+				          WHERE sb.company_id = $1 AND sb.item_id = i.id AND sb.warehouse_id = t.warehouse_id AND sb.state = 'available'), 0)
+			FROM hit
+			JOIN inventory.items i ON i.id = hit.item_id
+			JOIN pos.terminals t ON t.id = $3 AND t.company_id = $1
+			JOIN inventory.uoms bu ON bu.id = i.base_uom_id
+			JOIN inventory.uoms u ON u.id = coalesce(hit.uom_id, i.base_uom_id)
+			LEFT JOIN inventory.item_uoms iu ON iu.item_id = i.id AND iu.uom_id = hit.uom_id`,
+			id.CompanyID, code, terminalID).
+			Scan(&out.ItemID, &out.Code, &out.Name, &out.ItemType, &out.Status, &out.Barcode, &out.UomID, &out.UomCode, &out.Factor,
+				&out.BaseUomCode, &out.Price, &minPrice, &warehouseID, &out.Stock)
+		if err == pgx.ErrNoRows {
+			return apperr.NotFound("item with this barcode")
+		}
+		if err != nil {
+			return err
+		}
+		if minPrice != nil {
+			out.MinPrice = *minPrice
+		}
+		out.Price = dec.Cost(out.Price)
+		if out.ItemType == "combo" {
+			if out.Stock, err = mfg.ComboAvailable(ctx, tx, id.CompanyID, out.ItemID, warehouseID); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	return out, err
+}
+
+// ---------------------------------------------------------------------------------------------
+// Selling
+
+// SaleInput is a receipt rung up at a register.
+//
+// Tenders are what the customer hands over. Card, wallet, bank and cheque amounts are taken as
+// given. Cash is the amount received: the receipt takes what is still due after the other tenders
+// and the rest is change. With a named customer anything not paid goes on credit to the khata.
+type SaleInput struct {
+	ShiftID        uuid.UUID        `json:"shift_id"`
+	CustomerID     uuid.UUID        `json:"customer_id"`
+	SalespersonID  uuid.UUID        `json:"salesperson_id"`
+	Date           string           `json:"date"` // default: the shift's business date
+	DueDate        string           `json:"due_date"`
+	Lines          []sales.SaleLine `json:"lines"`
+	Tenders        []sales.Tender   `json:"tenders"`
+	OverrideCredit bool             `json:"override_credit"`
+	Notes          string           `json:"notes"`
+	// ClientUUID is the receipt id made by the register; the same id posts once (offline replay).
+	ClientUUID uuid.UUID  `json:"client_uuid"`
+	OfflineAt  *time.Time `json:"offline_at"`
+}
+
+// SaleResult is the posted receipt with the cash received and the change.
+type SaleResult struct {
+	sales.SaleResult
+	ShiftID      uuid.UUID   `json:"shift_id"`
+	TerminalID   uuid.UUID   `json:"terminal_id"`
+	CashReceived dec.Decimal `json:"cash_received"`
+	ChangeDue    dec.Decimal `json:"change_due"`
+	// Status is "accepted", or "duplicate" when ClientUUID was already posted.
+	Status string `json:"status"`
+}
+
+type sellOpts struct {
+	offline bool // offline sync: a closed shift still takes the receipt, flagged "shift_closed"
+}
+
+// Sell posts a receipt in one transaction.
+func (s *Service) Sell(ctx context.Context, in SaleInput) (SaleResult, error) {
+	var out SaleResult
+	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		out, err = s.sellTx(ctx, tx, in, sellOpts{})
+		return err
+	})
+	return out, err
+}
+
+func isCash(method string) bool { return method == "cash" || method == "" }
+
+func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellOpts) (SaleResult, error) {
+	var out SaleResult
+	id, err := who(ctx)
+	if err != nil {
+		return out, err
+	}
+	if in.ShiftID == uuid.Nil {
+		return out, apperr.Validation("shift_required", "a receipt belongs to an open shift")
+	}
+
+	// Replay: the same receipt id returns what was posted the first time.
+	if in.ClientUUID != uuid.Nil {
+		var invoiceID uuid.UUID
+		err := tx.QueryRow(ctx, `SELECT id FROM sales.invoices WHERE company_id = $1 AND client_uuid = $2`, id.CompanyID, in.ClientUUID).Scan(&invoiceID)
+		if err == nil {
+			return s.replay(ctx, tx, invoiceID, in)
+		}
+		if err != pgx.ErrNoRows {
+			return out, err
+		}
+	}
+
+	sh, err := lockShift(ctx, tx, id.CompanyID, in.ShiftID, "FOR SHARE")
+	if err != nil {
+		return out, err
+	}
+	var warnings []string
+	if sh.Status != "open" {
+		if !opt.offline {
+			return out, requireOpen(sh)
+		}
+		warnings = append(warnings, "shift_closed")
+	}
+	var warehouseID uuid.UUID
+	var maxDisc *dec.Decimal
+	if err := tx.QueryRow(ctx, `SELECT warehouse_id, max_line_discount_pct FROM pos.terminals WHERE id = $1`, sh.TerminalID).Scan(&warehouseID, &maxDisc); err != nil {
+		return out, err
+	}
+
+	// Tenders.
+	cashReceived, nonCashSum := dec.Zero, dec.Zero
+	exactCash := false // a cash tender without an amount: the customer pays the rest in cash, no change
+	var nonCash []sales.Tender
+	for i, t := range in.Tenders {
+		switch t.Method {
+		case "", "cash", "card", "wallet", "bank", "cheque":
+		default:
+			return out, apperr.Validation("bad_payment_method", "tender %d: unknown payment method %q", i+1, t.Method)
+		}
+		amt := dec.Money(t.Amount)
+		if amt.IsNegative() {
+			return out, apperr.Validation("bad_amount", "tender %d: the amount cannot be negative", i+1)
+		}
+		if isCash(t.Method) {
+			if amt.IsZero() {
+				exactCash = true
+			}
+			cashReceived = cashReceived.Add(amt)
+			continue
+		}
+		if !amt.IsPositive() {
+			return out, apperr.Validation("amount_required", "tender %d: enter the %s amount", i+1, t.Method)
+		}
+		nonCash = append(nonCash, sales.Tender{Method: t.Method, Amount: amt, Reference: t.Reference})
+		nonCashSum = nonCashSum.Add(amt)
+	}
+
+	date := in.Date
+	if date == "" {
+		date = sh.BusinessDate.Format("2006-01-02")
+	}
+	base := sales.SaleInput{
+		CompanyID: id.CompanyID, Kind: "pos", CustomerID: in.CustomerID, WarehouseID: warehouseID, SalespersonID: in.SalespersonID,
+		ShiftID: sh.ID, DocDate: date, DueDateStr: in.DueDate, Lines: in.Lines, OverrideCredit: in.OverrideCredit, Notes: in.Notes,
+		ClientUUID: in.ClientUUID, OfflineAt: in.OfflineAt,
+	}
+	// A cash tender of zero tells the sales module to take whatever is still due.
+	withCashRest := append(append([]sales.Tender{}, nonCash...), sales.Tender{Method: "cash"})
+
+	var res sales.SaleResult
+	cashUsed := dec.Zero
+	switch {
+	case exactCash:
+		base.Payments = withCashRest
+		if res, err = s.Sales.CreateSaleTx(ctx, tx, base); err != nil {
+			return out, err
+		}
+		cashUsed = res.Total.Sub(nonCashSum)
+		if cashUsed.IsNegative() {
+			cashUsed = dec.Zero
+		}
+		if cashUsed.GreaterThan(cashReceived) {
+			cashReceived = cashUsed
+		}
+	case !cashReceived.IsPositive():
+		base.Payments = nonCash
+		if res, err = s.Sales.CreateSaleTx(ctx, tx, base); err != nil {
+			return out, err
+		}
+	case in.CustomerID == uuid.Nil:
+		// Walk-in: cash covers the rest of the bill; the difference is change.
+		base.Payments = withCashRest
+		if res, err = s.Sales.CreateSaleTx(ctx, tx, base); err != nil {
+			return out, err
+		}
+		cashUsed = res.Total.Sub(nonCashSum)
+		if cashUsed.GreaterThan(cashReceived) {
+			return out, apperr.Validation("insufficient_payment", "the bill is %s: %s more is needed", res.Total.StringFixed(2), cashUsed.Sub(cashReceived).StringFixed(2))
+		}
+	default:
+		// Named customer: price the receipt inside a savepoint to learn its total, then post it with
+		// the cash that is actually kept. The rest of the bill goes on credit.
+		sp, err := tx.Begin(ctx)
+		if err != nil {
+			return out, err
+		}
+		probeIn := base
+		probeIn.Payments = withCashRest
+		probe, err := s.Sales.CreateSaleTx(ctx, sp, probeIn)
+		if rbErr := sp.Rollback(ctx); rbErr != nil && err == nil {
+			err = rbErr
+		}
+		if err != nil {
+			return out, err
+		}
+		due := probe.Total.Sub(nonCashSum)
+		if due.IsNegative() {
+			due = dec.Zero
+		}
+		cashUsed = cashReceived
+		if cashUsed.GreaterThan(due) {
+			cashUsed = due
+		}
+		base.Payments = nonCash
+		if cashUsed.IsPositive() {
+			base.Payments = append(append([]sales.Tender{}, nonCash...), sales.Tender{Method: "cash", Amount: cashUsed})
+		}
+		if res, err = s.Sales.CreateSaleTx(ctx, tx, base); err != nil {
+			return out, err
+		}
+	}
+
+	// Line discounts above the terminal's limit need a supervisor's permission.
+	if maxDisc != nil {
+		for i, l := range in.Lines {
+			if !l.Discount.IsPositive() || i >= len(res.Lines) {
+				continue
+			}
+			gross := res.Lines[i].LineTotal.Add(dec.Money(l.Discount))
+			if gross.IsPositive() && dec.Div(l.Discount.Mul(dec.I(100)), gross).GreaterThan(*maxDisc) {
+				if err := auth.Check(ctx, PermDiscountOverride); err != nil {
+					return out, apperr.Forbidden("discount_over_limit", "line %d: a discount over %s%% needs a supervisor", i+1, maxDisc.String())
+				}
+				if err := audit.Write(ctx, tx, sales.SrcInvoice, res.ID, audit.ActionOverride, nil, map[string]any{
+					"line": i + 1, "discount": l.Discount.String(), "limit_pct": maxDisc.String(),
+				}); err != nil {
+					return out, err
+				}
+			}
+		}
+	}
+
+	change := cashReceived.Sub(cashUsed)
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO pos.receipts (invoice_id, tenant_id, company_id, shift_id, terminal_id, cash_received, change_due, offline)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		res.ID, id.TenantID, id.CompanyID, sh.ID, sh.TerminalID, cashReceived, change, opt.offline || in.OfflineAt != nil); err != nil {
+		return out, err
+	}
+	if len(warnings) > 0 {
+		res.Warnings = append(res.Warnings, warnings...)
+		conflicts, _ := json.Marshal(warnings)
+		if _, err := tx.Exec(ctx, `UPDATE sales.invoices SET sync_conflicts = $2 WHERE id = $1`, res.ID, conflicts); err != nil {
+			return out, err
+		}
+	}
+	return SaleResult{SaleResult: res, ShiftID: sh.ID, TerminalID: sh.TerminalID, CashReceived: cashReceived, ChangeDue: change, Status: "accepted"}, nil
+}
+
+// replay returns a receipt that was already posted.
+func (s *Service) replay(ctx context.Context, tx pgx.Tx, invoiceID uuid.UUID, in SaleInput) (SaleResult, error) {
+	var out SaleResult
+	inv, err := s.Sales.GetInvoice(ctx, invoiceID)
+	if err != nil {
+		return out, err
+	}
+	res := sales.SaleResult{ID: inv.ID, DocNo: inv.DocNo, Kind: inv.Kind, Date: inv.Date, CustomerID: inv.CustomerID, Subtotal: inv.Subtotal,
+		Discount: inv.Discount, Rounding: inv.Rounding, Total: inv.Total, Paid: inv.Paid, Credit: inv.Credit, CostTotal: inv.CostTotal,
+		Profit: inv.Profit, DueDate: inv.DueDate, BelowCost: inv.BelowCost, JournalID: inv.JournalID, Replayed: true}
+	for _, l := range inv.Lines {
+		res.Lines = append(res.Lines, sales.SaleLineResult{ID: l.ID, ItemID: l.ItemID, LotID: l.LotID, Qty: l.Qty, Qty2: l.Qty2, UnitPrice: l.UnitPrice,
+			LineTotal: l.LineTotal, UnitCost: l.UnitCost, CostTotal: l.CostTotal, Profit: l.Profit, BelowCost: l.BelowCost})
+	}
+	out = SaleResult{SaleResult: res, Status: "duplicate"}
+	var shiftID, terminalID *uuid.UUID
+	err = tx.QueryRow(ctx, `SELECT shift_id, terminal_id, cash_received, change_due FROM pos.receipts WHERE invoice_id = $1`, invoiceID).
+		Scan(&shiftID, &terminalID, &out.CashReceived, &out.ChangeDue)
+	if err != nil && err != pgx.ErrNoRows {
+		return out, err
+	}
+	out.ShiftID, out.TerminalID = deref(shiftID), deref(terminalID)
+	return out, nil
+}
+
+// ---------------------------------------------------------------------------------------------
+// Voids
+
+// VoidInput cancels a receipt of the current shift.
+type VoidInput struct {
+	InvoiceID uuid.UUID `json:"-"`
+	Reason    string    `json:"reason"`
+}
+
+// Void cancels a receipt taken in a shift that is still open: stock comes back at its cost, the
+// journal is reversed (for a walk-in sale that includes the money handed back). Nothing is deleted.
+func (s *Service) Void(ctx context.Context, in VoidInput) error {
+	if in.Reason == "" {
+		return apperr.Validation("reason_required", "say why the receipt is voided")
+	}
+	return tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		id, err := who(ctx)
+		if err != nil {
+			return err
+		}
+		var shiftID uuid.UUID
+		err = tx.QueryRow(ctx, `SELECT shift_id FROM pos.receipts WHERE invoice_id = $1 AND company_id = $2`, in.InvoiceID, id.CompanyID).Scan(&shiftID)
+		if err == pgx.ErrNoRows {
+			return apperr.NotFound("POS receipt")
+		}
+		if err != nil {
+			return err
+		}
+		sh, err := lockShift(ctx, tx, id.CompanyID, shiftID, "FOR SHARE")
+		if err != nil {
+			return err
+		}
+		if sh.Status != "open" {
+			return apperr.Conflict("shift_closed", "only receipts of the open shift can be voided; take a return instead")
+		}
+		if err := s.Sales.CancelInvoice(ctx, sales.CancelInput{CompanyID: id.CompanyID, InvoiceID: in.InvoiceID, Date: sh.BusinessDate, Reason: "POS void: " + in.Reason}); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO pos.voids (invoice_id, tenant_id, company_id, shift_id, reason, voided_by) VALUES ($1, $2, $3, $4, $5, $6)`,
+			in.InvoiceID, id.TenantID, id.CompanyID, sh.ID, in.Reason, nullUUID(id.UserID)); err != nil {
+			return err
+		}
+		return record(ctx, tx, SrcReceipt, in.InvoiceID, audit.ActionCancel, EventReceiptVoided, map[string]any{
+			"invoice_id": in.InvoiceID, "shift_id": sh.ID, "reason": in.Reason,
+		})
+	})
+}
+
+// ---------------------------------------------------------------------------------------------
+// Returns
+
+// ReturnLine is part of a receipt line coming back. Give the line by id or by its number on the
+// receipt. Qty is in the item's base unit.
+type ReturnLine struct {
+	InvoiceLineID uuid.UUID   `json:"invoice_line_id"`
+	LineNo        int         `json:"line_no"`
+	Qty           dec.Decimal `json:"qty"`
+}
+
+// ReturnInput is a return at the counter against a receipt.
+type ReturnInput struct {
+	ShiftID   uuid.UUID    `json:"shift_id"`
+	ReceiptNo string       `json:"receipt_no"` // the receipt's doc_no, as printed
+	InvoiceID uuid.UUID    `json:"invoice_id"`
+	Lines     []ReturnLine `json:"lines"`
+	// RefundMethod: walk-in receipts are refunded in cash by default; a customer's receipt keeps the
+	// credit on the account unless "cash" or "bank" is chosen.
+	RefundMethod string `json:"refund_method"`
+	ToState      string `json:"to_state"`
+	Reason       string `json:"reason"`
+}
+
+// ReturnResult is the posted return and how it was settled.
+type ReturnResult struct {
+	sales.ReturnResult
+	ShiftID      uuid.UUID `json:"shift_id"`
+	InvoiceID    uuid.UUID `json:"invoice_id"`
+	RefundMethod string    `json:"refund_method"`
+}
+
+// Return takes goods back against a receipt in an open shift. Stock comes back at the cost it was
+// sold at; a cash refund comes out of the drawer, so it cannot exceed the cash expected in it.
+func (s *Service) Return(ctx context.Context, in ReturnInput) (ReturnResult, error) {
+	var out ReturnResult
+	if len(in.Lines) == 0 {
+		return out, apperr.Validation("no_lines", "choose at least one line to return")
+	}
+	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		id, err := who(ctx)
+		if err != nil {
+			return err
+		}
+		sh, err := lockShift(ctx, tx, id.CompanyID, in.ShiftID, "FOR SHARE")
+		if err != nil {
+			return err
+		}
+		if err := requireOpen(sh); err != nil {
+			return err
+		}
+		invoiceID := in.InvoiceID
+		if invoiceID == uuid.Nil {
+			if in.ReceiptNo == "" {
+				return apperr.Validation("receipt_required", "scan the receipt or type its number")
+			}
+			err := tx.QueryRow(ctx, `SELECT id FROM sales.invoices WHERE company_id = $1 AND doc_no = $2`, id.CompanyID, in.ReceiptNo).Scan(&invoiceID)
+			if err == pgx.ErrNoRows {
+				return apperr.NotFound("receipt " + in.ReceiptNo)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		var customerID *uuid.UUID
+		err = tx.QueryRow(ctx, `SELECT customer_id FROM sales.invoices WHERE id = $1 AND company_id = $2`, invoiceID, id.CompanyID).Scan(&customerID)
+		if err == pgx.ErrNoRows {
+			return apperr.NotFound("receipt")
+		}
+		if err != nil {
+			return err
+		}
+		lines := make([]sales.ReturnLine, len(in.Lines))
+		for i, l := range in.Lines {
+			lineID := l.InvoiceLineID
+			if lineID == uuid.Nil {
+				err := tx.QueryRow(ctx, `SELECT id FROM sales.invoice_lines WHERE invoice_id = $1 AND line_no = $2`, invoiceID, l.LineNo).Scan(&lineID)
+				if err == pgx.ErrNoRows {
+					return apperr.Validation("line_not_found", "line %d is not on this receipt", l.LineNo)
+				}
+				if err != nil {
+					return err
+				}
+			}
+			lines[i] = sales.ReturnLine{InvoiceLineID: lineID, Qty: l.Qty}
+		}
+		method := in.RefundMethod
+		if method == "" && customerID == nil {
+			method = "cash"
+		}
+		rep, err := report(ctx, tx, sh, "x")
+		if err != nil {
+			return err
+		}
+		res, err := s.Sales.CreateReturn(ctx, sales.ReturnInput{
+			CompanyID: id.CompanyID, InvoiceID: invoiceID, Date: sh.BusinessDate, Lines: lines, RefundMethod: method, ToState: in.ToState, Reason: in.Reason,
+		})
+		if err != nil {
+			return err
+		}
+		if !res.Refunded.IsPositive() {
+			method = "credit_account"
+		} else if method == "" || method == "credit_account" {
+			method = "cash"
+		}
+		if method == "cash" && res.Refunded.GreaterThan(rep.ExpectedCash) {
+			return apperr.Conflict("insufficient_cash", "the drawer should hold %s; a cash refund of %s is not possible", rep.ExpectedCash.StringFixed(2), res.Refunded.StringFixed(2))
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO pos.shift_returns (return_id, tenant_id, company_id, shift_id, invoice_id, refund_method, total, refunded)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+			res.ID, id.TenantID, id.CompanyID, sh.ID, invoiceID, method, res.Total, res.Refunded); err != nil {
+			return err
+		}
+		out = ReturnResult{ReturnResult: res, ShiftID: sh.ID, InvoiceID: invoiceID, RefundMethod: method}
+		return record(ctx, tx, SrcShift, sh.ID, audit.ActionPost, EventReturnTaken, map[string]any{
+			"return_id": res.ID, "shift_id": sh.ID, "invoice_id": invoiceID, "refund_method": method, "refunded": res.Refunded.String(),
+		})
+	})
+	return out, err
+}
+
+// ---------------------------------------------------------------------------------------------
+// Held carts
+
+// HoldInput parks a cart on a terminal. Cart is the register's own cart document.
+type HoldInput struct {
+	TerminalID uuid.UUID       `json:"terminal_id"`
+	ShiftID    uuid.UUID       `json:"shift_id"`
+	CustomerID uuid.UUID       `json:"customer_id"`
+	TableID    uuid.UUID       `json:"table_id"`
+	Label      string          `json:"label"`
+	Cart       json.RawMessage `json:"cart"`
+}
+
+// HeldCart is a parked cart.
+type HeldCart struct {
+	ID         uuid.UUID       `json:"id"`
+	TerminalID uuid.UUID       `json:"terminal_id"`
+	ShiftID    *uuid.UUID      `json:"shift_id"`
+	CustomerID *uuid.UUID      `json:"customer_id"`
+	TableID    *uuid.UUID      `json:"table_id"`
+	Label      string          `json:"label"`
+	Cart       json.RawMessage `json:"cart"`
+	Status     string          `json:"status"`
+	CreatedAt  time.Time       `json:"created_at"`
+	CreatedBy  *uuid.UUID      `json:"created_by"`
+}
+
+const heldCols = `id, terminal_id, shift_id, customer_id, table_id, label, cart, status, created_at, created_by`
+
+func scanHeld(row pgx.Row) (HeldCart, error) {
+	var h HeldCart
+	var cart []byte
+	err := row.Scan(&h.ID, &h.TerminalID, &h.ShiftID, &h.CustomerID, &h.TableID, &h.Label, &cart, &h.Status, &h.CreatedAt, &h.CreatedBy)
+	h.Cart = cart
+	return h, err
+}
+
+// Hold parks a cart. Held carts reserve no stock; recalling one re-prices it at the register.
+func (s *Service) Hold(ctx context.Context, in HoldInput) (HeldCart, error) {
+	var out HeldCart
+	if len(in.Cart) == 0 || string(in.Cart) == "null" {
+		return out, apperr.Validation("cart_required", "there is nothing to hold")
+	}
+	var probe any
+	if err := json.Unmarshal(in.Cart, &probe); err != nil {
+		return out, apperr.Validation("bad_cart", "the cart must be JSON")
+	}
+	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		id, err := who(ctx)
+		if err != nil {
+			return err
+		}
+		var n int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM pos.terminals WHERE id = $1 AND company_id = $2`, in.TerminalID, id.CompanyID).Scan(&n); err != nil {
+			return err
+		}
+		if n == 0 {
+			return apperr.NotFound("terminal")
+		}
+		cartID := ids.New()
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO pos.held_carts (id, tenant_id, company_id, terminal_id, shift_id, table_id, label, customer_id, cart, created_by)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			cartID, id.TenantID, id.CompanyID, in.TerminalID, nullUUID(in.ShiftID), nullUUID(in.TableID), in.Label, nullUUID(in.CustomerID),
+			[]byte(in.Cart), nullUUID(id.UserID)); err != nil {
+			return err
+		}
+		if out, err = scanHeld(tx.QueryRow(ctx, `SELECT `+heldCols+` FROM pos.held_carts WHERE id = $1`, cartID)); err != nil {
+			return err
+		}
+		return record(ctx, tx, SrcHeldCart, cartID, audit.ActionCreate, EventCartHeld, map[string]any{"held_cart_id": cartID, "terminal_id": in.TerminalID, "label": in.Label})
+	})
+	return out, err
+}
+
+// ListHeld returns the carts parked on a terminal, oldest first.
+func (s *Service) ListHeld(ctx context.Context, terminalID uuid.UUID) ([]HeldCart, error) {
+	out := []HeldCart{}
+	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		id, err := who(ctx)
+		if err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `SELECT `+heldCols+` FROM pos.held_carts WHERE company_id = $1 AND terminal_id = $2 AND status = 'held' ORDER BY created_at, id LIMIT 200`,
+			id.CompanyID, terminalID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			h, err := scanHeld(rows)
+			if err != nil {
+				return err
+			}
+			out = append(out, h)
+		}
+		return rows.Err()
+	})
+	return out, err
+}
+
+// Resume takes a held cart back to the register. A cart can be resumed once.
+func (s *Service) Resume(ctx context.Context, cartID uuid.UUID) (HeldCart, error) {
+	return s.closeCart(ctx, cartID, "resumed", EventCartResumed)
+}
+
+// Discard throws a held cart away.
+func (s *Service) Discard(ctx context.Context, cartID uuid.UUID) (HeldCart, error) {
+	return s.closeCart(ctx, cartID, "discarded", EventCartDiscarded)
+}
+
+func (s *Service) closeCart(ctx context.Context, cartID uuid.UUID, status, event string) (HeldCart, error) {
+	var out HeldCart
+	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		id, err := who(ctx)
+		if err != nil {
+			return err
+		}
+		h, err := scanHeld(tx.QueryRow(ctx, `SELECT `+heldCols+` FROM pos.held_carts WHERE id = $1 AND company_id = $2 FOR UPDATE`, cartID, id.CompanyID))
+		if err == pgx.ErrNoRows {
+			return apperr.NotFound("held cart")
+		}
+		if err != nil {
+			return err
+		}
+		if h.Status != "held" {
+			return apperr.Conflict("cart_not_held", "this cart was already %s", h.Status)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE pos.held_carts SET status = $2, closed_at = now(), closed_by = $3 WHERE id = $1`, cartID, status, nullUUID(id.UserID)); err != nil {
+			return err
+		}
+		h.Status = status
+		out = h
+		action := audit.ActionUpdate
+		if status == "discarded" {
+			action = audit.ActionDelete
+		}
+		return record(ctx, tx, SrcHeldCart, cartID, action, event, map[string]any{"held_cart_id": cartID, "status": status})
+	})
+	return out, err
+}
