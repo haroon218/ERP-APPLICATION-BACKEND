@@ -1,0 +1,67 @@
+<div class="page">
+  <header class="doc-head">
+    {{> company_header}}
+    <div class="doc-id">
+      <div class="doc-title">{{doc_label}}</div>
+      <table class="meta">
+        <tr><th>{{t "period"}}</th><td>{{default period.name (date period.from)}}</td></tr>
+        {{#if doc_no}}<tr><th>{{t "doc_no"}}</th><td><bdi>{{doc_no}}</bdi></td></tr>{{/if}}
+        {{#if paid_on}}<tr><th>{{t "paid_on"}}</th><td>{{date paid_on}}</td></tr>{{/if}}
+      </table>
+    </div>
+  </header>
+
+  <section class="parties">
+    <div class="box">
+      <h3>{{t "employee"}}</h3>
+      <div class="bold">{{employee.name}}</div>
+      <table class="kv">
+        <tr><th>{{t "employee_no"}}</th><td><bdi>{{employee.no}}</bdi></td></tr>
+        {{#if employee.department}}<tr><th>{{t "department"}}</th><td>{{employee.department}}</td></tr>{{/if}}
+        {{#if employee.designation}}<tr><th>{{t "designation"}}</th><td>{{employee.designation}}</td></tr>{{/if}}
+        {{#if employee.bank}}<tr><th>{{t "bank"}}</th><td><bdi>{{employee.bank}}</bdi></td></tr>{{/if}}
+      </table>
+    </div>
+    <div class="box">
+      <h3>{{t "attendance"}}</h3>
+      <table class="kv">
+        <tr><th>{{t "present"}}</th><td class="num">{{qty attendance.present}}</td></tr>
+        <tr><th>{{t "absent"}}</th><td class="num">{{qty attendance.absent}}</td></tr>
+        <tr><th>{{t "leave"}}</th><td class="num">{{qty attendance.leave}}</td></tr>
+        <tr><th>{{t "ot_hours"}}</th><td class="num">{{qty attendance.ot_hours}}</td></tr>
+      </table>
+    </div>
+  </section>
+
+  <section class="cols">
+    <table class="ledger">
+      <thead><tr><th>{{t "earnings"}}</th><th class="num">{{t "amount"}}</th></tr></thead>
+      <tbody>
+        {{#each earnings}}<tr><td>{{name}}</td><td class="num">{{money amount}}</td></tr>{{/each}}
+        <tr class="strong"><td>{{t "gross"}}</td><td class="num">{{money gross}}</td></tr>
+      </tbody>
+    </table>
+    <table class="ledger">
+      <thead><tr><th>{{t "deductions"}}</th><th class="num">{{t "amount"}}</th></tr></thead>
+      <tbody>
+        {{#each deductions}}<tr><td>{{name}}</td><td class="num">{{money amount}}</td></tr>{{/each}}
+        <tr class="strong"><td>{{t "total_deductions"}}</td><td class="num">{{money total_deductions}}</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <div class="net"><span>{{t "net_pay"}}{{#if company.currency}} (<bdi>{{company.currency}}</bdi>){{/if}}</span><span class="num">{{money net}}</span></div>
+  <div class="small"><span class="muted">{{t "amount_in_words"}}:</span> {{default net_words (words net)}}</div>
+
+  {{#if ytd.gross}}
+  <table class="aging">
+    <thead><tr><th colspan="3">{{t "ytd"}}</th></tr><tr><th>{{t "gross"}}</th><th>{{t "deductions"}}</th><th>{{t "net_pay"}}</th></tr></thead>
+    <tbody><tr><td class="num">{{money ytd.gross}}</td><td class="num">{{money ytd.deductions}}</td><td class="num">{{money ytd.net}}</td></tr></tbody>
+  </table>
+  {{/if}}
+
+  <section class="signs">
+    <div class="sign">{{t "employee"}}</div>
+    <div class="sign">{{t "signature"}}</div>
+  </section>
+</div>

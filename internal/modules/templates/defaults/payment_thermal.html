@@ -1,0 +1,21 @@
+<div class="receipt">
+  <div class="r-head">
+    <div class="r-name">{{company.name}}</div>
+    {{#if (or branch.address company.address)}}<div>{{default branch.address company.address}}</div>{{/if}}
+    {{#if (or branch.phone company.phone)}}<div><bdi>{{default branch.phone company.phone}}</bdi></div>{{/if}}
+  </div>
+  <hr class="rule">
+  <div class="r-title">{{doc_label}}</div>
+  <div class="r-row"><span><bdi>{{doc_no}}</bdi></span><span>{{date date}}</span></div>
+  <div>{{#if (eq direction "out")}}{{t "paid_to"}}{{else}}{{t "received_from"}}{{/if}}: <span class="bold">{{party.name}}</span></div>
+  {{#if method}}<div class="r-row"><span>{{t "method"}}</span><span>{{method}}{{#if reference}} <bdi class="small">{{reference}}</bdi>{{/if}}</span></div>{{/if}}
+  <hr class="rule">
+  <div class="r-row r-total"><span>{{t "amount"}}</span><span class="num">{{money amount}}</span></div>
+  <div class="small">{{default amount_words (words amount)}}</div>
+  <hr class="rule">
+  {{#each allocations}}<div class="r-row"><span><bdi>{{doc_no}}</bdi></span><span class="num">{{money amount}}</span></div>{{/each}}
+  <div class="r-row"><span>{{t "balance_before"}}</span><span class="num">{{money balance_before}}</span></div>
+  <div class="r-row bold"><span>{{t "balance_after"}}</span><span class="num">{{money balance_after}}</span></div>
+  <div class="r-sign">{{default collected_by (t "signature")}}</div>
+  <div class="center r-foot pre">{{company.footer}}</div>
+</div>

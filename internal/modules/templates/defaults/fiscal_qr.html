@@ -1,0 +1,1 @@
+{{#if fiscal.qr_payload}}<div class="fiscal">{{qr fiscal.qr_payload size=110}}<div class="small">{{#if fiscal.invoice_no}}{{t "fiscal_invoice"}}: <bdi>{{fiscal.invoice_no}}</bdi><br>{{/if}}{{t "scan_to_verify"}}</div></div>{{/if}}

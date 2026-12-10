@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Items</title>
+<style>
+@page{size:50mm 25mm;margin:0}
+:root{--brand:#0f5c8a}
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+body{margin:0;color:#111;background:#fff;font-family:"Segoe UI","Noto Sans",Tahoma,Arial,sans-serif;font-size:10pt;line-height:1.35}
+[dir=rtl] body{font-family:"Noto Naskh Arabic","Noto Nastaliq Urdu","Jameel Noori Nastaleeq","Segoe UI",Tahoma,Arial,sans-serif;line-height:1.7}
+table{border-collapse:collapse;inline-size:100%}
+th,td{text-align:start;vertical-align:top;padding-block:1.2mm;padding-inline:1.5mm;font-weight:400}
+th{font-weight:600}
+h3{margin:0;margin-block-end:1mm;font-size:.8em;text-transform:uppercase;letter-spacing:.04em;color:#555}
+[dir=rtl] h3{letter-spacing:0}
+img{max-inline-size:100%}
+.num{text-align:end;white-space:nowrap;font-variant-numeric:tabular-nums}
+[dir=rtl] .num{direction:ltr;text-align:left}
+.center{text-align:center}
+.muted{color:#555}
+.bold{font-weight:700}
+.small{font-size:.85em}
+.nowrap{white-space:nowrap}
+.pre{white-space:pre-line}
+svg.barcode,svg.qr{max-inline-size:100%;block-size:auto;vertical-align:middle}
+.fiscal{display:flex;align-items:center;gap:3mm;margin-block:2mm}
+@media screen{body{background:#eef0f2}.page,.receipt,.label{background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.25);margin-block:6mm;margin-inline:auto}}
+body{font-size:7.5pt;line-height:1.15}
+.label{inline-size:50mm;block-size:25mm;padding:1.2mm;overflow:hidden;break-after:page;display:flex;flex-direction:column;align-items:center;justify-content:space-between;text-align:center}
+.label:last-child{break-after:auto}
+.l-name{font-weight:700;max-block-size:2.4em;overflow:hidden;inline-size:100%}
+.l-code svg{max-block-size:11mm}
+.l-row{display:flex;justify-content:space-between;align-items:baseline;gap:2mm;inline-size:100%}
+.l-price{font-size:11pt;font-weight:700}
+[dir=rtl] .l-price{direction:ltr}
+
+</style>
+</head>
+<body class="paper-label doc-inventory-label">
+
+<div class="label">
+  <div class="l-name">Basmati Rice 5 kg</div>
+  <div class="l-code"><svg xmlns="http://www.w3.org/2000/svg" class="barcode" width="117" height="40" viewBox="0 0 117 40" shape-rendering="crispEdges" role="img" aria-label="5901234123457"><rect width="117" height="40" fill="#fff"/><path d="M11 0h1v28h-1zM13 0h1v28h-1zM17 0h1v28h-1zM19 0h2v28h-2zM22 0h1v28h-1zM25 0h3v28h-3zM29 0h2v28h-2zM33 0h2v28h-2zM37 0h1v28h-1zM40 0h2v28h-2zM43 0h4v28h-4zM48 0h1v28h-1zM51 0h3v28h-3zM55 0h1v28h-1zM57 0h1v28h-1zM59 0h1v28h-1zM61 0h2v28h-2zM65 0h2v28h-2zM68 0h2v28h-2zM71 0h2v28h-2zM75 0h1v28h-1zM80 0h1v28h-1zM82 0h1v28h-1zM84 0h3v28h-3zM89 0h1v28h-1zM92 0h3v28h-3zM96 0h1v28h-1zM100 0h1v28h-1zM103 0h1v28h-1zM105 0h1v28h-1z" fill="#000"/><text x="58" y="38" text-anchor="middle" font-family="monospace" font-size="10" fill="#000">5901234123457</text></svg></div>
+  <div class="l-row">
+    <span class="l-price">PKR 1,850.00</span>
+    <span class="small">/ bag</span>
+  </div>
+  
+</div>
+
+<div class="label">
+  <div class="l-name">Cooking Oil 1 litre</div>
+  <div class="l-code"><svg xmlns="http://www.w3.org/2000/svg" class="barcode" width="117" height="40" viewBox="0 0 117 40" shape-rendering="crispEdges" role="img" aria-label="4006381333931"><rect width="117" height="40" fill="#fff"/><path d="M11 0h1v28h-1zM13 0h1v28h-1zM17 0h2v28h-2zM20 0h1v28h-1zM22 0h1v28h-1zM25 0h3v28h-3zM29 0h1v28h-1zM31 0h4v28h-4zM36 0h4v28h-4zM41 0h1v28h-1zM45 0h1v28h-1zM48 0h1v28h-1zM50 0h2v28h-2zM54 0h2v28h-2zM57 0h1v28h-1zM59 0h1v28h-1zM61 0h1v28h-1zM66 0h1v28h-1zM68 0h1v28h-1zM73 0h1v28h-1zM75 0h1v28h-1zM80 0h1v28h-1zM82 0h3v28h-3zM86 0h1v28h-1zM89 0h1v28h-1zM94 0h1v28h-1zM96 0h2v28h-2zM100 0h2v28h-2zM103 0h1v28h-1zM105 0h1v28h-1z" fill="#000"/><text x="58" y="38" text-anchor="middle" font-family="monospace" font-size="10" fill="#000">4006381333931</text></svg></div>
+  <div class="l-row">
+    <span class="l-price">PKR 560.00</span>
+    <span class="small">/ pc</span>
+  </div>
+  <div class="l-row small">
+    <span>Lot <bdi>L-0107</bdi></span>
+    <span>Expiry 31/12/27</span>
+  </div>
+</div>
+
+<div class="label">
+  <div class="l-name">Chicken Broiler</div>
+  <div class="l-code"><svg xmlns="http://www.w3.org/2000/svg" class="barcode" width="165" height="40" viewBox="0 0 165 40" shape-rendering="crispEdges" role="img" aria-label="CHK-BR-0115"><rect width="165" height="40" fill="#fff"/><path d="M10 0h2v28h-2zM13 0h1v28h-1zM16 0h1v28h-1zM21 0h1v28h-1zM25 0h1v28h-1zM29 0h2v28h-2zM32 0h2v28h-2zM37 0h1v28h-1zM39 0h1v28h-1zM43 0h1v28h-1zM45 0h2v28h-2zM50 0h3v28h-3zM54 0h1v28h-1zM57 0h2v28h-2zM60 0h3v28h-3zM65 0h1v28h-1zM69 0h1v28h-1zM71 0h2v28h-2zM76 0h2v28h-2zM81 0h1v28h-1zM83 0h3v28h-3zM87 0h1v28h-1zM90 0h2v28h-2zM93 0h3v28h-3zM98 0h1v28h-1zM100 0h3v28h-3zM104 0h4v28h-4zM109 0h2v28h-2zM113 0h2v28h-2zM116 0h2v28h-2zM120 0h1v28h-1zM122 0h3v28h-3zM127 0h2v28h-2zM131 0h3v28h-3zM135 0h2v28h-2zM140 0h1v28h-1zM142 0h2v28h-2zM147 0h3v28h-3zM151 0h1v28h-1zM153 0h2v28h-2z" fill="#000"/><text x="82" y="38" text-anchor="middle" font-family="monospace" font-size="10" fill="#000">CHK-BR-0115</text></svg></div>
+  <div class="l-row">
+    <span class="l-price">PKR 650.00</span>
+    <span class="small"><bdi>1.585 kg</bdi></span>
+  </div>
+  
+</div>
+
+
+</body>
+</html>

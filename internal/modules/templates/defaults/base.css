@@ -1,0 +1,21 @@
+*,*::before,*::after{box-sizing:border-box}
+html{-webkit-print-color-adjust:exact;print-color-adjust:exact}
+body{margin:0;color:#111;background:#fff;font-family:"Segoe UI","Noto Sans",Tahoma,Arial,sans-serif;font-size:10pt;line-height:1.35}
+[dir=rtl] body{font-family:"Noto Naskh Arabic","Noto Nastaliq Urdu","Jameel Noori Nastaleeq","Segoe UI",Tahoma,Arial,sans-serif;line-height:1.7}
+table{border-collapse:collapse;inline-size:100%}
+th,td{text-align:start;vertical-align:top;padding-block:1.2mm;padding-inline:1.5mm;font-weight:400}
+th{font-weight:600}
+h3{margin:0;margin-block-end:1mm;font-size:.8em;text-transform:uppercase;letter-spacing:.04em;color:#555}
+[dir=rtl] h3{letter-spacing:0}
+img{max-inline-size:100%}
+.num{text-align:end;white-space:nowrap;font-variant-numeric:tabular-nums}
+[dir=rtl] .num{direction:ltr;text-align:left}
+.center{text-align:center}
+.muted{color:#555}
+.bold{font-weight:700}
+.small{font-size:.85em}
+.nowrap{white-space:nowrap}
+.pre{white-space:pre-line}
+svg.barcode,svg.qr{max-inline-size:100%;block-size:auto;vertical-align:middle}
+.fiscal{display:flex;align-items:center;gap:3mm;margin-block:2mm}
+@media screen{body{background:#eef0f2}.page,.receipt,.label{background:#fff;box-shadow:0 1px 4px rgba(0,0,0,.25);margin-block:6mm;margin-inline:auto}}

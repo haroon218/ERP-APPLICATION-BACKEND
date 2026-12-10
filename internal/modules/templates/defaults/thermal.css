@@ -1,0 +1,17 @@
+body{font-size:9pt;line-height:1.25}
+.receipt{inline-size:72mm;margin-inline:auto;padding-block:2mm;padding-inline:1mm}
+.paper-thermal58 .receipt{inline-size:48mm;font-size:8pt}
+.r-head{text-align:center}
+.r-logo{max-block-size:18mm;max-inline-size:40mm;display:block;margin-inline:auto;margin-block-end:1mm}
+.r-name{font-size:1.5em;font-weight:700}
+.r-title{text-align:center;font-weight:700;font-size:1.15em;margin-block:1mm}
+hr.rule{border:0;border-block-start:1px dashed #000;margin-block:1.5mm}
+.r-row{display:flex;justify-content:space-between;gap:2mm}
+.r-total{font-size:1.45em;font-weight:700;margin-block:1mm}
+table.r-lines th,table.r-lines td{padding-block:.4mm;padding-inline:0}
+table.r-lines th{border-block-end:1px solid #000;font-size:.9em}
+table.r-lines td.num,table.r-lines th.num{padding-inline-start:1.5mm}
+.r-item{font-weight:600;padding-block-start:1mm}
+.r-foot{margin-block-start:2mm}
+.fiscal{flex-direction:column;gap:1mm;text-align:center}
+.r-sign{margin-block-start:12mm;border-block-start:1px solid #000;text-align:center;padding-block-start:1mm}

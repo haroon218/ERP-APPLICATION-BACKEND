@@ -1,0 +1,39 @@
+<div class="page">
+  <header class="doc-head">
+    {{> company_header}}
+    <div class="doc-id">
+      <div class="doc-title">{{doc_label}}</div>
+      <table class="meta">
+        <tr><th>{{t "wave"}}</th><td><bdi>{{wave_no}}</bdi></td></tr>
+        <tr><th>{{t "date"}}</th><td>{{date date}}</td></tr>
+        {{#if warehouse}}<tr><th>{{t "warehouse"}}</th><td>{{warehouse}}</td></tr>{{/if}}
+        {{#if picker}}<tr><th>{{t "picker"}}</th><td>{{picker}}</td></tr>{{/if}}
+      </table>
+      {{#if wave_no}}<div>{{barcode wave_no height=30 text=false}}</div>{{/if}}
+    </div>
+  </header>
+
+  {{#if orders}}<p><span class="muted">{{t "orders"}}:</span> <bdi>{{orders}}</bdi></p>{{/if}}
+
+  <table class="lines">
+    <thead><tr><th class="c-no">#</th><th>{{t "bin"}}</th><th>{{t "item"}}</th><th>{{t "lot"}}</th><th class="num">{{t "qty"}}</th><th class="center">{{t "picked"}}</th></tr></thead>
+    <tbody>
+    {{#each lines}}
+      <tr>
+        <td class="c-no">{{no}}</td>
+        <td class="bin"><bdi>{{bin}}</bdi></td>
+        <td><div class="bold">{{item}}</div><div class="small muted"><bdi>{{code}}</bdi>{{#if order}} · <bdi>{{order}}</bdi>{{/if}}</div></td>
+        <td><bdi>{{lot_no}}</bdi></td>
+        <td class="num bold">{{qty qty uom=uom}}</td>
+        <td class="center"><span class="tick"></span></td>
+      </tr>
+    {{/each}}
+    </tbody>
+  </table>
+
+  {{#if notes}}<section class="notes"><h3>{{t "notes"}}</h3><div class="pre">{{notes}}</div></section>{{/if}}
+  <section class="signs">
+    <div class="sign">{{t "picker"}}</div>
+    <div class="sign">{{t "signature"}}</div>
+  </section>
+</div>

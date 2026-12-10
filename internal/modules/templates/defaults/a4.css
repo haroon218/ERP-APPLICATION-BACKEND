@@ -1,0 +1,45 @@
+.page{inline-size:100%}
+@media screen{.page{inline-size:186mm;padding:10mm}}
+.doc-head{display:flex;justify-content:space-between;gap:8mm;border-block-end:2px solid var(--brand);padding-block-end:4mm}
+.logo{max-block-size:22mm;max-inline-size:60mm;display:block;margin-block-end:2mm}
+.seller-name{font-size:15pt;font-weight:700;color:var(--brand)}
+.doc-id{text-align:end;min-inline-size:62mm}
+.doc-title{font-size:20pt;font-weight:700;color:var(--brand);line-height:1.2}
+.badge{display:inline-block;border:1px solid #999;border-radius:1mm;padding-inline:2mm;font-size:8.5pt;text-transform:uppercase}
+table.meta{inline-size:auto;margin-inline-start:auto;margin-block-start:2mm}
+table.meta th,table.meta td{padding-block:.4mm}
+table.meta th{color:#555;font-weight:400}
+table.meta td{font-weight:600;text-align:end}
+.parties{display:grid;grid-template-columns:1fr 1fr;gap:6mm;margin-block:5mm}
+.box{border:1px solid #d0d0d0;border-radius:1.5mm;padding:3mm}
+table.lines thead{display:table-header-group}
+table.lines thead th{background:var(--brand);color:#fff;font-size:9pt;white-space:nowrap}
+table.lines tbody tr{border-block-end:1px solid #e2e2e2;break-inside:avoid}
+.c-no{inline-size:9mm;color:#555}
+.summary{display:flex;justify-content:space-between;align-items:flex-start;gap:8mm;margin-block-start:4mm;break-inside:avoid}
+.summary-left{flex:1}
+.summary-left h3{margin-block-start:3mm}
+table.mini{inline-size:auto;min-inline-size:60mm}
+table.mini td{padding-block:.5mm}
+table.totals{inline-size:78mm}
+table.totals th{color:#333;font-weight:400}
+table.totals tr.grand th,table.totals tr.grand td{font-size:12pt;font-weight:700;border-block-start:2px solid var(--brand);border-block-end:2px solid var(--brand)}
+.notes{margin-block-start:5mm;break-inside:avoid}
+.signs{display:flex;justify-content:space-between;margin-block-start:20mm;break-inside:avoid}
+.sign{inline-size:58mm;border-block-start:1px solid #333;text-align:center;padding-block-start:1.5mm;font-size:9pt}
+.foot{margin-block-start:6mm;border-block-start:1px solid #ccc;padding-block-start:2mm;font-size:8.5pt;color:#555;text-align:center;white-space:pre-line}
+.amount-box{border:2px solid var(--brand);border-radius:1.5mm;padding:3mm;display:flex;justify-content:space-between;align-items:center;gap:6mm;margin-block:5mm}
+.amount-box .figure{font-size:18pt;font-weight:700;color:var(--brand)}
+table.ledger thead th{background:var(--brand);color:#fff;font-size:9pt}
+table.ledger tbody tr{border-block-end:1px solid #e2e2e2;break-inside:avoid}
+table.ledger tr.strong td{font-weight:700;background:#f3f5f7}
+table.aging{margin-block-start:5mm}
+table.aging th,table.aging td{border:1px solid #d0d0d0;text-align:center}
+[dir=rtl] table.aging td.num{text-align:center}
+.cols{display:grid;grid-template-columns:1fr 1fr;gap:6mm;margin-block:4mm}
+table.kv{inline-size:auto}
+table.kv th{color:#555;font-weight:400;padding-inline-start:0}
+.net{display:flex;justify-content:space-between;align-items:center;background:var(--brand);color:#fff;border-radius:1.5mm;padding:3mm;margin-block-start:4mm;font-size:13pt;font-weight:700}
+.net .num{color:#fff}
+.tick{display:inline-block;inline-size:4.5mm;block-size:4.5mm;border:1px solid #333;vertical-align:middle}
+.bin{font-size:12pt;font-weight:700;white-space:nowrap}

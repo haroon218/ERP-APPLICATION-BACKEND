@@ -1,0 +1,93 @@
+<div class="page">
+  <header class="doc-head">
+    {{> company_header}}
+    <div class="doc-id">
+      <div class="doc-title">{{doc_label}}</div>
+      {{#if copy}}<div class="badge">{{copy}}</div>{{/if}}
+      <table class="meta">
+        <tr><th>{{t "doc_no"}}</th><td><bdi>{{doc_no}}</bdi></td></tr>
+        <tr><th>{{t "date"}}</th><td>{{date date}}</td></tr>
+        {{#if due_date}}<tr><th>{{t "due_date"}}</th><td>{{date due_date}}</td></tr>{{/if}}
+        {{#if valid_until}}<tr><th>{{t "valid_until"}}</th><td>{{date valid_until}}</td></tr>{{/if}}
+        {{#if reference}}<tr><th>{{t "reference"}}</th><td><bdi>{{reference}}</bdi></td></tr>{{/if}}
+        {{#if source_no}}<tr><th>{{t "source_doc"}}</th><td><bdi>{{source_no}}</bdi></td></tr>{{/if}}
+      </table>
+    </div>
+  </header>
+
+  <section class="parties">
+    <div class="box">
+      {{#if vendor.name}}<h3>{{t "vendor"}}</h3>{{#with vendor}}{{> party_block}}{{/with}}{{else}}<h3>{{t "bill_to"}}</h3>{{#with customer}}{{> party_block}}{{/with}}{{/if}}
+    </div>
+    <div class="box">
+      {{#if ship_to}}<h3>{{t "ship_to"}}</h3><div class="pre">{{ship_to}}</div>{{/if}}
+      <table class="kv">
+        {{#if salesperson}}<tr><th>{{t "salesperson"}}</th><td>{{salesperson}}</td></tr>{{/if}}
+        {{#if warehouse}}<tr><th>{{t "warehouse"}}</th><td>{{warehouse}}</td></tr>{{/if}}
+        {{#if vehicle}}<tr><th>{{t "vehicle"}}</th><td><bdi>{{vehicle}}</bdi></td></tr>{{/if}}
+        {{#if driver}}<tr><th>{{t "driver"}}</th><td>{{driver}}</td></tr>{{/if}}
+      </table>
+    </div>
+  </section>
+
+  <table class="lines">
+    <thead>
+      <tr>
+        <th class="c-no">#</th><th>{{t "description"}}</th><th class="num">{{t "qty"}}</th>
+        {{#unless hide_prices}}<th class="num">{{t "price"}}</th><th class="num">{{t "discount"}}</th><th class="num">{{t "tax"}}</th><th class="num">{{t "amount"}}</th>{{/unless}}
+      </tr>
+    </thead>
+    <tbody>
+    {{#each lines}}
+      <tr>
+        <td class="c-no">{{no}}</td>
+        <td>
+          <div class="bold">{{name}}</div>
+          <div class="small muted"><bdi>{{code}}</bdi>{{#if lot_no}} · {{t "lot"}} <bdi>{{lot_no}}</bdi>{{/if}}{{#if serial_no}} · {{t "serial"}} <bdi>{{serial_no}}</bdi>{{/if}}{{#if expiry_date}} · {{t "expiry"}} {{date expiry_date}}{{/if}}</div>
+          {{#if description}}<div class="small pre">{{description}}</div>{{/if}}
+          {{#each components}}<div class="small muted">– {{name}} × {{qty qty uom=uom}}</div>{{/each}}
+        </td>
+        <td class="num">{{qty qty uom=uom}}{{#if qty2}}<div class="small muted">{{qty qty2 uom=uom2}}</div>{{/if}}</td>
+        {{#unless hide_prices}}<td class="num">{{money unit_price}}</td><td class="num">{{money discount blank_zero=true}}</td><td class="num">{{money tax_amount blank_zero=true}}</td><td class="num">{{money line_total}}</td>{{/unless}}
+      </tr>
+    {{/each}}
+    </tbody>
+  </table>
+
+  {{#unless hide_prices}}
+  <section class="summary">
+    <div class="summary-left">
+      {{#if total_words}}<div><span class="muted">{{t "amount_in_words"}}:</span> {{total_words}}</div>{{/if}}
+      {{#if payments}}<h3>{{t "payments"}}</h3>
+      <table class="mini">{{#each payments}}<tr><td>{{method}}{{#if reference}} <bdi class="muted">{{reference}}</bdi>{{/if}}</td><td class="num">{{money amount}}</td></tr>{{/each}}</table>{{/if}}
+      {{#if installments}}<h3>{{t "installments"}}</h3>
+      <table class="mini">{{#each installments}}<tr><td>{{no}}</td><td>{{date due_date}}</td><td class="num">{{money amount}}</td></tr>{{/each}}</table>{{/if}}
+      {{> fiscal_qr}}
+    </div>
+    <table class="totals">
+      <tr><th>{{t "subtotal"}}</th><td class="num">{{money subtotal}}</td></tr>
+      {{#if discount_total}}<tr><th>{{t "discount"}}</th><td class="num">-{{money discount_total}}</td></tr>{{/if}}
+      {{#each taxes}}<tr><th>{{name}}</th><td class="num">{{money amount}}</td></tr>{{/each}}
+      {{#if rounding}}<tr><th>{{t "rounding"}}</th><td class="num">{{money rounding}}</td></tr>{{/if}}
+      <tr class="grand"><th>{{t "total"}}{{#if company.currency}} (<bdi>{{company.currency}}</bdi>){{/if}}</th><td class="num">{{money total}}</td></tr>
+      {{#if paid_amount}}<tr><th>{{t "paid"}}</th><td class="num">{{money paid_amount}}</td></tr>{{/if}}
+      {{#if credit_amount}}
+      <tr><th>{{t "balance_due"}}</th><td class="num">{{money credit_amount}}</td></tr>
+      <tr><th>{{t "previous_balance"}}</th><td class="num">{{money customer.balance_before}}</td></tr>
+      <tr><th>{{t "new_balance"}}</th><td class="num">{{money customer.balance_after}}</td></tr>
+      {{/if}}
+    </table>
+  </section>
+  {{else}}
+  <p class="bold">{{t "total_qty"}}: {{qty total_qty}}</p>
+  {{/unless}}
+
+  {{#if notes}}<section class="notes"><h3>{{t "notes"}}</h3><div class="pre">{{notes}}</div></section>{{/if}}
+  {{#if (or terms company.terms)}}<section class="notes"><h3>{{t "terms"}}</h3><div class="pre small">{{default terms company.terms}}</div></section>{{/if}}
+
+  <section class="signs">
+    <div class="sign">{{t "customer_signature"}}</div>
+    <div class="sign">{{t "signature"}}</div>
+  </section>
+  <footer class="foot">{{default footer company.footer}}</footer>
+</div>

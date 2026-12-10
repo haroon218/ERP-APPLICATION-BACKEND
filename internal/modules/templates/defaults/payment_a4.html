@@ -1,0 +1,53 @@
+<div class="page">
+  <header class="doc-head">
+    {{> company_header}}
+    <div class="doc-id">
+      <div class="doc-title">{{doc_label}}</div>
+      {{#if copy}}<div class="badge">{{copy}}</div>{{/if}}
+      <table class="meta">
+        <tr><th>{{t "doc_no"}}</th><td><bdi>{{doc_no}}</bdi></td></tr>
+        <tr><th>{{t "date"}}</th><td>{{date date}}</td></tr>
+        {{#if method}}<tr><th>{{t "method"}}</th><td>{{method}}</td></tr>{{/if}}
+        {{#if reference}}<tr><th>{{t "reference"}}</th><td><bdi>{{reference}}</bdi></td></tr>{{/if}}
+      </table>
+    </div>
+  </header>
+
+  <section class="parties">
+    <div class="box">
+      <h3>{{#if (eq direction "out")}}{{t "paid_to"}}{{else}}{{t "received_from"}}{{/if}}</h3>
+      {{#with party}}{{> party_block}}{{/with}}
+    </div>
+    <div class="box">
+      <table class="kv">
+        <tr><th>{{t "balance_before"}}</th><td class="num">{{money balance_before}}</td></tr>
+        <tr><th>{{t "amount"}}</th><td class="num">{{money amount}}</td></tr>
+        <tr><th class="bold">{{t "balance_after"}}</th><td class="num bold">{{money balance_after}}</td></tr>
+      </table>
+    </div>
+  </section>
+
+  <div class="amount-box">
+    <div><div class="muted small">{{t "amount_in_words"}}</div><div class="bold">{{default amount_words (words amount)}}</div></div>
+    <div class="figure num">{{#if company.currency}}<bdi>{{company.currency}}</bdi> {{/if}}{{money amount}}</div>
+  </div>
+
+  {{#if allocations}}
+  <h3>{{t "applied_to"}}</h3>
+  <table class="ledger">
+    <thead><tr><th>{{t "doc_no"}}</th><th>{{t "date"}}</th><th class="num">{{t "amount"}}</th></tr></thead>
+    <tbody>
+    {{#each allocations}}<tr><td><bdi>{{doc_no}}</bdi></td><td>{{date doc_date}}</td><td class="num">{{money amount}}</td></tr>{{/each}}
+    {{#if unallocated}}<tr><td colspan="2">{{t "unallocated"}}</td><td class="num">{{money unallocated}}</td></tr>{{/if}}
+    </tbody>
+  </table>
+  {{/if}}
+
+  {{#if notes}}<section class="notes"><h3>{{t "notes"}}</h3><div class="pre">{{notes}}</div></section>{{/if}}
+
+  <section class="signs">
+    <div class="sign">{{#if (eq direction "out")}}{{t "received_by"}}{{else}}{{t "customer_signature"}}{{/if}}</div>
+    <div class="sign">{{default collected_by (t "signature")}}</div>
+  </section>
+  <footer class="foot">{{company.footer}}</footer>
+</div>

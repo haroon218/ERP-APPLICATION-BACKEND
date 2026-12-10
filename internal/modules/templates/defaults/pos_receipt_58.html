@@ -1,0 +1,39 @@
+<div class="receipt">
+  <div class="r-head">
+    {{#if company.logo_url}}<img class="r-logo" src="{{company.logo_url}}" alt="">{{/if}}
+    <div class="r-name">{{company.name}}</div>
+    {{#if (or branch.address company.address)}}<div>{{default branch.address company.address}}</div>{{/if}}
+    {{#if (or branch.phone company.phone)}}<div><bdi>{{default branch.phone company.phone}}</bdi></div>{{/if}}
+    {{#if company.tax_id}}<div>{{t "tax_id"}}: <bdi>{{company.tax_id}}</bdi></div>{{/if}}
+  </div>
+  <hr class="rule">
+  <div class="r-title">{{doc_label}}{{#if copy}} ({{copy}}){{/if}}</div>
+  <div><bdi>{{doc_no}}</bdi></div>
+  <div class="r-row"><span>{{date date}}</span><span>{{cashier}}</span></div>
+  {{#if customer.name}}<div>{{customer.name}}</div>{{/if}}
+  <hr class="rule">
+  <table class="r-lines">
+    <tbody>
+    {{#each lines}}
+      <tr><td colspan="2" class="r-item">{{name}}</td></tr>
+      <tr><td>{{qty qty uom=uom}} × {{money unit_price}}{{#if qty2}} <span class="small">({{qty qty2 uom=uom2}})</span>{{/if}}</td><td class="num">{{money line_total}}</td></tr>
+      {{#if discount}}<tr><td class="small">{{t "discount"}}</td><td class="num small">-{{money discount}}</td></tr>{{/if}}
+    {{/each}}
+    </tbody>
+  </table>
+  <hr class="rule">
+  <div class="r-row"><span>{{t "subtotal"}}</span><span class="num">{{money subtotal}}</span></div>
+  {{#if discount_total}}<div class="r-row"><span>{{t "discount"}}</span><span class="num">-{{money discount_total}}</span></div>{{/if}}
+  {{#if tax_total}}<div class="r-row"><span>{{t "tax"}}</span><span class="num">{{money tax_total}}</span></div>{{/if}}
+  {{#if rounding}}<div class="r-row"><span>{{t "rounding"}}</span><span class="num">{{money rounding}}</span></div>{{/if}}
+  <div class="r-row r-total"><span>{{t "total"}}</span><span class="num">{{money total}}</span></div>
+  {{#each payments}}<div class="r-row"><span>{{method}}</span><span class="num">{{money amount}}</span></div>{{/each}}
+  {{#if change_due}}<div class="r-row"><span>{{t "change"}}</span><span class="num">{{money change_due}}</span></div>{{/if}}
+  {{#if credit_amount}}
+  <div class="r-row"><span>{{t "on_credit"}}</span><span class="num">{{money credit_amount}}</span></div>
+  <div class="r-row bold"><span>{{t "new_balance"}}</span><span class="num">{{money customer.balance_after}}</span></div>
+  {{/if}}
+  <hr class="rule">
+  {{> fiscal_qr}}
+  <div class="center r-foot pre">{{default footer company.footer}}</div>
+</div>

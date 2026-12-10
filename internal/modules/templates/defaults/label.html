@@ -1,0 +1,14 @@
+{{#each items}}
+<div class="label">
+  <div class="l-name">{{truncate name 40}}</div>
+  {{#if barcode}}<div class="l-code">{{barcode barcode type="auto" height=28 width=1}}</div>{{/if}}
+  <div class="l-row">
+    <span class="l-price">{{#if company.currency}}{{company.currency}} {{/if}}{{money price}}</span>
+    <span class="small">{{#if weight}}<bdi>{{weight}}</bdi>{{else}}{{#if uom}}/ {{uom}}{{/if}}{{/if}}</span>
+  </div>
+  {{#if (or lot_no expiry_date serial_no)}}<div class="l-row small">
+    <span>{{#if lot_no}}{{t "lot"}} <bdi>{{lot_no}}</bdi>{{/if}}{{#if serial_no}} <bdi>{{serial_no}}</bdi>{{/if}}</span>
+    <span>{{#if expiry_date}}{{t "expiry"}} {{date expiry_date format="dd/MM/yy"}}{{/if}}</span>
+  </div>{{/if}}
+</div>
+{{/each}}

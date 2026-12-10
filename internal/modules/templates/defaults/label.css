@@ -1,0 +1,8 @@
+body{font-size:7.5pt;line-height:1.15}
+.label{inline-size:50mm;block-size:25mm;padding:1.2mm;overflow:hidden;break-after:page;display:flex;flex-direction:column;align-items:center;justify-content:space-between;text-align:center}
+.label:last-child{break-after:auto}
+.l-name{font-weight:700;max-block-size:2.4em;overflow:hidden;inline-size:100%}
+.l-code svg{max-block-size:11mm}
+.l-row{display:flex;justify-content:space-between;align-items:baseline;gap:2mm;inline-size:100%}
+.l-price{font-size:11pt;font-weight:700}
+[dir=rtl] .l-price{direction:ltr}

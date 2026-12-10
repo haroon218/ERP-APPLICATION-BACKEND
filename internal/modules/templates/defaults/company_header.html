@@ -1,0 +1,7 @@
+<div class="seller">
+  {{#if company.logo_url}}<img class="logo" src="{{company.logo_url}}" alt="">{{/if}}
+  <div class="seller-name">{{company.name}}</div>
+  {{#if company.address}}<div class="pre">{{company.address}}</div>{{/if}}
+  <div class="muted">{{#if company.phone}}{{t "tel"}}: <bdi>{{company.phone}}</bdi>{{/if}}{{#if company.email}} · <bdi>{{company.email}}</bdi>{{/if}}</div>
+  {{#if company.tax_id}}<div class="muted">{{t "tax_id"}}: <bdi>{{company.tax_id}}</bdi></div>{{/if}}
+</div>

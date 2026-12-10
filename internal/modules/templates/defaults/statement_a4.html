@@ -1,0 +1,53 @@
+<div class="page">
+  <header class="doc-head">
+    {{> company_header}}
+    <div class="doc-id">
+      <div class="doc-title">{{doc_label}}</div>
+      <table class="meta">
+        <tr><th>{{t "period"}}</th><td>{{date period.from}} – {{date period.to}}</td></tr>
+        <tr><th>{{t "printed_at"}}</th><td>{{date printed_at}}</td></tr>
+      </table>
+    </div>
+  </header>
+
+  <section class="parties">
+    <div class="box">
+      <h3>{{t "customer"}}</h3>
+      {{#with party}}{{> party_block}}{{/with}}
+    </div>
+    <div class="box">
+      <table class="kv">
+        <tr><th>{{t "opening_balance"}}</th><td class="num">{{money opening_balance}}</td></tr>
+        <tr><th>{{t "debit"}}</th><td class="num">{{money total_debit}}</td></tr>
+        <tr><th>{{t "credit"}}</th><td class="num">{{money total_credit}}</td></tr>
+        <tr><th class="bold">{{t "closing_balance"}}</th><td class="num bold">{{money closing_balance}}</td></tr>
+        {{#if party.credit_limit}}<tr><th>{{t "credit_limit"}}</th><td class="num">{{money party.credit_limit}}</td></tr>{{/if}}
+      </table>
+    </div>
+  </section>
+
+  <table class="ledger">
+    <thead>
+      <tr><th>{{t "date"}}</th><th>{{t "doc_no"}}</th><th>{{t "description"}}</th><th class="num">{{t "debit"}}</th><th class="num">{{t "credit"}}</th><th class="num">{{t "balance"}}</th></tr>
+    </thead>
+    <tbody>
+      <tr class="strong"><td colspan="5">{{t "opening_balance"}}</td><td class="num">{{money opening_balance}}</td></tr>
+      {{#each rows}}
+      <tr><td class="nowrap">{{date date}}</td><td><bdi>{{doc_no}}</bdi></td><td>{{description}}</td><td class="num">{{money debit blank_zero=true}}</td><td class="num">{{money credit blank_zero=true}}</td><td class="num">{{money balance}}</td></tr>
+      {{else}}
+      <tr><td colspan="6" class="center muted">—</td></tr>
+      {{/each}}
+      <tr class="strong"><td colspan="3">{{t "closing_balance"}}</td><td class="num">{{money total_debit}}</td><td class="num">{{money total_credit}}</td><td class="num">{{money closing_balance}}</td></tr>
+    </tbody>
+  </table>
+
+  {{#if (gt closing_balance 0)}}
+  <table class="aging">
+    <thead><tr><th>{{t "not_due"}}</th><th>{{t "d1_30"}}</th><th>{{t "d31_60"}}</th><th>{{t "d61_90"}}</th><th>{{t "d90_plus"}}</th></tr></thead>
+    <tbody><tr><td class="num">{{money aging.not_due}}</td><td class="num">{{money aging.d1_30}}</td><td class="num">{{money aging.d31_60}}</td><td class="num">{{money aging.d61_90}}</td><td class="num">{{money aging.d90_plus}}</td></tr></tbody>
+  </table>
+  {{/if}}
+
+  {{#if notes}}<section class="notes"><h3>{{t "notes"}}</h3><div class="pre">{{notes}}</div></section>{{/if}}
+  <footer class="foot">{{company.footer}}</footer>
+</div>
