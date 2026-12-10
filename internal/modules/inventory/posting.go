@@ -71,6 +71,9 @@ type Posted struct {
 // Cost returns the absolute value of the move.
 func (p Posted) Cost() dec.Decimal { return p.Value.Abs() }
 
+// acquisition lists the move types whose incoming cost becomes the item's last cost.
+var acquisition = map[string]bool{"purchase": true, "produce": true, "opening": true}
+
 type poolKey struct{ item, lot uuid.UUID }
 
 type pool struct {
@@ -268,7 +271,9 @@ func Post(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, moves []Move) ([]
 			m.PoolNeutral, m.MoveType, m.SourceType, m.SourceID, nullUUID(m.SourceLineID), nullUUID(m.PartyID), nullUUID(id.UserID)); err != nil {
 			return nil, fmt.Errorf("inventory: insert move: %w", err)
 		}
-		if m.MoveType == "purchase" && m.Qty.IsPositive() {
+		// Last cost is the latest acquisition cost: bought, made or brought in as opening stock.
+		// Cost reports fall back to it once an item is sold out (e.g. a made set's lot cost breakdown).
+		if acquisition[m.MoveType] && m.Qty.IsPositive() && !m.PoolNeutral {
 			if _, err := tx.Exec(ctx, `UPDATE inventory.items SET last_cost = $2, updated_at = now() WHERE id = $1`, m.ItemID, unit); err != nil {
 				return nil, err
 			}
