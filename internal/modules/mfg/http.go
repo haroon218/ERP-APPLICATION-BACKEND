@@ -76,10 +76,124 @@ func itemLot(r *http.Request) (itemID, lotID uuid.UUID, qty dec.Decimal, err err
 	return
 }
 
+// queryDate reads an optional YYYY-MM-DD query parameter.
+func queryDate(r *http.Request, name string) (*time.Time, error) {
+	s := r.URL.Query().Get(name)
+	if s == "" {
+		return nil, nil
+	}
+	d, err := time.Parse("2006-01-02", s)
+	if err != nil {
+		return nil, apperr.Validation("invalid_query", "Query parameter %q must be a date (YYYY-MM-DD).", name)
+	}
+	return &d, nil
+}
+
+// listArgs reads limit, cursor (a DocCursor), from and to.
+func listArgs(r *http.Request) (limit int, after *DocCursor, from, to *time.Time, err error) {
+	if limit, err = httpx.Limit(r, 50, 200); err != nil {
+		return
+	}
+	var cur DocCursor
+	var ok bool
+	if ok, err = httpx.DecodeCursor(r, &cur); err != nil {
+		return
+	} else if ok {
+		after = &cur
+	}
+	if from, err = queryDate(r, "from"); err != nil {
+		return
+	}
+	to, err = queryDate(r, "to")
+	return
+}
+
 // Routes returns the manufacturing API, rooted at the module (mount it under /mfg).
 func (s *Service) Routes() chi.Router {
 	r := chi.NewRouter()
 	r.Use(auth.RequireCompany)
+
+	// Lists: keyset pagination, ?limit= and ?cursor= (next_cursor of the previous page).
+	r.With(auth.Require("mfg.bom.view")).Get("/boms", get(func(r *http.Request) (any, error) {
+		f := BomFilter{CompanyID: companyOf(r), Status: r.URL.Query().Get("status"), Kind: r.URL.Query().Get("kind")}
+		var err error
+		if f.ItemID, err = httpx.QueryUUID(r, "item_id"); err != nil {
+			return nil, err
+		}
+		if f.Limit, err = httpx.Limit(r, 50, 200); err != nil {
+			return nil, err
+		}
+		var cur BomCursor
+		if ok, err := httpx.DecodeCursor(r, &cur); err != nil {
+			return nil, err
+		} else if ok {
+			f.After = &cur
+		}
+		return s.ListBoms(r.Context(), f)
+	}))
+	r.With(auth.Require("mfg.assembly.view")).Get("/transformations", get(func(r *http.Request) (any, error) {
+		f := TransformationFilter{CompanyID: companyOf(r), Kind: r.URL.Query().Get("kind"), Status: r.URL.Query().Get("status")}
+		var err error
+		if f.ItemID, err = httpx.QueryUUID(r, "item_id"); err != nil {
+			return nil, err
+		}
+		if f.Limit, f.After, f.From, f.To, err = listArgs(r); err != nil {
+			return nil, err
+		}
+		return s.ListTransformations(r.Context(), f)
+	}))
+	r.With(auth.Require("mfg.assembly.view")).Get("/transformations/{id}", get(func(r *http.Request) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.GetTransformation(r.Context(), id)
+	}))
+	r.With(auth.Require("mfg.assembly.cancel")).Post("/transformations/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
+		var in CancelInput
+		if r.ContentLength != 0 { // the body ({date, reason}) is optional
+			if err := httpx.Decode(w, r, &in); err != nil {
+				httpx.Error(w, r, err)
+				return
+			}
+		}
+		var err error
+		if in.ID, err = httpx.PathUUID(r, "id"); err != nil {
+			httpx.Error(w, r, err)
+			return
+		}
+		out, err := s.CancelTransformation(r.Context(), in)
+		if err != nil {
+			httpx.Error(w, r, err)
+			return
+		}
+		httpx.JSON(w, http.StatusOK, out)
+	})
+	r.With(auth.Require("mfg.work_order.view")).Get("/work-orders", get(func(r *http.Request) (any, error) {
+		f := WorkOrderFilter{CompanyID: companyOf(r), Status: r.URL.Query().Get("status")}
+		var err error
+		if f.ItemID, err = httpx.QueryUUID(r, "item_id"); err != nil {
+			return nil, err
+		}
+		if f.Limit, f.After, f.From, f.To, err = listArgs(r); err != nil {
+			return nil, err
+		}
+		return s.ListWorkOrders(r.Context(), f)
+	}))
+	r.With(auth.Require("mfg.subcontract.view")).Get("/subcontract-orders", get(func(r *http.Request) (any, error) {
+		f := SubcontractFilter{CompanyID: companyOf(r), Status: r.URL.Query().Get("status")}
+		var err error
+		if f.VendorID, err = httpx.QueryUUID(r, "vendor_id"); err != nil {
+			return nil, err
+		}
+		if f.ItemID, err = httpx.QueryUUID(r, "item_id"); err != nil {
+			return nil, err
+		}
+		if f.Limit, f.After, _, _, err = listArgs(r); err != nil {
+			return nil, err
+		}
+		return s.ListSubcontractOrders(r.Context(), f)
+	}))
 
 	// Recipes.
 	r.With(auth.Require("mfg.bom.create")).Post("/boms", post(http.StatusCreated, func(r *http.Request, in BomInput) (any, error) {

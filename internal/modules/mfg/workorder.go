@@ -751,9 +751,17 @@ type SubcontractInput struct {
 type SubcontractOrder struct {
 	ID          uuid.UUID   `json:"id"`
 	DocNo       string      `json:"doc_no"`
+	Date        time.Time   `json:"date"`
 	Status      string      `json:"status"`
+	VendorID    uuid.UUID   `json:"vendor_id"`
+	VendorName  string      `json:"vendor_name,omitempty"`
+	ItemID      uuid.UUID   `json:"item_id"`
+	ItemCode    string      `json:"item_code,omitempty"`
+	ItemName    string      `json:"item_name,omitempty"`
+	WarehouseID uuid.UUID   `json:"warehouse_id"`
 	QtyOrdered  dec.Decimal `json:"qty_ordered"`
 	QtyReceived dec.Decimal `json:"qty_received"`
+	FeePerUnit  dec.Decimal `json:"fee_per_unit"`
 }
 
 // SendSubcontract creates the order and moves the materials to "with the subcontractor"
@@ -773,7 +781,8 @@ func (s *Service) SendSubcontract(ctx context.Context, in SubcontractInput) (Sub
 		if err != nil {
 			return err
 		}
-		out = SubcontractOrder{ID: ids.New(), DocNo: docNo, Status: "sent", QtyOrdered: in.Qty}
+		out = SubcontractOrder{ID: ids.New(), DocNo: docNo, Date: date, Status: "sent", VendorID: in.VendorID, ItemID: in.ItemID,
+			WarehouseID: in.WarehouseID, QtyOrdered: in.Qty, FeePerUnit: dec.Money(in.FeePerUnit)}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO mfg.subcontract_orders (id, tenant_id, company_id, doc_no, doc_date, vendor_id, item_id, warehouse_id, qty_ordered, fee_per_unit, status, notes, created_by, updated_by)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'sent', $11, $12, $12)`,
@@ -894,7 +903,8 @@ func (s *Service) ReceiveSubcontract(ctx context.Context, in SubcontractReceiveI
 			in.OrderID, in.Qty, newStatus); err != nil {
 			return err
 		}
-		after := SubcontractOrder{ID: in.OrderID, DocNo: docNo, Status: newStatus, QtyOrdered: ordered, QtyReceived: received.Add(in.Qty)}
+		after := SubcontractOrder{ID: in.OrderID, DocNo: docNo, Status: newStatus, VendorID: vendorID, ItemID: itemID, WarehouseID: warehouseID,
+			QtyOrdered: ordered, QtyReceived: received.Add(in.Qty), FeePerUnit: fee}
 		return record(ctx, tx, "mfg.subcontract_order", in.OrderID, audit.ActionPost, nil, after, "mfg.subcontract.received")
 	})
 	return res, err

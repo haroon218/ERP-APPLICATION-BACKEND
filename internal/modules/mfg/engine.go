@@ -666,13 +666,8 @@ func TransformTx(ctx context.Context, tx pgx.Tx, in TransformInput) (Result, err
 		unit := dec.Zero
 		if o.stock() {
 			unit = dec.Cost(dec.Div(o.share, o.qty))
-			if o.item.Dual() && o.lotID != uuid.Nil {
-				// The lot's average follows what is actually in it.
-				if _, err := tx.Exec(ctx, `
-					UPDATE inventory.lots l SET avg_qty2_per_qty = coalesce((
-						SELECT round(sum(b.qty2) / sum(b.qty), 10) FROM inventory.stock_balances b
-						WHERE b.lot_id = l.id AND b.item_id = l.item_id HAVING sum(b.qty) > 0 AND sum(b.qty2) > 0), l.avg_qty2_per_qty)
-					WHERE l.id = $1`, o.lotID); err != nil {
+			if o.item.Dual() {
+				if err := refreshLotAvg(ctx, tx, o.lotID); err != nil {
 					return Result{}, err
 				}
 			}
@@ -818,6 +813,20 @@ func TransformTx(ctx context.Context, tx pgx.Tx, in TransformInput) (Result, err
 		return Result{}, err
 	}
 	return res, nil
+}
+
+// refreshLotAvg sets a dual-unit lot's average secondary quantity per base unit to what is actually
+// in stock in it. Nothing changes for an empty lot or no lot.
+func refreshLotAvg(ctx context.Context, tx pgx.Tx, lotID uuid.UUID) error {
+	if lotID == uuid.Nil {
+		return nil
+	}
+	_, err := tx.Exec(ctx, `
+		UPDATE inventory.lots l SET avg_qty2_per_qty = coalesce((
+			SELECT round(sum(b.qty2) / sum(b.qty), 10) FROM inventory.stock_balances b
+			WHERE b.lot_id = l.id AND b.item_id = l.item_id HAVING sum(b.qty) > 0 AND sum(b.qty2) > 0), l.avg_qty2_per_qty)
+		WHERE l.id = $1`, lotID)
+	return err
 }
 
 var kindLabel = map[string]string{

@@ -66,11 +66,16 @@ type BomInput struct {
 type Bom struct {
 	ID        uuid.UUID   `json:"id"`
 	ItemID    uuid.UUID   `json:"item_id"`
+	ItemCode  string      `json:"item_code"`
+	ItemName  string      `json:"item_name"`
 	Code      string      `json:"code"`
 	Version   int         `json:"version"`
 	Kind      string      `json:"kind"`
 	OutputQty dec.Decimal `json:"output_qty"`
 	RoutingID uuid.UUID   `json:"routing_id"`
+	// IsDefault marks the current version, the one Quick Assembly uses.
+	IsDefault bool        `json:"is_default"`
+	IsActive  bool        `json:"is_active"`
 	Lines     []BomLine   `json:"lines"`
 	Charges   []BomCharge `json:"charges"`
 }
@@ -78,6 +83,8 @@ type Bom struct {
 // BomLine is a stored recipe line.
 type BomLine struct {
 	ItemID         uuid.UUID   `json:"item_id"`
+	ItemCode       string      `json:"item_code"`
+	ItemName       string      `json:"item_name"`
 	Qty            dec.Decimal `json:"qty"`
 	UomID          uuid.UUID   `json:"uom_id"`
 	UomCode        string      `json:"uom"`
@@ -260,51 +267,81 @@ func defaultBom(ctx context.Context, tx pgx.Tx, companyID, itemID uuid.UUID) (Bo
 	return loadBom(ctx, tx, bomID)
 }
 
-func loadBom(ctx context.Context, tx pgx.Tx, bomID uuid.UUID) (Bom, error) {
+// bomCols are the header columns scanned by scanBom; the query must join inventory.items i.
+const bomCols = `b.id, b.item_id, i.code, i.name, b.code, b.version, b.kind, b.output_qty, b.routing_id, b.is_default, b.is_active`
+
+func scanBom(row pgx.Row) (Bom, error) {
 	var b Bom
 	var routing *uuid.UUID
-	err := tx.QueryRow(ctx, `SELECT id, item_id, code, version, kind, output_qty, routing_id FROM mfg.boms WHERE id = $1`, bomID).
-		Scan(&b.ID, &b.ItemID, &b.Code, &b.Version, &b.Kind, &b.OutputQty, &routing)
+	err := row.Scan(&b.ID, &b.ItemID, &b.ItemCode, &b.ItemName, &b.Code, &b.Version, &b.Kind, &b.OutputQty, &routing, &b.IsDefault, &b.IsActive)
+	if routing != nil {
+		b.RoutingID = *routing
+	}
+	return b, err
+}
+
+func loadBom(ctx context.Context, tx pgx.Tx, bomID uuid.UUID) (Bom, error) {
+	b, err := scanBom(tx.QueryRow(ctx, `SELECT `+bomCols+` FROM mfg.boms b JOIN inventory.items i ON i.id = b.item_id WHERE b.id = $1`, bomID))
 	if err == pgx.ErrNoRows {
 		return b, apperr.NotFound("recipe")
 	}
 	if err != nil {
 		return b, err
 	}
-	if routing != nil {
-		b.RoutingID = *routing
-	}
-	rows, err := tx.Query(ctx, `
-		SELECT l.component_item_id, l.qty, l.uom_id, u.code, l.scrap_pct, l.is_packing, l.count_in_net_weight, coalesce(l.qty2, 0)
-		FROM mfg.bom_lines l JOIN inventory.uoms u ON u.id = l.uom_id WHERE l.bom_id = $1 ORDER BY l.line_no`, bomID)
-	if err != nil {
+	boms := []Bom{b}
+	if err := fillBoms(ctx, tx, boms); err != nil {
 		return b, err
 	}
+	return boms[0], nil
+}
+
+// fillBoms loads the lines and charges of several recipes with one query each.
+func fillBoms(ctx context.Context, tx pgx.Tx, boms []Bom) error {
+	if len(boms) == 0 {
+		return nil
+	}
+	ids := make([]uuid.UUID, len(boms))
+	at := make(map[uuid.UUID]int, len(boms))
+	for i, b := range boms {
+		ids[i], at[b.ID] = b.ID, i
+		boms[i].Lines, boms[i].Charges = []BomLine{}, []BomCharge{}
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT l.bom_id, l.component_item_id, i.code, i.name, l.qty, l.uom_id, u.code, l.scrap_pct, l.is_packing, l.count_in_net_weight, coalesce(l.qty2, 0)
+		FROM mfg.bom_lines l JOIN inventory.uoms u ON u.id = l.uom_id JOIN inventory.items i ON i.id = l.component_item_id
+		WHERE l.bom_id = ANY($1) ORDER BY l.bom_id, l.line_no`, ids)
+	if err != nil {
+		return err
+	}
 	for rows.Next() {
+		var bomID uuid.UUID
 		var l BomLine
-		if err := rows.Scan(&l.ItemID, &l.Qty, &l.UomID, &l.UomCode, &l.ScrapPct, &l.IsPacking, &l.InNetWeight, &l.StandardSecond); err != nil {
+		if err := rows.Scan(&bomID, &l.ItemID, &l.ItemCode, &l.ItemName, &l.Qty, &l.UomID, &l.UomCode, &l.ScrapPct, &l.IsPacking, &l.InNetWeight, &l.StandardSecond); err != nil {
 			rows.Close()
-			return b, err
+			return err
 		}
-		b.Lines = append(b.Lines, l)
+		boms[at[bomID]].Lines = append(boms[at[bomID]].Lines, l)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return b, err
+		return err
 	}
-	rows, err = tx.Query(ctx, `SELECT charge_type, coalesce(description, ''), amount_per_unit, credit_role FROM mfg.bom_charges WHERE bom_id = $1 ORDER BY charge_type, id`, bomID)
+	rows, err = tx.Query(ctx, `
+		SELECT bom_id, charge_type, coalesce(description, ''), amount_per_unit, credit_role FROM mfg.bom_charges
+		WHERE bom_id = ANY($1) ORDER BY bom_id, charge_type, id`, ids)
 	if err != nil {
-		return b, err
+		return err
 	}
 	defer rows.Close()
 	for rows.Next() {
+		var bomID uuid.UUID
 		var c BomCharge
-		if err := rows.Scan(&c.Type, &c.Description, &c.AmountPerUnit, &c.CreditRole); err != nil {
-			return b, err
+		if err := rows.Scan(&bomID, &c.Type, &c.Description, &c.AmountPerUnit, &c.CreditRole); err != nil {
+			return err
 		}
-		b.Charges = append(b.Charges, c)
+		boms[at[bomID]].Charges = append(boms[at[bomID]].Charges, c)
 	}
-	return b, rows.Err()
+	return rows.Err()
 }
 
 // Component is one item a virtual combo deducts when it is sold, in the component's base unit.

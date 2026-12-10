@@ -359,14 +359,17 @@ func (s *Service) TraceForward(ctx context.Context, companyID, itemID, lotID uui
 func (s *Service) trace(ctx context.Context, companyID, itemID, lotID uuid.UUID, from, to string) ([]TraceNode, error) {
 	var out []TraceNode
 	q := `
-		WITH RECURSIVE tr AS (
+		WITH RECURSIVE live AS (
+			SELECT g.* FROM mfg.lot_genealogy g JOIN mfg.transformations t ON t.id = g.transformation_id
+			WHERE g.company_id = $1 AND t.status = 'posted'
+		), tr AS (
 			SELECT g.` + to + `_item_id AS item_id, g.` + to + `_lot_id AS lot_id, g.transformation_id, g.qty, g.cost, 1 AS depth, ARRAY[g.id] AS path
-			FROM mfg.lot_genealogy g
-			WHERE g.company_id = $1 AND g.` + from + `_item_id = $2 AND g.` + from + `_lot_id = $3
+			FROM live g
+			WHERE g.` + from + `_item_id = $2 AND g.` + from + `_lot_id = $3
 			UNION ALL
 			SELECT g.` + to + `_item_id, g.` + to + `_lot_id, g.transformation_id, g.qty, g.cost, tr.depth + 1, tr.path || g.id
-			FROM mfg.lot_genealogy g JOIN tr ON g.` + from + `_item_id = tr.item_id AND g.` + from + `_lot_id = tr.lot_id
-			WHERE g.company_id = $1 AND tr.depth < 10 AND NOT g.id = ANY(tr.path)
+			FROM live g JOIN tr ON g.` + from + `_item_id = tr.item_id AND g.` + from + `_lot_id = tr.lot_id
+			WHERE tr.depth < 10 AND NOT g.id = ANY(tr.path)
 			  AND tr.lot_id <> '00000000-0000-0000-0000-000000000000'::uuid
 		)
 		SELECT tr.depth, tr.item_id, i.name, tr.lot_id, coalesce(l.lot_no, ''), t.id, t.doc_no, t.kind, t.doc_date, tr.qty, tr.cost
