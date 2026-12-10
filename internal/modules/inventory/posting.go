@@ -46,7 +46,19 @@ type Move struct {
 	// PoolNeutral marks a move that only changes where stock is or what state it is in
 	// (transfer, on approval, bin move). The cost pool is not touched.
 	PoolNeutral bool
+	// BinsHandled tells after-post hooks (WMS) that the caller already moved bin-level stock
+	// for this move, e.g. a WMS shipment that released picked stock from its staging bin.
+	BinsHandled bool
 }
+
+// AfterPostHook runs at the end of every Post call, inside the same transaction. The WMS module
+// uses it to keep bin-level stock in step with the warehouse-level ledger (ADR-0008).
+type AfterPostHook func(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, posted []Posted) error
+
+var afterPost []AfterPostHook
+
+// RegisterAfterPost adds a hook. Call it from an init function only.
+func RegisterAfterPost(h AfterPostHook) { afterPost = append(afterPost, h) }
 
 // Posted is a move as written to the ledger.
 type Posted struct {
@@ -273,6 +285,11 @@ func Post(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, moves []Move) ([]
 			avg = dec.Cost(dec.Div(p.value, p.qty))
 		}
 		if _, err := tx.Exec(ctx, `UPDATE inventory.cost_pools SET qty = $2, value = $3, avg_cost = $4, updated_at = now() WHERE id = $1`, p.id, p.qty, p.value, avg); err != nil {
+			return nil, err
+		}
+	}
+	for _, h := range afterPost {
+		if err := h(ctx, tx, companyID, out); err != nil {
 			return nil, err
 		}
 	}

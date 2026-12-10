@@ -118,6 +118,33 @@ func TestEveryTenantTableHasRLS(t *testing.T) {
 	}
 }
 
+// The application role must not be able to UPDATE, DELETE or TRUNCATE any ledger table or any of
+// its partitions, even after later migrations call core.grant_app() again.
+func TestLedgersHaveNoUpdateOrDeleteGrant(t *testing.T) {
+	d := testdb.Get(t)
+	rows, err := d.Owner.Query(context.Background(), `
+		SELECT p.relid::regclass::text, priv
+		FROM unnest(ARRAY['inventory.stock_moves','acct.journals','acct.journal_lines','acct.party_ledger',
+		                  'audit.audit_log','audit.login_history']::regclass[]) AS t(rel)
+		CROSS JOIN LATERAL pg_partition_tree(t.rel) p
+		CROSS JOIN unnest(ARRAY['UPDATE','DELETE','TRUNCATE']) AS priv
+		WHERE has_table_privilege('erp_app', p.relid, priv)`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var rel, priv string
+		if err := rows.Scan(&rel, &priv); err != nil {
+			t.Fatal(err)
+		}
+		t.Errorf("erp_app has %s on ledger table %s", priv, rel)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestAuditLogIsAppendOnly(t *testing.T) {
 	d := testdb.Get(t)
 	ctx := context.Background()
