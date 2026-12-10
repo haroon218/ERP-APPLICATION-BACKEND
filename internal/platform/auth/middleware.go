@@ -92,6 +92,7 @@ func Check(ctx context.Context, perm string) error {
 
 // Require is middleware that rejects callers without the permission.
 func Require(perm string) func(http.Handler) http.Handler {
+	noteRequired(perm)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if err := Check(r.Context(), perm); err != nil {
@@ -105,6 +106,7 @@ func Require(perm string) func(http.Handler) http.Handler {
 
 // RequireAny is middleware that accepts callers holding at least one of the permissions.
 func RequireAny(perms ...string) func(http.Handler) http.Handler {
+	noteRequired(perms...)
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			id, ok := tenancy.From(r.Context())

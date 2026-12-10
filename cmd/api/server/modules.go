@@ -5,7 +5,12 @@ import (
 	"github.com/erp/erp/internal/modules/core"
 	"github.com/erp/erp/internal/modules/inventory"
 	"github.com/erp/erp/internal/modules/mfg"
+	"github.com/erp/erp/internal/modules/parties"
+	"github.com/erp/erp/internal/modules/pos"
 	"github.com/erp/erp/internal/modules/purchase"
+	"github.com/erp/erp/internal/modules/sales"
+	"github.com/erp/erp/internal/modules/templates"
+	"github.com/erp/erp/internal/modules/wms"
 	"github.com/erp/erp/internal/platform/httpx"
 )
 
@@ -15,8 +20,14 @@ import (
 // The core module (companies, users, roles, audit) is wired in server.go because it also needs the
 // auth service and the platform token.
 var businessModules = []httpx.Module{
+	inventory.Mount,
+	parties.Mount,
 	purchase.Mount,
+	sales.Mount,
+	pos.Mount,
 	mfg.Mount,
+	wms.Mount,
+	templates.Mount,
 }
 
 // Every new company gets the default chart of accounts and the default units, reason codes and

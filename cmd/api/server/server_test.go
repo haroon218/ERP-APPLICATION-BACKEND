@@ -990,3 +990,18 @@ func TestOutboxEventsFromTheAPIAreDispatched(t *testing.T) {
 		t.Fatalf("platform.tenant.provisioned was not dispatched for the new tenant; saw %d event types", len(seen))
 	}
 }
+
+// Every permission a mounted route requires must be in the core catalog; otherwise only the owner
+// wildcard could ever reach that route and custom roles could not be given it.
+func TestEveryRequiredPermissionIsInCatalog(t *testing.T) {
+	newAPI(t) // builds the router, which records the permissions passed to auth.Require/RequireAny
+	var missing []string
+	for _, p := range auth.RequiredPermissions() {
+		if !core.IsPermission(p) {
+			missing = append(missing, p)
+		}
+	}
+	if len(missing) > 0 {
+		t.Fatalf("%d route permissions are not in core's catalog:\n%s", len(missing), strings.Join(missing, "\n"))
+	}
+}
