@@ -1,0 +1,176 @@
+package auth
+
+import (
+	"context"
+	"net/http"
+	"sort"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/erp/erp/internal/platform/httpx"
+	"github.com/erp/erp/internal/platform/tenancy"
+)
+
+// Handlers serves /auth/*.
+type Handlers struct {
+	Svc *Service
+	// LoginLimiter throttles login attempts per client address and per account.
+	LoginLimiter *httpx.RateLimiter
+	TrustProxy   bool
+}
+
+// MountPublic registers the endpoints that need no access token.
+func (h *Handlers) MountPublic(r chi.Router) {
+	r.Post("/auth/login", h.login)
+	r.Post("/auth/refresh", h.refresh)
+	r.Post("/auth/logout", h.logout)
+}
+
+// MountAuthenticated registers the endpoints that need an access token.
+func (h *Handlers) MountAuthenticated(r chi.Router) {
+	r.Get("/auth/me", h.me)
+}
+
+type loginRequest struct {
+	Tenant   string `json:"tenant"`
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+func (h *Handlers) login(w http.ResponseWriter, r *http.Request) {
+	var in loginRequest
+	if err := httpx.Decode(w, r, &in); err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	if h.LoginLimiter != nil {
+		ip := httpx.ClientIP(r, h.TrustProxy)
+		if !h.LoginLimiter.Allow("ip:"+ip) || !h.LoginLimiter.Allow("acct:"+in.Tenant+"/"+in.Email) {
+			w.Header().Set("Retry-After", "60")
+			httpx.Error(w, r, httpx.ErrRateLimited())
+			return
+		}
+	}
+	t, err := h.Svc.Login(r.Context(), in.Tenant, in.Email, in.Password)
+	if err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.JSON(w, http.StatusOK, t)
+}
+
+type refreshRequest struct {
+	RefreshToken string `json:"refresh_token"`
+}
+
+func (h *Handlers) refresh(w http.ResponseWriter, r *http.Request) {
+	var in refreshRequest
+	if err := httpx.Decode(w, r, &in); err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	t, err := h.Svc.Refresh(r.Context(), in.RefreshToken)
+	if err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	httpx.JSON(w, http.StatusOK, t)
+}
+
+func (h *Handlers) logout(w http.ResponseWriter, r *http.Request) {
+	var in refreshRequest
+	if err := httpx.Decode(w, r, &in); err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	if err := h.Svc.Logout(r.Context(), in.RefreshToken); err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// Me is the response of GET /auth/me.
+type Me struct {
+	User struct {
+		ID       uuid.UUID `json:"id"`
+		Email    string    `json:"email"`
+		FullName string    `json:"full_name"`
+		Locale   string    `json:"locale"`
+	} `json:"user"`
+	Tenant struct {
+		ID   uuid.UUID `json:"id"`
+		Name string    `json:"name"`
+		Slug string    `json:"slug"`
+	} `json:"tenant"`
+	Companies   []MeCompany `json:"companies"`
+	CompanyID   *uuid.UUID  `json:"company_id,omitempty"`
+	Permissions []string    `json:"permissions"`
+	Scope       Scope       `json:"scope"`
+}
+
+// MeCompany is a company the user can switch to.
+type MeCompany struct {
+	ID           uuid.UUID `json:"id"`
+	Code         string    `json:"code"`
+	Name         string    `json:"name"`
+	BaseCurrency string    `json:"base_currency"`
+}
+
+func (h *Handlers) me(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	id, _ := tenancy.From(ctx)
+	var out Me
+	if err := h.Svc.Pool.QueryRow(ctx, `SELECT id, name, slug FROM platform.tenants WHERE id = $1`, id.TenantID).
+		Scan(&out.Tenant.ID, &out.Tenant.Name, &out.Tenant.Slug); err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	az, err := h.Svc.Resolve(ctx, id.TenantID, id.UserID, uuid.Nil)
+	if err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	err = tenancy.WithTx(ctx, h.Svc.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `SELECT id, email::text, full_name, locale FROM core.users WHERE id = $1`, id.UserID).
+			Scan(&out.User.ID, &out.User.Email, &out.User.FullName, &out.User.Locale); err != nil {
+			return err
+		}
+		rows, err := tx.Query(ctx, `
+			SELECT id, code, name, base_currency::text FROM core.companies
+			WHERE deleted_at IS NULL AND ($1 OR id = ANY($2))
+			ORDER BY name`, az.AllCompany, az.CompanyIDs)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		out.Companies = []MeCompany{}
+		for rows.Next() {
+			var c MeCompany
+			if err := rows.Scan(&c.ID, &c.Code, &c.Name, &c.BaseCurrency); err != nil {
+				return err
+			}
+			out.Companies = append(out.Companies, c)
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	if id.CompanyID != uuid.Nil {
+		c := id.CompanyID
+		out.CompanyID = &c
+	}
+	out.Permissions = make([]string, 0, len(id.Permissions))
+	for p := range id.Permissions {
+		out.Permissions = append(out.Permissions, p)
+	}
+	sort.Strings(out.Permissions)
+	out.Scope = ScopeFrom(ctx)
+	httpx.JSON(w, http.StatusOK, out)
+}

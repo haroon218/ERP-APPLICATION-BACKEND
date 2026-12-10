@@ -1,0 +1,146 @@
+package acct
+
+import (
+	"context"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/erp/erp/internal/shared/ids"
+)
+
+// Account role names. Posting code refers to roles; each company maps a role to an account
+// (acct.account_roles), optionally overridden per item category. See docs/11-accounting.md.
+const (
+	RoleCash               = "cash"
+	RoleBank               = "bank"
+	RoleCardClearing       = "card_clearing"
+	RoleAR                 = "ar"
+	RoleLoansReceivable    = "loans_receivable"
+	RoleVendorAdvances     = "vendor_advances"
+	RoleInventory          = "inventory"
+	RoleAP                 = "ap"
+	RoleGRNI               = "grni"
+	RoleCustomerAdvances   = "customer_advances"
+	RoleWagesPayable       = "wages_payable"
+	RoleTaxPayable         = "tax_payable"
+	RoleOpeningEquity      = "opening_equity"
+	RoleRetainedEarnings   = "retained_earnings"
+	RoleSales              = "sales"
+	RoleSalesReturns       = "sales_returns"
+	RoleSalesDiscount      = "sales_discount"
+	RoleLateFeeIncome      = "late_fee_income"
+	RoleInventoryGain      = "inventory_gain"
+	RoleCOGS               = "cogs"
+	RoleLossDamage         = "loss_damage"
+	RoleLossExpiry         = "loss_expiry"
+	RoleLossWaste          = "loss_waste"
+	RoleLossUnpack         = "loss_unpack"
+	RoleWeightVariance     = "weight_variance"
+	RoleLossShrinkage      = "loss_shrinkage"
+	RoleFreightExpense     = "freight_expense"
+	RoleBadDebt            = "bad_debt"
+	RoleCashOverShort      = "cash_over_short"
+	RoleRounding           = "rounding"
+	RoleSalaryExpense      = "salary_expense"
+	RoleSalaryPayable      = "salary_payable"
+	RolePayrollTaxPayable  = "payroll_tax_payable"
+	RoleSocialSecPayable   = "social_security_payable"
+	RoleProvidentPayable   = "provident_fund_payable"
+	RoleStaffAdvances      = "staff_advances"
+	RoleEmployerContribExp = "employer_contribution_expense"
+)
+
+type seedAccount struct {
+	code, name, typ, subtype, role string
+	control                        bool
+}
+
+// defaultChart is the retail chart of accounts from docs/11-accounting.md.
+var defaultChart = []seedAccount{
+	{"1100", "Cash in Hand", "asset", "cash", RoleCash, false},
+	{"1110", "Petty Cash", "asset", "cash", "", false},
+	{"1200", "Bank Account", "asset", "bank", RoleBank, false},
+	{"1210", "Card and Wallet Clearing", "asset", "bank", RoleCardClearing, false},
+	{"1300", "Accounts Receivable", "asset", "receivable", RoleAR, true},
+	{"1310", "Loans Receivable", "asset", "receivable", RoleLoansReceivable, true},
+	{"1320", "Vendor Advances", "asset", "other", RoleVendorAdvances, false},
+	{"1330", "Staff Advances", "asset", "other", RoleStaffAdvances, false},
+	{"1400", "Inventory", "asset", "inventory", RoleInventory, false},
+	{"1410", "Work in Progress", "asset", "inventory", "wip", false},
+	{"1450", "Input Tax Receivable", "asset", "other", "tax_receivable", false},
+	{"1500", "Fixed Assets", "asset", "fixed", "fixed_assets", false},
+	{"1510", "Accumulated Depreciation", "asset", "fixed", "accum_depreciation", false},
+	{"2100", "Accounts Payable", "liability", "payable", RoleAP, true},
+	{"2110", "Goods Received Not Invoiced", "liability", "other", RoleGRNI, false},
+	{"2120", "Customer Advances", "liability", "other", RoleCustomerAdvances, false},
+	{"2130", "Landed Cost Clearing", "liability", "other", "landed_cost_clearing", false},
+	{"2200", "Wages Payable", "liability", "other", RoleWagesPayable, false},
+	{"2210", "Salary Payable", "liability", "other", RoleSalaryPayable, false},
+	{"2220", "Payroll Tax Payable", "liability", "other", RolePayrollTaxPayable, false},
+	{"2230", "Social Security (EOBI) Payable", "liability", "other", RoleSocialSecPayable, false},
+	{"2240", "Provident Fund Payable", "liability", "other", RoleProvidentPayable, false},
+	{"2250", "Commission Payable", "liability", "other", "commission_payable", false},
+	{"2300", "Sales Tax Payable", "liability", "tax", RoleTaxPayable, false},
+	{"2310", "Withholding Tax Payable", "liability", "tax", "wht_payable", false},
+	{"2400", "Gift Cards and Store Credit", "liability", "other", "stored_value_liability", false},
+	{"3100", "Owner's Capital", "equity", "capital", "", false},
+	{"3200", "Opening Balance Equity", "equity", "capital", RoleOpeningEquity, false},
+	{"3300", "Retained Earnings", "equity", "retained", RoleRetainedEarnings, false},
+	{"4100", "Sales", "income", "revenue", RoleSales, false},
+	{"4110", "Sales Returns", "income", "revenue_contra", RoleSalesReturns, false},
+	{"4120", "Sales Discounts", "income", "revenue_contra", RoleSalesDiscount, false},
+	{"4200", "Late Fee Income", "income", "other_income", RoleLateFeeIncome, false},
+	{"4210", "Inventory Gain", "income", "other_income", RoleInventoryGain, false},
+	{"4300", "Exchange Gain", "income", "other_income", "fx_gain", false},
+	{"5100", "Cost of Goods Sold", "expense", "cogs", RoleCOGS, false},
+	{"5110", "Purchase Price Variance", "expense", "cogs", "purchase_price_variance", false},
+	{"5120", "Production Variance", "expense", "cogs", "production_variance", false},
+	{"5200", "Loss – Damage", "expense", "inventory_loss", RoleLossDamage, false},
+	{"5210", "Loss – Expiry", "expense", "inventory_loss", RoleLossExpiry, false},
+	{"5220", "Loss – Waste", "expense", "inventory_loss", RoleLossWaste, false},
+	{"5230", "Loss on Unpack", "expense", "inventory_loss", RoleLossUnpack, false},
+	{"5240", "Weight Variance", "expense", "inventory_loss", RoleWeightVariance, false},
+	{"5250", "Loss – Theft and Shrinkage", "expense", "inventory_loss", RoleLossShrinkage, false},
+	{"6100", "Salaries and Wages", "expense", "operating", RoleSalaryExpense, false},
+	{"6110", "Employer Contributions", "expense", "operating", RoleEmployerContribExp, false},
+	{"6120", "Sales Commission", "expense", "operating", "commission_expense", false},
+	{"6200", "Rent", "expense", "operating", "", false},
+	{"6210", "Utilities", "expense", "operating", "", false},
+	{"6220", "Freight and Delivery", "expense", "operating", RoleFreightExpense, false},
+	{"6300", "Bad Debts", "expense", "operating", RoleBadDebt, false},
+	{"6310", "Cash Over/Short", "expense", "operating", RoleCashOverShort, false},
+	{"6320", "Rounding", "expense", "operating", RoleRounding, false},
+	{"6330", "Depreciation", "expense", "operating", "depreciation_expense", false},
+	{"6340", "Exchange Loss", "expense", "operating", "fx_loss", false},
+	{"6350", "Bank Charges", "expense", "operating", "bank_charges", false},
+	{"6900", "Miscellaneous Expense", "expense", "operating", "", false},
+}
+
+// SeedCompany creates the default chart of accounts and role mapping for a new company.
+// It is idempotent.
+func SeedCompany(ctx context.Context, tx pgx.Tx, tenantID, companyID uuid.UUID) error {
+	for _, a := range defaultChart {
+		var accountID uuid.UUID
+		err := tx.QueryRow(ctx, `
+			INSERT INTO acct.accounts (id, tenant_id, company_id, code, name, type, subtype, is_control)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+			ON CONFLICT (tenant_id, company_id, code) DO UPDATE SET name = acct.accounts.name
+			RETURNING id`,
+			ids.New(), tenantID, companyID, a.code, a.name, a.typ, a.subtype, a.control).Scan(&accountID)
+		if err != nil {
+			return err
+		}
+		if a.role == "" {
+			continue
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO acct.account_roles (id, tenant_id, company_id, role, account_id)
+			VALUES ($1, $2, $3, $4, $5)
+			ON CONFLICT DO NOTHING`,
+			ids.New(), tenantID, companyID, a.role, accountID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
