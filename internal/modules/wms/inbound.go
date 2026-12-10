@@ -2,12 +2,15 @@ package wms
 
 import (
 	"context"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/erp/erp/internal/modules/inventory"
+	"github.com/erp/erp/internal/modules/purchase"
 	"github.com/erp/erp/internal/platform/audit"
 	"github.com/erp/erp/internal/platform/tenancy"
 	"github.com/erp/erp/internal/shared/apperr"
@@ -340,22 +343,27 @@ func ChangeState(ctx context.Context, tx pgx.Tx, c StateChange) error {
 	if c.From == c.To && c.ToBinID == uuid.Nil {
 		return nil
 	}
+	var from Bin
 	if c.BinID != uuid.Nil {
-		b, err := stockBin(ctx, tx, c.BinID)
-		if err != nil {
-			return err
-		}
-		if err := binAdd(ctx, tx, c.CompanyID, b, c.ItemID, c.LotID, c.From, c.Qty.Neg(), c.Qty2.Neg()); err != nil {
+		var err error
+		if from, err = stockBin(ctx, tx, c.BinID); err != nil {
 			return err
 		}
 	}
+	// The ledger first, then the bins: every writer takes the cost-pool lock before bin rows, so
+	// a WMS command and a sale of the same item cannot deadlock.
 	if c.From != c.To {
 		if _, err := inventory.Post(ctx, tx, c.CompanyID, []inventory.Move{
 			{Date: c.Date, ItemID: c.ItemID, LotID: c.LotID, WarehouseID: c.WarehouseID, State: c.From, Qty: c.Qty.Neg(), Qty2: c.Qty2.Neg(),
-				MoveType: "state_change", SourceType: c.SourceType, SourceID: c.SourceID, PoolNeutral: true},
+				MoveType: "state_change", SourceType: c.SourceType, SourceID: c.SourceID, PoolNeutral: true, BinsHandled: true},
 			{Date: c.Date, ItemID: c.ItemID, LotID: c.LotID, WarehouseID: c.WarehouseID, State: c.To, Qty: c.Qty, Qty2: c.Qty2,
-				MoveType: "state_change", SourceType: c.SourceType, SourceID: c.SourceID, PoolNeutral: true},
+				MoveType: "state_change", SourceType: c.SourceType, SourceID: c.SourceID, PoolNeutral: true, BinsHandled: true},
 		}); err != nil {
+			return err
+		}
+	}
+	if c.BinID != uuid.Nil {
+		if err := binAdd(ctx, tx, c.CompanyID, from, c.ItemID, c.LotID, c.From, c.Qty.Neg(), c.Qty2.Neg()); err != nil {
 			return err
 		}
 	}
@@ -384,14 +392,19 @@ func ChangeState(ctx context.Context, tx pgx.Tx, c StateChange) error {
 
 // QCLine is the verdict on one item and lot held in the qc state.
 type QCLine struct {
-	ItemID      uuid.UUID   `json:"item_id"`
+	// GRNLineID is the goods receipt line the stock came in on, for goods received from a vendor.
+	// The purchase module then owns the decision (ADR-0009): accepted stock becomes available and
+	// rejected stock goes back to the vendor on a purchase return; this module moves the bins only.
+	// uuid.Nil for qc stock that did not come from a vendor (customer returns, transfers, counts).
+	GRNLineID   uuid.UUID   `json:"grn_line_id"`
+	ItemID      uuid.UUID   `json:"item_id"` // may be left empty on a GRN line
 	LotID       uuid.UUID   `json:"lot_id"`
 	BinID       uuid.UUID   `json:"bin_id"`        // QC bin holding the stock; uuid.Nil when it is in no bin
 	Accepted    dec.Decimal `json:"accepted"`      // qc -> available
-	Rejected    dec.Decimal `json:"rejected"`      // qc -> damaged
+	Rejected    dec.Decimal `json:"rejected"`      // qc -> damaged; on a GRN line: returned to the vendor
 	Quarantined dec.Decimal `json:"quarantined"`   // stays in qc; the lot is put on quarantine
-	Qty2PerQty  dec.Decimal `json:"qty2_per_qty"`  // secondary quantity per unit, for dual-unit items
-	RejectBinID uuid.UUID   `json:"reject_bin_id"` // optional: rejected stock is moved to this bin
+	Qty2PerQty  dec.Decimal `json:"qty2_per_qty"`  // secondary quantity per unit, for dual-unit items (not on a GRN line)
+	RejectBinID uuid.UUID   `json:"reject_bin_id"` // optional: rejected stock is moved to this bin (not on a GRN line)
 	Reason      string      `json:"reason"`
 }
 
@@ -410,6 +423,51 @@ type QCInput struct {
 type QCResult struct {
 	ID    uuid.UUID `json:"id"`
 	DocNo string    `json:"doc_no"`
+	// PurchaseReturns are the returns to the vendor the purchase module made for rejected GRN lines.
+	PurchaseReturns []uuid.UUID `json:"purchase_returns"`
+}
+
+// grnQC is the part of an inspection that the purchase module decides, for one goods receipt.
+type grnQC struct {
+	grnID   uuid.UUID
+	lines   []purchase.QCLine
+	reasons []string
+	keys    []stockKey // to check after the decision posts
+}
+
+// grnLineForQC loads a goods receipt line and checks it against the inspection line. It returns
+// the receipt and the secondary quantities purchase.DecideQCTx will post for the accepted and the
+// rejected units (the same cumulative split, so bin stock and ledger agree on them).
+func grnLineForQC(ctx context.Context, tx pgx.Tx, companyID, warehouseID uuid.UUID, n int, l *QCLine) (grnID uuid.UUID, acc2, rej2 dec.Decimal, err error) {
+	var company, wh, item, lot uuid.UUID
+	var qty, qty2, pending dec.Decimal
+	err = tx.QueryRow(ctx, `
+		SELECT g.id, g.company_id, l.warehouse_id, l.item_id, l.lot_id, l.qty, l.qty2, l.qty_pending
+		FROM purchase.grn_lines l JOIN purchase.grns g ON g.id = l.grn_id WHERE l.id = $1`, l.GRNLineID).
+		Scan(&grnID, &company, &wh, &item, &lot, &qty, &qty2, &pending)
+	if err == pgx.ErrNoRows || (err == nil && company != companyID) {
+		return grnID, acc2, rej2, apperr.NotFound("goods receipt line")
+	}
+	if err != nil {
+		return grnID, acc2, rej2, err
+	}
+	if wh != warehouseID {
+		return grnID, acc2, rej2, apperr.Validation("wrong_warehouse", "line %d: the goods were received into another warehouse", n)
+	}
+	if (l.ItemID != uuid.Nil && l.ItemID != item) || (l.LotID != uuid.Nil && l.LotID != lot) {
+		return grnID, acc2, rej2, apperr.Validation("wrong_item", "line %d: the item or lot is not the one on the receipt line", n)
+	}
+	if l.RejectBinID != uuid.Nil {
+		return grnID, acc2, rej2, apperr.Validation("reject_bin_not_allowed", "line %d: goods rejected from a vendor receipt go back to the vendor", n)
+	}
+	l.ItemID, l.LotID = item, lot
+	if qty.IsPositive() {
+		q2 := func(x dec.Decimal) dec.Decimal { return dec.Qty(qty2.Mul(x).Div(qty)) }
+		done := qty.Sub(pending)
+		acc2 = q2(done.Add(l.Accepted)).Sub(q2(done))
+		rej2 = q2(done.Add(l.Accepted).Add(l.Rejected)).Sub(q2(done.Add(l.Accepted)))
+	}
+	return grnID, acc2, rej2, nil
 }
 
 // Inspect posts a quality inspection: accepted stock becomes available, rejected stock becomes
@@ -444,6 +502,8 @@ func InspectTx(ctx context.Context, tx pgx.Tx, in QCInput) (QCResult, error) {
 		out.ID, id.TenantID, in.CompanyID, in.WarehouseID, docNo, in.Date, nullStr(in.SourceType), nullUUID(in.SourceID), nullUUID(id.UserID), nullStr(in.Notes)); err != nil {
 		return out, err
 	}
+	var grns []*grnQC
+	byGRN := map[uuid.UUID]*grnQC{}
 	for i, l := range in.Lines {
 		if l.Accepted.IsNegative() || l.Rejected.IsNegative() || l.Quarantined.IsNegative() {
 			return out, apperr.Validation("bad_qty", "line %d: quantities cannot be negative", i+1)
@@ -454,6 +514,13 @@ func InspectTx(ctx context.Context, tx pgx.Tx, in QCInput) (QCResult, error) {
 		}
 		if l.Rejected.IsPositive() && l.Reason == "" {
 			return out, apperr.Validation("reason_required", "line %d: a reason is required for rejected stock", i+1)
+		}
+		var grnID uuid.UUID
+		var acc2, rej2 dec.Decimal
+		if l.GRNLineID != uuid.Nil {
+			if grnID, acc2, rej2, err = grnLineForQC(ctx, tx, in.CompanyID, in.WarehouseID, i+1, &l); err != nil {
+				return out, err
+			}
 		}
 		// Everything on the line must be in the qc state (and in the QC bin, when one is given).
 		onHand, err := inventory.OnHand(ctx, tx, in.CompanyID, l.ItemID, in.WarehouseID, inventory.StateQC)
@@ -473,21 +540,54 @@ func InspectTx(ctx context.Context, tx pgx.Tx, in QCInput) (QCResult, error) {
 			}
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO wms.qc_inspection_lines (id, tenant_id, inspection_id, line_no, item_id, lot_id, bin_id, qty_accepted, qty_rejected, qty_quarantined, reason)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-			ids.New(), id.TenantID, out.ID, i+1, l.ItemID, l.LotID, nullUUID(l.BinID), l.Accepted, l.Rejected, l.Quarantined, nullStr(l.Reason)); err != nil {
+			INSERT INTO wms.qc_inspection_lines (id, tenant_id, inspection_id, line_no, item_id, lot_id, bin_id, qty_accepted, qty_rejected, qty_quarantined, reason, grn_line_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+			ids.New(), id.TenantID, out.ID, i+1, l.ItemID, l.LotID, nullUUID(l.BinID), l.Accepted, l.Rejected, l.Quarantined, nullStr(l.Reason), nullUUID(l.GRNLineID)); err != nil {
 			return out, err
 		}
 		base := StateChange{CompanyID: in.CompanyID, WarehouseID: in.WarehouseID, Date: in.Date, ItemID: l.ItemID, LotID: l.LotID, BinID: l.BinID,
 			From: inventory.StateQC, SourceType: "wms.qc_inspection", SourceID: out.ID}
-		if l.Accepted.IsPositive() {
+		if l.GRNLineID != uuid.Nil {
+			// Vendor goods: move the bins now, before purchase posts the decision below, so that the
+			// bin sync hook finds them already moved. Lock the ledger first (lock order).
+			decided := l.Accepted.Add(l.Rejected)
+			if l.BinID != uuid.Nil && decided.IsPositive() {
+				if err := lockPools(ctx, tx, in.CompanyID, []uuid.UUID{l.ItemID}); err != nil {
+					return out, err
+				}
+				qcBin, err := stockBin(ctx, tx, l.BinID)
+				if err != nil {
+					return out, err
+				}
+				if err := binAdd(ctx, tx, in.CompanyID, qcBin, l.ItemID, l.LotID, inventory.StateQC, decided.Neg(), acc2.Add(rej2).Neg()); err != nil {
+					return out, err
+				}
+				if err := binAdd(ctx, tx, in.CompanyID, qcBin, l.ItemID, l.LotID, inventory.StateAvailable, l.Accepted, acc2); err != nil {
+					return out, err
+				}
+			}
+			g := byGRN[grnID]
+			if g == nil {
+				g = &grnQC{grnID: grnID}
+				byGRN[grnID] = g
+				grns = append(grns, g)
+			}
+			if decided.IsPositive() {
+				g.lines = append(g.lines, purchase.QCLine{GRNLineID: l.GRNLineID, Accepted: l.Accepted, Rejected: l.Rejected})
+			}
+			if l.Rejected.IsPositive() && !slices.Contains(g.reasons, l.Reason) {
+				g.reasons = append(g.reasons, l.Reason)
+			}
+			g.keys = append(g.keys, stockKey{in.WarehouseID, l.ItemID, l.LotID, inventory.StateQC}, stockKey{in.WarehouseID, l.ItemID, l.LotID, inventory.StateAvailable})
+		}
+		if l.GRNLineID == uuid.Nil && l.Accepted.IsPositive() {
 			c := base
 			c.To, c.Qty, c.Qty2 = inventory.StateAvailable, l.Accepted, dec.Qty(l.Accepted.Mul(l.Qty2PerQty))
 			if err := ChangeState(ctx, tx, c); err != nil {
 				return out, err
 			}
 		}
-		if l.Rejected.IsPositive() {
+		if l.GRNLineID == uuid.Nil && l.Rejected.IsPositive() {
 			c := base
 			c.To, c.Qty, c.Qty2, c.ToBinID = inventory.StateDamaged, l.Rejected, dec.Qty(l.Rejected.Mul(l.Qty2PerQty)), l.RejectBinID
 			if err := ChangeState(ctx, tx, c); err != nil {
@@ -510,7 +610,27 @@ func InspectTx(ctx context.Context, tx pgx.Tx, in QCInput) (QCResult, error) {
 			}
 		}
 	}
-	return out, record(ctx, tx, "wms.qc_inspection", out.ID, audit.ActionPost, map[string]any{"doc_no": out.DocNo, "input": in}, EventQCPosted)
+	// The purchase module decides vendor goods: accepted becomes available, rejected goes back to
+	// the vendor on a purchase return (and the receipt can bill only what was accepted).
+	for _, g := range grns {
+		if len(g.lines) > 0 {
+			res, err := purchase.DecideQCTx(ctx, tx, purchase.QCInput{CompanyID: in.CompanyID, GRNID: g.grnID, Date: in.Date,
+				Reason: strings.Join(g.reasons, "; "), Lines: g.lines})
+			if err != nil {
+				return out, err
+			}
+			if res.Return != nil {
+				out.PurchaseReturns = append(out.PurchaseReturns, res.Return.ID)
+			}
+		}
+		for _, k := range g.keys {
+			if err := assertBinned(ctx, tx, in.CompanyID, k.warehouse, k.item, k.lot, k.state); err != nil {
+				return out, err
+			}
+		}
+	}
+	return out, record(ctx, tx, "wms.qc_inspection", out.ID, audit.ActionPost,
+		map[string]any{"doc_no": out.DocNo, "input": in, "purchase_returns": out.PurchaseReturns}, EventQCPosted)
 }
 
 // ---------- putaway ----------

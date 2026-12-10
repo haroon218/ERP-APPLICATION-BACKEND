@@ -153,8 +153,13 @@ func (s *Service) ShipTransfer(ctx context.Context, in ShipTransferInput) error 
 		if err := rows.Err(); err != nil {
 			return err
 		}
+		// A line that names its bin is released from that bin here (BinsHandled). A line without a
+		// bin takes stock that is in no bin first; the bin sync hook releases the rest from bins in
+		// walking order.
 		var moves []inventory.Move
+		fromBin := map[uuid.UUID]Bin{}
 		for _, l := range lines {
+			named := false
 			if binID := in.FromBins[l.id]; binID != uuid.Nil {
 				b, err := stockBin(ctx, tx, binID)
 				if err != nil {
@@ -163,20 +168,34 @@ func (s *Service) ShipTransfer(ctx context.Context, in ShipTransferInput) error 
 				if b.WarehouseID != h.from {
 					return apperr.Validation("wrong_bin", "bin %s is not in the source warehouse", b.Code)
 				}
+				fromBin[l.id], named = b, true
+			}
+			moves = append(moves,
+				inventory.Move{Date: in.Date, ItemID: l.item, LotID: l.lot, WarehouseID: h.from, State: inventory.StateAvailable, Qty: l.qty.Neg(), Qty2: l.qty2.Neg(),
+					MoveType: "transfer_out", SourceType: SourceTransfer, SourceID: in.TransferID, SourceLineID: l.id, PoolNeutral: true, BinsHandled: named},
+				inventory.Move{Date: in.Date, ItemID: l.item, LotID: l.lot, WarehouseID: h.to, State: inventory.StateInTransit, Qty: l.qty, Qty2: l.qty2,
+					MoveType: "transfer_in", SourceType: SourceTransfer, SourceID: in.TransferID, SourceLineID: l.id, PoolNeutral: true, BinsHandled: true})
+		}
+		// The named bins are emptied before the ledger posts, so that the hook, which runs at the end
+		// of Post for the lines without a bin, sees bin stock that already excludes them. The cost
+		// pools are locked first to keep the lock order of every writer: ledger, then bins.
+		items := make([]uuid.UUID, 0, len(lines))
+		for _, l := range lines {
+			items = append(items, l.item)
+		}
+		if err := lockPools(ctx, tx, h.companyID, items); err != nil {
+			return err
+		}
+		for _, l := range lines {
+			if b, ok := fromBin[l.id]; ok {
 				if err := binAdd(ctx, tx, h.companyID, b, l.item, l.lot, "available", l.qty.Neg(), l.qty2.Neg()); err != nil {
 					return err
 				}
 			}
-			moves = append(moves,
-				inventory.Move{Date: in.Date, ItemID: l.item, LotID: l.lot, WarehouseID: h.from, State: inventory.StateAvailable, Qty: l.qty.Neg(), Qty2: l.qty2.Neg(),
-					MoveType: "transfer_out", SourceType: SourceTransfer, SourceID: in.TransferID, SourceLineID: l.id, PoolNeutral: true},
-				inventory.Move{Date: in.Date, ItemID: l.item, LotID: l.lot, WarehouseID: h.to, State: inventory.StateInTransit, Qty: l.qty, Qty2: l.qty2,
-					MoveType: "transfer_in", SourceType: SourceTransfer, SourceID: in.TransferID, SourceLineID: l.id, PoolNeutral: true})
 		}
 		if _, err := inventory.Post(ctx, tx, h.companyID, moves); err != nil {
 			return err
 		}
-		// Stock that left without naming a bin must have been in no bin.
 		for _, l := range lines {
 			if err := assertBinned(ctx, tx, h.companyID, h.from, l.item, l.lot, "available"); err != nil {
 				return err
@@ -239,9 +258,9 @@ func (s *Service) ReceiveTransfer(ctx context.Context, in ReceiveTransferInput) 
 			}
 			if _, err := inventory.Post(ctx, tx, h.companyID, []inventory.Move{
 				{Date: in.Date, ItemID: item, LotID: lot, WarehouseID: h.to, State: inventory.StateInTransit, Qty: r.Qty.Neg(), Qty2: r.Qty2.Neg(),
-					MoveType: "transfer_in", SourceType: SourceTransfer, SourceID: in.TransferID, SourceLineID: r.LineID, PoolNeutral: true},
+					MoveType: "transfer_in", SourceType: SourceTransfer, SourceID: in.TransferID, SourceLineID: r.LineID, PoolNeutral: true, BinsHandled: true},
 				{Date: in.Date, ItemID: item, LotID: lot, WarehouseID: h.to, State: inventory.StateAvailable, Qty: r.Qty, Qty2: r.Qty2,
-					MoveType: "transfer_in", SourceType: SourceTransfer, SourceID: in.TransferID, SourceLineID: r.LineID, PoolNeutral: true},
+					MoveType: "transfer_in", SourceType: SourceTransfer, SourceID: in.TransferID, SourceLineID: r.LineID, PoolNeutral: true, BinsHandled: true},
 			}); err != nil {
 				return err
 			}

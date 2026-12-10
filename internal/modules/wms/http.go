@@ -32,6 +32,7 @@ const (
 	PermGateEntry       = "wms.gate_entry.create"
 	PermGateEntryEdit   = "wms.gate_entry.edit"
 	PermQCDecide        = "wms.qc.decide"
+	PermGRNQCDecide     = "purchase.grn.approve"
 	PermWaveCreate      = "wms.wave.create"
 	PermWaveView        = "wms.wave.view"
 	PermWaveRelease     = "wms.wave.post"
@@ -49,6 +50,8 @@ const (
 	PermTransferCreate  = "inventory.transfer.create"
 	PermTransferShip    = "inventory.transfer.post"
 	PermTransferReceive = "inventory.transfer.receive"
+	PermTransferView    = "inventory.transfer.view"
+	PermKitComplete     = "mfg.assembly.create"
 	PermDashboard       = "reports.wms.view"
 )
 
@@ -64,6 +67,23 @@ func Mount(r chi.Router, d httpx.Deps) {
 func (s *Service) Routes() chi.Router {
 	r := chi.NewRouter()
 	r.Use(auth.RequireCompany)
+
+	// Lists (keyset pages, newest first: ?limit=&cursor=).
+	r.With(auth.Require(PermASNView)).Get("/asns", get(func(r *http.Request) (any, error) {
+		return listPage(r, s.ListASNs)
+	}))
+	r.With(auth.Require(PermTaskRead)).Get("/tasks", get(func(r *http.Request) (any, error) {
+		return listPage(r, s.ListTasks)
+	}))
+	r.With(auth.Require(PermShipmentView)).Get("/shipments", get(func(r *http.Request) (any, error) {
+		return listPage(r, s.ListShipments)
+	}))
+	r.With(auth.Require(PermCountView)).Get("/counts", get(func(r *http.Request) (any, error) {
+		return listPage(r, s.ListCounts)
+	}))
+	r.With(auth.Require(PermTransferView)).Get("/transfers", get(func(r *http.Request) (any, error) {
+		return listPage(r, s.ListTransfers)
+	}))
 
 	// Handheld (scanner) API.
 	r.With(auth.Require(PermTaskRead)).Get("/tasks/mine", get(func(r *http.Request) (any, error) {
@@ -234,6 +254,16 @@ func (s *Service) Routes() chi.Router {
 		if err := s.ownWarehouse(r.Context(), in.CompanyID, in.WarehouseID); err != nil {
 			return nil, err
 		}
+		// Lines of a vendor receipt are decided by the purchase module (ADR-0009): the caller also
+		// needs the purchase QC permission, as on POST /purchase/grns/{id}/qc.
+		for _, l := range in.Lines {
+			if l.GRNLineID != uuid.Nil {
+				if err := auth.Check(r.Context(), PermGRNQCDecide); err != nil {
+					return nil, err
+				}
+				break
+			}
+		}
 		return s.Inspect(r.Context(), in)
 	}))
 	r.With(auth.Require(PermTaskCreate)).Post("/putaway-tasks", post(http.StatusCreated, func(r *http.Request, in PutawayInput) (any, error) {
@@ -314,6 +344,32 @@ func (s *Service) Routes() chi.Router {
 		}
 		in.ShipmentID = id
 		return nil, s.ConfirmDelivery(r.Context(), in)
+	}))
+
+	// Kitting.
+	r.With(auth.Require(PermTaskCreate)).Post("/kits", post(http.StatusCreated, func(r *http.Request, in KitInput) (any, error) {
+		in.CompanyID = companyOf(r)
+		if err := s.ownWarehouse(r.Context(), in.CompanyID, in.WarehouseID); err != nil {
+			return nil, err
+		}
+		kit, plan, err := s.CreateKitPicks(r.Context(), in)
+		return map[string]any{"kit": kit, "picks": plan}, err
+	}))
+	r.With(auth.Require(PermTaskRead)).Get("/kits/{id}", get(func(r *http.Request) (any, error) {
+		id, err := s.ownDoc(r, "wms.kits", "kit")
+		if err != nil {
+			return nil, err
+		}
+		return s.GetKit(r.Context(), id)
+	}))
+	r.With(auth.Require(PermKitComplete)).Post("/kits/{id}/complete", post(http.StatusOK, func(r *http.Request, in struct {
+		Date time.Time `json:"date"`
+	}) (any, error) {
+		id, err := s.ownDoc(r, "wms.kits", "kit")
+		if err != nil {
+			return nil, err
+		}
+		return s.CompleteKit(r.Context(), MfgKitter{}, id, dateOr(in.Date))
 	}))
 
 	// Replenishment.
@@ -454,6 +510,38 @@ func dateOr(t time.Time) time.Time {
 		return time.Date(n.Year(), n.Month(), n.Day(), 0, 0, 0, 0, time.UTC)
 	}
 	return t
+}
+
+// listPage reads the list filter of a request (warehouse_id, status, type, assigned_to, limit,
+// cursor), runs fn for the caller's company and returns an httpx.Page.
+func listPage[T any](r *http.Request, fn func(context.Context, ListFilter) ([]T, uuid.UUID, error)) (any, error) {
+	f := ListFilter{CompanyID: companyOf(r), Status: r.URL.Query().Get("status"), Type: r.URL.Query().Get("type")}
+	var err error
+	if f.WarehouseID, err = httpx.QueryUUID(r, "warehouse_id"); err != nil {
+		return nil, err
+	}
+	if f.AssignedTo, err = httpx.QueryUUID(r, "assigned_to"); err != nil {
+		return nil, err
+	}
+	if f.Limit, err = httpx.Limit(r, DefaultPageSize, MaxPageSize); err != nil {
+		return nil, err
+	}
+	var cur struct {
+		ID uuid.UUID `json:"id"`
+	}
+	if _, err := httpx.DecodeCursor(r, &cur); err != nil {
+		return nil, err
+	}
+	f.After = cur.ID
+	items, next, err := fn(r.Context(), f)
+	if err != nil {
+		return nil, err
+	}
+	page := httpx.Page[T]{Items: items}
+	if next != uuid.Nil {
+		page.NextCursor = httpx.EncodeCursor(map[string]any{"id": next})
+	}
+	return page, nil
 }
 
 // list turns a nil slice into an empty one so the response is {"data": []}.

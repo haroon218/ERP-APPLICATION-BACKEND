@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/erp/erp/internal/modules/inventory"
+	"github.com/erp/erp/internal/modules/mfg"
 	"github.com/erp/erp/internal/platform/tenancy"
 	"github.com/erp/erp/internal/shared/dec"
 	"github.com/erp/erp/internal/shared/ids"
@@ -406,14 +407,7 @@ func TestReplenishmentTriggerAndUniqueness(t *testing.T) {
 	e.assertBinInvariant()
 }
 
-type fakeKitter struct{ orders []KitOrder }
-
-func (k *fakeKitter) AssembleKit(_ context.Context, _ pgx.Tx, o KitOrder) error {
-	k.orders = append(k.orders, o)
-	return nil
-}
-
-func TestCrossDockAndKitting(t *testing.T) {
+func TestCrossDock(t *testing.T) {
 	e := setup(t)
 	rcv, stg, p1 := e.bin("RCV", BinReceiving, 0), e.bin("STG", BinStaging, 99), e.bin("P-01", BinPick, 1)
 	it := e.item("XD", 10)
@@ -448,38 +442,86 @@ func TestCrossDockAndKitting(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Kitting: pick the components, then hand them to the kitting hook.
-	c1, c2, kit := e.item("KC1", 5), e.item("KC2", 5), e.item("KIT", 0)
+	e.assertBinInvariant()
+}
+
+func TestKittingWithManufacturing(t *testing.T) {
+	e := setup(t)
+	stg, p1 := e.bin("STG", BinStaging, 99), e.bin("P-01", BinPick, 1)
+	c1, c2 := e.item("KC1", 5), e.item("KC2", 5)
+	kit := e.f.Item(inventory.ItemInput{Code: "KIT", Name: "Gift kit", Uom: "pcs", ItemType: "kit"})
+	if _, err := (&mfg.Service{Pool: e.f.Pool}).CreateBom(e.f.Ctx, mfg.BomInput{CompanyID: e.f.CompanyID, ItemID: kit.ID,
+		Lines: []mfg.BomLineInput{{ItemID: c1.ID, Qty: d("2")}, {ItemID: c2.ID, Qty: d("2")}}}); err != nil {
+		t.Fatal(err)
+	}
 	e.stockIn(c1, uuid.Nil, "10", "50", p1.ID)
-	e.stockIn(c2, uuid.Nil, "5", "25", p1.ID)
+	e.stockIn(c2, uuid.Nil, "8", "40", p1.ID)
+
+	// Pick the components of 2 kits to the staging bin.
 	kin := KitInput{CompanyID: e.f.CompanyID, WarehouseID: e.f.WarehouseID, KitItemID: kit.ID, Qty: d("2"), StagingBinID: stg.ID,
-		Components: []PickLine{{ItemID: c1.ID, Qty: d("4")}, {ItemID: c2.ID, Qty: d("6")}}}
-	_, _, err = e.s.CreateKitPicks(e.f.Ctx, kin)
-	wantCode(t, err, "kit_components_short") // only 5 of component 2
+		Components: []PickLine{{ItemID: c1.ID, Qty: d("4")}, {ItemID: c2.ID, Qty: d("9")}}}
+	_, _, err := e.s.CreateKitPicks(e.f.Ctx, kin)
+	wantCode(t, err, "kit_components_short") // only 8 of component 2
 	kin.Components[1].Qty = d("4")
-	kitID, plan, err := e.s.CreateKitPicks(e.f.Ctx, kin)
+	k1, plan, err := e.s.CreateKitPicks(e.f.Ctx, kin)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan.Tasks) != 2 {
-		t.Fatalf("kit picks = %d, want 2", len(plan.Tasks))
+	if k1.DocNo != "KIT-000001" || k1.Status != "picking" || len(plan.Tasks) != 2 {
+		t.Fatalf("kit = %+v, picks = %d", k1, len(plan.Tasks))
 	}
-	k := &fakeKitter{}
-	wantCode(t, e.s.CompleteKit(e.f.Ctx, nil, e.f.CompanyID, kitID, kit.ID, d("2")), "kitting_not_configured")
-	wantCode(t, e.s.CompleteKit(e.f.Ctx, k, e.f.CompanyID, kitID, kit.ID, d("2")), "kit_not_picked")
+	_, err = e.s.CompleteKit(e.f.Ctx, nil, k1.ID, testkit.Day(5))
+	wantCode(t, err, "kitting_not_configured")
+	_, err = e.s.CompleteKit(e.f.Ctx, MfgKitter{}, k1.ID, testkit.Day(5))
+	wantCode(t, err, "kit_not_picked")
 	for _, pt := range plan.Tasks {
 		e.confirm(pt.ID, "4")
 	}
 	testkit.Eq(t, "component in staging", e.inBin(stg.ID, c1.ID, "available"), "4")
-	if err := e.s.CompleteKit(e.f.Ctx, k, e.f.CompanyID, kitID, kit.ID, d("2")); err != nil {
+
+	// Assemble: the components are consumed, the kits appear in the staging bin.
+	done, err := e.s.CompleteKit(e.f.Ctx, MfgKitter{}, k1.ID, testkit.Day(5))
+	if err != nil {
 		t.Fatal(err)
 	}
-	if len(k.orders) != 1 || len(k.orders[0].Components) != 2 || k.orders[0].KitItemID != kit.ID || !k.orders[0].Components[0].Qty.Equal(d("4")) {
-		t.Errorf("kitting hook got %+v", k.orders)
+	if done.Status != "done" || done.AssemblyID == uuid.Nil || done.AssemblyDocNo == "" {
+		t.Errorf("kit = %+v", done)
 	}
-	testkit.Eq(t, "component left staging", e.inBin(stg.ID, c1.ID, "available"), "0")
-	wantCode(t, e.s.CompleteKit(e.f.Ctx, k, e.f.CompanyID, kitID, kit.ID, d("2")), "kit_done")
+	testkit.Eq(t, "component 1 left staging", e.inBin(stg.ID, c1.ID, "available"), "0")
+	testkit.Eq(t, "component 2 left staging", e.inBin(stg.ID, c2.ID, "available"), "0")
+	testkit.Eq(t, "kits in staging", e.inBin(stg.ID, kit.ID, "available"), "2")
+	testkit.Eq(t, "component 1 ledger", e.f.StockQty(c1.ID), "6")
+	testkit.Eq(t, "component 2 ledger", e.f.StockQty(c2.ID), "4")
+	testkit.Eq(t, "kit ledger", e.f.StockQty(kit.ID), "2")
+	testkit.Eq(t, "kit value", e.f.StockValue(kit.ID), "40")
+	_, err = e.s.CompleteKit(e.f.Ctx, MfgKitter{}, k1.ID, testkit.Day(5))
+	wantCode(t, err, "kit_done")
+	if n := e.scalar(`SELECT count(*) FROM core.outbox WHERE event_type = $1 AND aggregate_id = $2`, EventKitCompleted, k1.ID); !n.Equal(d("1")) {
+		t.Errorf("kit completed events = %s, want 1", n)
+	}
+
+	// A second kit picked with 1 component 1 too many and 1 component 2 too few: the extra unit goes
+	// back to the staging bin, the missing one is released from P-01 by the bin sync hook.
+	k2, plan, err := e.s.CreateKitPicks(e.f.Ctx, KitInput{CompanyID: e.f.CompanyID, WarehouseID: e.f.WarehouseID, KitItemID: kit.ID, Qty: d("1"),
+		StagingBinID: stg.ID, Components: []PickLine{{ItemID: c1.ID, Qty: d("3")}, {ItemID: c2.ID, Qty: d("1")}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pt := range plan.Tasks {
+		e.confirm(pt.ID, pt.Qty.String())
+	}
+	if _, err := e.s.CompleteKit(e.f.Ctx, MfgKitter{}, k2.ID, testkit.Day(6)); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Eq(t, "component 1 back in staging", e.inBin(stg.ID, c1.ID, "available"), "1")
+	testkit.Eq(t, "component 1 in P-01", e.inBin(p1.ID, c1.ID, "available"), "3")
+	testkit.Eq(t, "component 1 ledger", e.f.StockQty(c1.ID), "4")
+	testkit.Eq(t, "component 2 in P-01", e.inBin(p1.ID, c2.ID, "available"), "2")
+	testkit.Eq(t, "component 2 ledger", e.f.StockQty(c2.ID), "2")
+	testkit.Eq(t, "kits in staging", e.inBin(stg.ID, kit.ID, "available"), "3")
+	testkit.Eq(t, "kit value", e.f.StockValue(kit.ID), "60")
 	e.assertBinInvariant()
+	e.f.AssertInvariants()
 }
 
 // ---------- counting ----------
@@ -778,17 +820,31 @@ func TestTransferShipAndPartialReceive(t *testing.T) {
 	_, err = e.s.ReceiveTransfer(e.f.Ctx, ReceiveTransferInput{TransferID: tr.ID, Date: testkit.Day(8), Lines: []TransferReceiptLine{{LineID: tr.LineIDs[1], Qty: d("1")}}})
 	wantCode(t, err, "transfer_not_shipped")
 
-	// Shipping stock that sits in bins without naming the bin is refused: 60 left, 10 of them in B-01.
+	// A line without a bin first takes the stock that is in no bin (50 of the 60 left); the other 5
+	// are released from B-01 by the bin sync hook.
 	tr2, _ := e.s.CreateTransfer(e.f.Ctx, TransferInput{CompanyID: e.f.CompanyID, Date: testkit.Day(8), FromWarehouseID: e.f.WarehouseID, ToWarehouseID: wh2,
 		Lines: []TransferLineInput{{ItemID: it.ID, Qty: d("55")}}})
-	wantCode(t, e.s.ShipTransfer(e.f.Ctx, ShipTransferInput{TransferID: tr2.ID, Date: testkit.Day(8)}), "bin_exceeds_ledger")
-	testkit.Eq(t, "source available after refusal", e.whQty(e.f.WarehouseID, it.ID, "available"), "60")
+	if err := e.s.ShipTransfer(e.f.Ctx, ShipTransferInput{TransferID: tr2.ID, Date: testkit.Day(8)}); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Eq(t, "source available", e.whQty(e.f.WarehouseID, it.ID, "available"), "5")
+	testkit.Eq(t, "B-01 after unbinned ship", e.inBin(b1.ID, it.ID, "available"), "5")
+	testkit.Eq(t, "unassigned", e.unassigned(it.ID, uuid.Nil), "0")
+	// One line names B-01, the other does not: the named line is not counted twice by the hook.
+	tr4, _ := e.s.CreateTransfer(e.f.Ctx, TransferInput{CompanyID: e.f.CompanyID, Date: testkit.Day(8), FromWarehouseID: e.f.WarehouseID, ToWarehouseID: wh2,
+		Lines: []TransferLineInput{{ItemID: it.ID, Qty: d("2")}, {ItemID: it.ID, Qty: d("2")}}})
+	if err := e.s.ShipTransfer(e.f.Ctx, ShipTransferInput{TransferID: tr4.ID, Date: testkit.Day(8), FromBins: map[uuid.UUID]uuid.UUID{tr4.LineIDs[0]: b1.ID}}); err != nil {
+		t.Fatal(err)
+	}
+	testkit.Eq(t, "B-01 after mixed ship", e.inBin(b1.ID, it.ID, "available"), "1")
+	testkit.Eq(t, "source available", e.whQty(e.f.WarehouseID, it.ID, "available"), "1")
 	// More than the warehouse has is refused by the ledger.
 	tr3, _ := e.s.CreateTransfer(e.f.Ctx, TransferInput{CompanyID: e.f.CompanyID, Date: testkit.Day(8), FromWarehouseID: e.f.WarehouseID, ToWarehouseID: wh2,
-		Lines: []TransferLineInput{{ItemID: it.ID, Qty: d("61")}}})
+		Lines: []TransferLineInput{{ItemID: it.ID, Qty: d("6")}}})
 	wantCode(t, e.s.ShipTransfer(e.f.Ctx, ShipTransferInput{TransferID: tr3.ID, Date: testkit.Day(8)}), "insufficient_stock")
+	testkit.Eq(t, "B-01 after refusal", e.inBin(b1.ID, it.ID, "available"), "1")
 	dash, _ := e.s.GetDashboard(e.f.Ctx, e.f.CompanyID, wh2)
-	if dash.InboundTransfers != 0 || dash.BinsInUse != 1 {
+	if dash.InboundTransfers != 2 || dash.BinsInUse != 1 {
 		t.Errorf("dashboard of WH2 = %+v", dash)
 	}
 	e.assertBinInvariant()
@@ -887,6 +943,46 @@ func TestScannerHTTP(t *testing.T) {
 		t.Errorf("create picks: %d %v", code, body)
 	}
 
+	// Lists: keyset pages, newest first.
+	total := int(e.scalar(`SELECT count(*) FROM wms.tasks WHERE company_id = $1`, e.f.CompanyID).IntPart())
+	if total < 2 {
+		t.Fatalf("tasks = %d, want at least 2", total)
+	}
+	var seen []string
+	cursor := ""
+	for page := 0; page <= total; page++ {
+		code, body = call(e.f.Ctx, "GET", "/wms/tasks?limit=1&warehouse_id="+wh+cursor, "")
+		items, _ := body["items"].([]any)
+		if code != 200 || len(items) != 1 {
+			t.Fatalf("tasks page %d: %d %v", page, code, body)
+		}
+		seen = append(seen, items[0].(map[string]any)["id"].(string))
+		next, _ := body["next_cursor"].(string)
+		if next == "" {
+			break
+		}
+		cursor = "&cursor=" + next
+	}
+	if len(seen) != total {
+		t.Errorf("paged %d tasks, want %d", len(seen), total)
+	}
+	for i := 1; i < len(seen); i++ {
+		if seen[i] >= seen[i-1] {
+			t.Errorf("tasks not newest first: %v", seen)
+		}
+	}
+	if code, body = call(e.f.Ctx, "GET", "/wms/tasks?type=pick&status=open", ""); code != 200 || len(body["items"].([]any)) != 1 || body["next_cursor"] != nil {
+		t.Errorf("open picks: %d %v", code, body)
+	}
+	if code, body = call(e.f.Ctx, "GET", "/wms/tasks?cursor=@@", ""); code != 422 || body["code"] != "invalid_cursor" {
+		t.Errorf("bad cursor: %d %v", code, body)
+	}
+	for _, path := range []string{"/wms/asns", "/wms/shipments", "/wms/counts", "/wms/transfers?warehouse_id=" + wh} {
+		if code, body = call(e.f.Ctx, "GET", path, ""); code != 200 || body["items"] == nil {
+			t.Errorf("%s: %d %v", path, code, body)
+		}
+	}
+
 	// Every change is audited and the side-effect events are in the outbox, in the same transactions.
 	testkit.Eq(t, "audit rows of the task", e.scalar(`SELECT count(*) FROM audit.audit_log WHERE entity = 'wms.task' AND entity_id = $1`, tasks[0].ID), "2")
 	testkit.Eq(t, "task completed events", e.scalar(`SELECT count(*) FROM core.outbox WHERE event_type = $1 AND aggregate_id = $2`, EventTaskCompleted, tasks[0].ID), "1")
@@ -901,6 +997,12 @@ func TestScannerHTTP(t *testing.T) {
 	}
 	if code, body = call(reader, "POST", taskPath+"/confirm", `{"qty":"1"}`); code != 403 {
 		t.Errorf("reader confirm: %d %v", code, body)
+	}
+	if code, _ = call(reader, "GET", "/wms/tasks", ""); code != 200 {
+		t.Errorf("reader task list: %d", code)
+	}
+	if code, _ = call(reader, "GET", "/wms/asns", ""); code != 403 {
+		t.Errorf("reader ASN list: %d", code)
 	}
 	if code, _ = call(reader, "GET", "/wms/dashboard?warehouse_id="+wh, ""); code != 403 {
 		t.Errorf("reader dashboard: %d", code)

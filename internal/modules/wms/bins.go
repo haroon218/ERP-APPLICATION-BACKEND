@@ -269,6 +269,23 @@ func binAdd(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, b Bin, itemID, 
 	return nil
 }
 
+// lockBinRows locks the bin stock rows of one item, lot and state in the given bins (all bins of
+// the warehouse when binIDs is empty) in bin id order. Every command that changes more than one of
+// these rows calls it first, so two commands never wait on each other's rows in opposite orders.
+func lockBinRows(ctx context.Context, tx pgx.Tx, companyID, warehouseID, itemID, lotID uuid.UUID, state string, binIDs ...uuid.UUID) error {
+	if state == "" {
+		state = "available"
+	}
+	q := `SELECT 1 FROM wms.bin_stock WHERE company_id = $1 AND warehouse_id = $2 AND item_id = $3 AND lot_id = $4 AND state = $5`
+	args := []any{companyID, warehouseID, itemID, lotID, state}
+	if len(binIDs) > 0 {
+		q += ` AND bin_id = ANY($6::uuid[])`
+		args = append(args, binIDs)
+	}
+	_, err := tx.Exec(ctx, q+` ORDER BY bin_id FOR UPDATE`, args...)
+	return err
+}
+
 // binQty returns the quantity of an item and lot in a bin, locking the row.
 func binQty(ctx context.Context, tx pgx.Tx, binID, itemID, lotID uuid.UUID, state string) (dec.Decimal, error) {
 	var q dec.Decimal

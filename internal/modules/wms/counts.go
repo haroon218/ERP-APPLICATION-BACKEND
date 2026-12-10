@@ -488,7 +488,7 @@ func (s *Service) PostCount(ctx context.Context, countID uuid.UUID, date time.Ti
 			}
 			qty2 := dec.Qty(l.variance.Mul(item.StdQty2PerQty))
 			move := inventory.Move{Date: date, ItemID: l.item, LotID: l.lot, WarehouseID: c.warehouseID, State: inventory.StateAvailable,
-				Qty: l.variance, Qty2: qty2, SourceType: "wms.count", SourceID: countID, SourceLineID: l.id}
+				Qty: l.variance, Qty2: qty2, SourceType: "wms.count", SourceID: countID, SourceLineID: l.id, BinsHandled: true}
 			var value dec.Decimal // signed like the variance
 			if l.variance.IsPositive() {
 				cost, err := inventory.AvgCost(ctx, tx, c.companyID, item, l.lot)
@@ -511,15 +511,15 @@ func (s *Service) PostCount(ctx context.Context, countID uuid.UUID, date time.Ti
 					journal = append(journal, acct.Dr(acct.RoleInventory, v).WithItem(item.ID, item.CategoryID), acct.Cr(acct.RoleInventoryGain, v).WithItem(item.ID, item.CategoryID))
 				}
 			} else {
-				if l.bin != uuid.Nil {
-					if err := binAdd(ctx, tx, c.companyID, b, l.item, l.lot, "available", l.variance, qty2); err != nil {
-						return err
-					}
-				}
 				move.MoveType = "adjust_out"
 				posted, err := inventory.Post(ctx, tx, c.companyID, []inventory.Move{move})
 				if err != nil {
 					return err
+				}
+				if l.bin != uuid.Nil {
+					if err := binAdd(ctx, tx, c.companyID, b, l.item, l.lot, "available", l.variance, qty2); err != nil {
+						return err
+					}
 				}
 				v := posted[0].Cost()
 				value = v.Neg()

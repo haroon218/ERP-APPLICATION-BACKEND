@@ -300,6 +300,17 @@ func destOverride(t Task, in ConfirmInput) *uuid.UUID {
 }
 
 func moveForTask(ctx context.Context, tx pgx.Tx, t Task, in ConfirmInput) error {
+	// Two bin stock rows of the same item change: lock them in bin id order, as the bin sync hook does.
+	to := in.BinID
+	if t.Type == TaskPick || to == uuid.Nil {
+		to = t.ToBinID
+	}
+	if to == uuid.Nil {
+		to = t.SuggestedBinID
+	}
+	if err := lockBinRows(ctx, tx, t.CompanyID, t.WarehouseID, t.ItemID, t.LotID, t.State, t.FromBinID, to); err != nil {
+		return err
+	}
 	switch t.Type {
 	case TaskPutaway, TaskReplenish:
 		toID := in.BinID
