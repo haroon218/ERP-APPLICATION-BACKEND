@@ -36,12 +36,14 @@ type RequisitionInput struct {
 
 // Requisition is a purchase requisition.
 type Requisition struct {
-	ID      uuid.UUID       `json:"id"`
-	DocNo   string          `json:"doc_no"`
-	Date    time.Time       `json:"doc_date"`
-	Status  string          `json:"status"`
-	Version int             `json:"version"`
-	Lines   []RequestedLine `json:"lines"`
+	ID       uuid.UUID       `json:"id"`
+	DocNo    string          `json:"doc_no"`
+	Date     time.Time       `json:"doc_date"`
+	NeededBy *time.Time      `json:"needed_by,omitempty"`
+	Status   string          `json:"status"`
+	Notes    string          `json:"notes,omitempty"`
+	Version  int             `json:"version"`
+	Lines    []RequestedLine `json:"lines,omitempty"`
 }
 
 // RequestedLine is a stored requisition or RFQ line.
@@ -88,7 +90,7 @@ func (s *Service) CreateRequisition(ctx context.Context, in RequisitionInput) (R
 		if err != nil {
 			return err
 		}
-		out = Requisition{ID: ids.New(), DocNo: docNo, Date: orToday(in.Date), Status: "draft", Version: 1}
+		out = Requisition{ID: ids.New(), DocNo: docNo, Date: orToday(in.Date), NeededBy: in.NeededBy, Status: "draft", Notes: in.Notes, Version: 1}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO purchase.requisitions (id, tenant_id, company_id, doc_no, doc_date, needed_by, requested_by, notes, created_by, updated_by)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $7, $7)`,
@@ -169,11 +171,14 @@ type RFQInput struct {
 
 // RFQ is a request for quotation.
 type RFQ struct {
-	ID     uuid.UUID       `json:"id"`
-	DocNo  string          `json:"doc_no"`
-	Date   time.Time       `json:"doc_date"`
-	Status string          `json:"status"`
-	Lines  []RequestedLine `json:"lines"`
+	ID            uuid.UUID       `json:"id"`
+	DocNo         string          `json:"doc_no"`
+	Date          time.Time       `json:"doc_date"`
+	RequisitionID uuid.UUID       `json:"requisition_id"`
+	Status        string          `json:"status"`
+	Notes         string          `json:"notes,omitempty"`
+	Quotations    int             `json:"quotations"` // vendor quotations received
+	Lines         []RequestedLine `json:"lines,omitempty"`
 }
 
 // CreateRFQ opens a request for quotation.
@@ -223,7 +228,7 @@ func (s *Service) CreateRFQ(ctx context.Context, in RFQInput) (RFQ, error) {
 		if err != nil {
 			return err
 		}
-		out = RFQ{ID: ids.New(), DocNo: docNo, Date: orToday(in.Date), Status: "open"}
+		out = RFQ{ID: ids.New(), DocNo: docNo, Date: orToday(in.Date), RequisitionID: in.RequisitionID, Status: "open", Notes: in.Notes}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO purchase.rfqs (id, tenant_id, company_id, doc_no, doc_date, requisition_id, notes, created_by)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,

@@ -190,11 +190,12 @@ func loadUomInfo(ctx context.Context, tx pgx.Tx, uomID uuid.UUID) (uomInfo, erro
 
 // allocLine is what landed-cost allocation needs to know about a bill line.
 type allocLine struct {
-	LineID    uuid.UUID
-	Item      inventory.Item
-	LotID     uuid.UUID
-	Qty       dec.Decimal // base unit
-	LineTotal dec.Decimal
+	LineID      uuid.UUID
+	Item        inventory.Item
+	LotID       uuid.UUID
+	WarehouseID uuid.UUID   // where the line's goods are (landed costs added to a posted bill)
+	Qty         dec.Decimal // base unit
+	LineTotal   dec.Decimal
 }
 
 // allocBasis returns the weight each line carries for an allocation method.

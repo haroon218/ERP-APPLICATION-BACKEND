@@ -169,16 +169,16 @@ func TestS1_FourVendorsCashCreditBank(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(all) != 1 || all[0].VendorID != b || all[0].Overdue || !all[0].DueDate.Equal(testkit.Day(31)) {
+	if len(all.Items) != 1 || all.Next != nil || all.Items[0].VendorID != b || all.Items[0].Overdue || !all.Items[0].DueDate.Equal(testkit.Day(31)) {
 		t.Fatalf("payables on day 31 = %+v", all)
 	}
-	testkit.Eq(t, "payable open", all[0].Open, "4000")
+	testkit.Eq(t, "payable open", all.Items[0].Open, "4000")
 	over, err := svc(f).Payables(f.Ctx, purchase.PayablesFilter{AsOf: testkit.Day(31), OverdueOnly: true})
-	if err != nil || len(over) != 0 {
+	if err != nil || len(over.Items) != 0 {
 		t.Fatalf("overdue on day 31 = %+v, %v", over, err)
 	}
 	over, err = svc(f).Payables(f.Ctx, purchase.PayablesFilter{AsOf: testkit.Day(36), OverdueOnly: true})
-	if err != nil || len(over) != 1 || over[0].DaysOverdue != 5 || !over[0].Overdue {
+	if err != nil || len(over.Items) != 1 || over.Items[0].DaysOverdue != 5 || !over.Items[0].Overdue {
 		t.Fatalf("overdue on day 36 = %+v, %v", over, err)
 	}
 
@@ -198,14 +198,16 @@ func TestS1_FourVendorsCashCreditBank(t *testing.T) {
 	testkit.Eq(t, "B bill paid", bill.Paid, "4000")
 	testkit.Eq(t, "B bill open", bill.Open, "0")
 
-	led, err := svc(f).VendorLedger(f.Ctx, b, nil, nil)
+	led, err := svc(f).VendorLedger(f.Ctx, purchase.LedgerFilter{VendorID: b})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(led.Rows) != 2 {
+	if len(led.Rows) != 2 || led.Next != nil {
 		t.Fatalf("ledger rows = %+v", led.Rows)
 	}
-	testkit.Eq(t, "ledger after bill", led.Rows[0].Balance, "4000")
+	// Newest first: the payment, then the bill.
+	testkit.Eq(t, "ledger after payment", led.Rows[0].Balance, "0")
+	testkit.Eq(t, "ledger after bill", led.Rows[1].Balance, "4000")
 	testkit.Eq(t, "ledger closing", led.Closing, "0")
 }
 

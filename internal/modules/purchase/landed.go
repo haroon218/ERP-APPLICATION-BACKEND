@@ -225,7 +225,7 @@ func AddLandedCostTx(ctx context.Context, tx pgx.Tx, in LandedCostInput) ([]Land
 		if !left.Equal(l.Qty) {
 			total = dec.Money(l.LineTotal.Mul(left).Div(l.Qty))
 		}
-		lines = append(lines, allocLine{LineID: l.ID, Item: item, LotID: l.LotID, Qty: left, LineTotal: total})
+		lines = append(lines, allocLine{LineID: l.ID, Item: item, LotID: l.LotID, WarehouseID: l.WarehouseID, Qty: left, LineTotal: total})
 	}
 	if len(lines) == 0 {
 		return nil, apperr.Conflict("nothing_to_cost", "everything on bill %s was returned", b.DocNo)
@@ -271,7 +271,7 @@ func AddLandedCostTx(ctx context.Context, tx pgx.Tx, in LandedCostInput) ([]Land
 			if stock.IsPositive() {
 				val := stock
 				moves = append(moves, inventory.Move{
-					Date: date, ItemID: l.Item.ID, LotID: l.LotID, WarehouseID: b.WarehouseID, Value: &val,
+					Date: date, ItemID: l.Item.ID, LotID: l.LotID, WarehouseID: l.WarehouseID, Value: &val,
 					MoveType: "revalue", SourceType: SrcLandedCost, SourceID: p.ID, SourceLineID: l.LineID, PartyID: b.VendorID,
 				})
 				jl = append(jl, acct.Dr(acct.RoleInventory, stock).WithItem(l.Item.ID, l.Item.CategoryID))

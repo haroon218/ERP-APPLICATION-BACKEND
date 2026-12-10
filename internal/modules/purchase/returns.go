@@ -132,7 +132,7 @@ func ReturnPurchaseTx(ctx context.Context, tx pgx.Tx, in ReturnInput) (ReturnRes
 		bl.ReturnedQty = bl.ReturnedQty.Add(qty)
 		rets = append(rets, r)
 		moves = append(moves, inventory.Move{
-			Date: date, ItemID: item.ID, LotID: bl.LotID, WarehouseID: b.WarehouseID, Qty: qty.Neg(), Qty2: r.qty2.Neg(),
+			Date: date, ItemID: item.ID, LotID: bl.LotID, WarehouseID: bl.WarehouseID, Qty: qty.Neg(), Qty2: r.qty2.Neg(),
 			MoveType: "purchase_return", SourceType: SrcPurchaseReturn, SourceID: retID, SourceLineID: r.lineID, PartyID: b.VendorID,
 		})
 	}

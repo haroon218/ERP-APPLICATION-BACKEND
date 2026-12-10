@@ -22,6 +22,7 @@ const (
 	EventBillCancelled     = "purchase.bill.cancelled"
 	EventGRNPosted         = "purchase.grn.posted"
 	EventGRNCancelled      = "purchase.grn.cancelled"
+	EventGRNQCDecided      = "purchase.grn.qc_decided"
 	EventReturnPosted      = "purchase.return.posted"
 	EventOrderChanged      = "purchase.order.status_changed"
 	EventLandedCostPosted  = "inventory.landed_cost.posted"

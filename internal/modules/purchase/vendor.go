@@ -46,6 +46,8 @@ type BillLine struct {
 	ID          uuid.UUID   `json:"id"`
 	LineNo      int         `json:"line_no"`
 	GRNLineID   uuid.UUID   `json:"grn_line_id"`
+	GRNID       uuid.UUID   `json:"grn_id"`       // the receipt of the line (bills against receipts)
+	WarehouseID uuid.UUID   `json:"warehouse_id"` // where the goods were received
 	ItemID      uuid.UUID   `json:"item_id"`
 	ItemName    string      `json:"item_name"`
 	LotID       uuid.UUID   `json:"lot_id"`
@@ -56,6 +58,7 @@ type BillLine struct {
 	UnitPrice   dec.Decimal `json:"unit_price"`
 	LineTotal   dec.Decimal `json:"line_total"`
 	LandedCost  dec.Decimal `json:"landed_cost"`
+	GRNValue    dec.Decimal `json:"grn_value"` // receipt value the line took off GRNI (bills against receipts)
 	ReturnedQty dec.Decimal `json:"returned_qty"`
 	CountMethod string      `json:"count_method,omitempty"`
 }
@@ -94,24 +97,21 @@ func loadBill(ctx context.Context, tx pgx.Tx, companyID, billID uuid.UUID, lock 
 
 func loadBillLines(ctx context.Context, tx pgx.Tx, billID uuid.UUID) ([]BillLine, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT l.id, l.line_no, coalesce(l.grn_line_id, '00000000-0000-0000-0000-000000000000'::uuid), l.item_id, i.name, l.lot_id, l.entered_qty,
-			l.entered_uom_id, l.qty, l.qty2, l.unit_price, l.line_total, l.landed_cost, l.returned_qty, coalesce(l.count_method, '')
-		FROM purchase.vendor_bill_lines l JOIN inventory.items i ON i.id = l.item_id
+		SELECT l.id, l.line_no, coalesce(l.grn_line_id, `+zeroID+`), coalesce(gl.grn_id, `+zeroID+`), coalesce(gl.warehouse_id, b.warehouse_id),
+			l.item_id, i.name, l.lot_id, l.entered_qty, l.entered_uom_id, l.qty, l.qty2, l.unit_price, l.line_total, l.landed_cost, l.grn_value,
+			l.returned_qty, coalesce(l.count_method, '')
+		FROM purchase.vendor_bill_lines l JOIN purchase.vendor_bills b ON b.id = l.vendor_bill_id JOIN inventory.items i ON i.id = l.item_id
+		LEFT JOIN purchase.grn_lines gl ON gl.id = l.grn_line_id
 		WHERE l.vendor_bill_id = $1 ORDER BY l.line_no`, billID)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	var out []BillLine
-	for rows.Next() {
+	return collect(rows, func(r pgx.Rows) (BillLine, error) {
 		var l BillLine
-		if err := rows.Scan(&l.ID, &l.LineNo, &l.GRNLineID, &l.ItemID, &l.ItemName, &l.LotID, &l.EnteredQty, &l.EnteredUom, &l.Qty, &l.Qty2,
-			&l.UnitPrice, &l.LineTotal, &l.LandedCost, &l.ReturnedQty, &l.CountMethod); err != nil {
-			return nil, err
-		}
-		out = append(out, l)
-	}
-	return out, rows.Err()
+		err := r.Scan(&l.ID, &l.LineNo, &l.GRNLineID, &l.GRNID, &l.WarehouseID, &l.ItemID, &l.ItemName, &l.LotID, &l.EnteredQty, &l.EnteredUom,
+			&l.Qty, &l.Qty2, &l.UnitPrice, &l.LineTotal, &l.LandedCost, &l.GRNValue, &l.ReturnedQty, &l.CountMethod)
+		return l, err
+	})
 }
 
 // GetBill returns a vendor bill with its lines.
@@ -131,42 +131,21 @@ func (s *Service) GetBill(ctx context.Context, billID uuid.UUID) (Bill, error) {
 	return b, err
 }
 
-// BillFilter narrows a list of vendor bills.
-type BillFilter struct {
-	CompanyID uuid.UUID
-	VendorID  uuid.UUID
-	Status    string
-	From, To  *time.Time
-	Limit     int
-}
-
-// ListBills returns vendor bills, newest first.
-func (s *Service) ListBills(ctx context.Context, f BillFilter) ([]Bill, error) {
-	var out []Bill
+// ListBills returns vendor bills (without lines), newest first.
+func (s *Service) ListBills(ctx context.Context, f ListFilter) (List[Bill], error) {
+	var out List[Bill]
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, companyID, err := scope(ctx, f.CompanyID)
 		if err != nil {
 			return err
 		}
-		if f.Limit <= 0 || f.Limit > 200 {
-			f.Limit = 50
-		}
-		rows, err := tx.Query(ctx, `SELECT `+billCols+billFrom+`
-			WHERE b.company_id = $1 AND ($2::uuid IS NULL OR b.vendor_id = $2) AND ($3::text IS NULL OR b.status = $3)
-			  AND ($4::date IS NULL OR b.doc_date >= $4) AND ($5::date IS NULL OR b.doc_date <= $5)
-			ORDER BY b.doc_date DESC, b.id DESC LIMIT $6`, companyID, nullUUID(f.VendorID), nullStr(f.Status), f.From, f.To, f.Limit)
+		rows, err := tx.Query(ctx, `SELECT `+billCols+billFrom+docWhere("b", `$2::uuid IS NULL OR b.vendor_id = $2`, ""), f.args(companyID)...)
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			b, err := scanBill(rows)
-			if err != nil {
-				return err
-			}
-			out = append(out, b)
-		}
-		return rows.Err()
+		items, err := collect(rows, func(r pgx.Rows) (Bill, error) { return scanBill(r) })
+		out = page(items, f.limit(), func(b Bill) Cursor { return Cursor{b.Date, b.ID} })
+		return err
 	})
 	return out, err
 }
@@ -234,58 +213,97 @@ type LedgerRow struct {
 	Debit       dec.Decimal `json:"debit"`  // payments, returns
 	Credit      dec.Decimal `json:"credit"` // bills
 	Balance     dec.Decimal `json:"balance"`
+	seq         int64
 }
 
-// VendorLedger is a vendor's account: what we owed at the start, every bill, payment and return
-// in the period, and what we owe at the end.
+// LedgerCursor is a keyset position in a vendor ledger. The ledger is ordered by (doc_date, seq),
+// newest first: seq is the order the entries were posted in, which the running balance follows.
+type LedgerCursor struct {
+	Date time.Time `json:"d"`
+	Seq  int64     `json:"s"`
+}
+
+// LedgerFilter selects a page of a vendor's ledger.
+type LedgerFilter struct {
+	VendorID uuid.UUID
+	From, To *time.Time    // optional doc_date range, inclusive
+	After    *LedgerCursor // start after this position (the previous page's Next)
+	Limit    int           // default 50, at most 200
+}
+
+// VendorLedger is a page of a vendor's account, newest entry first. Opening is what we owed before
+// From and Closing what we owe at the end of the range (the same on every page); Balance on each row
+// is what we owed after it.
 type VendorLedger struct {
-	VendorID uuid.UUID   `json:"vendor_id"`
-	Name     string      `json:"vendor_name"`
-	Opening  dec.Decimal `json:"opening_balance"`
-	Rows     []LedgerRow `json:"rows"`
-	Closing  dec.Decimal `json:"closing_balance"`
+	VendorID uuid.UUID     `json:"vendor_id"`
+	Name     string        `json:"vendor_name"`
+	Opening  dec.Decimal   `json:"opening_balance"`
+	Rows     []LedgerRow   `json:"rows"`
+	Closing  dec.Decimal   `json:"closing_balance"`
+	Next     *LedgerCursor `json:"-"` // nil on the last page
 }
 
-// VendorLedger returns the ledger of a vendor between two dates (either may be nil).
-func (s *Service) VendorLedger(ctx context.Context, vendorID uuid.UUID, from, to *time.Time) (VendorLedger, error) {
-	out := VendorLedger{VendorID: vendorID}
+// VendorLedger returns a page of the ledger of a vendor.
+func (s *Service) VendorLedger(ctx context.Context, f LedgerFilter) (VendorLedger, error) {
+	out := VendorLedger{VendorID: f.VendorID, Rows: []LedgerRow{}}
+	limit := ListFilter{Limit: f.Limit}.limit()
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, companyID, err := scope(ctx, uuid.Nil)
 		if err != nil {
 			return err
 		}
-		v, err := loadVendor(ctx, tx, companyID, vendorID)
+		v, err := loadVendor(ctx, tx, companyID, f.VendorID)
 		if err != nil {
 			return err
 		}
 		out.Name = v.Name
-		if from != nil {
+		const where = ` FROM acct.party_ledger WHERE company_id = $1 AND party_id = $2 AND side = 'ap'
+			AND ($3::date IS NULL OR doc_date >= $3) AND ($4::date IS NULL OR doc_date <= $4)`
+		if f.From != nil {
 			if err := tx.QueryRow(ctx, `SELECT coalesce(sum(credit - debit), 0) FROM acct.party_ledger WHERE company_id = $1 AND party_id = $2 AND side = 'ap' AND doc_date < $3`,
-				companyID, vendorID, *from).Scan(&out.Opening); err != nil {
+				companyID, f.VendorID, *f.From).Scan(&out.Opening); err != nil {
 				return err
 			}
 		}
-		rows, err := tx.Query(ctx, `
-			SELECT doc_date, due_date, doc_no, source_type, source_id, coalesce(description, ''), debit, credit
-			FROM acct.party_ledger
-			WHERE company_id = $1 AND party_id = $2 AND side = 'ap' AND ($3::date IS NULL OR doc_date >= $3) AND ($4::date IS NULL OR doc_date <= $4)
-			ORDER BY doc_date, seq`, companyID, vendorID, from, to)
+		if err := tx.QueryRow(ctx, `SELECT coalesce(sum(credit - debit), 0)`+where, companyID, f.VendorID, f.From, f.To).Scan(&out.Closing); err != nil {
+			return err
+		}
+		out.Closing = out.Closing.Add(out.Opening)
+		var after, afterSeq any
+		if f.After != nil {
+			after, afterSeq = f.After.Date, f.After.Seq
+		}
+		rows, err := tx.Query(ctx, `SELECT doc_date, due_date, doc_no, source_type, source_id, coalesce(description, ''), debit, credit, seq`+where+`
+			AND ($5::date IS NULL OR (doc_date, seq) < ($5::date, $6::bigint))
+			ORDER BY doc_date DESC, seq DESC LIMIT $7`, companyID, f.VendorID, f.From, f.To, after, afterSeq, limit+1)
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		bal := out.Opening
-		for rows.Next() {
-			var r LedgerRow
-			if err := rows.Scan(&r.Date, &r.DueDate, &r.DocNo, &r.SourceType, &r.SourceID, &r.Description, &r.Debit, &r.Credit); err != nil {
-				return err
-			}
-			bal = bal.Add(r.Credit).Sub(r.Debit)
-			r.Balance = bal
-			out.Rows = append(out.Rows, r)
+		items, err := collect(rows, func(r pgx.Rows) (LedgerRow, error) {
+			var l LedgerRow
+			err := r.Scan(&l.Date, &l.DueDate, &l.DocNo, &l.SourceType, &l.SourceID, &l.Description, &l.Debit, &l.Credit, &l.seq)
+			return l, err
+		})
+		if err != nil || len(items) == 0 {
+			return err
 		}
-		out.Closing = bal
-		return rows.Err()
+		if len(items) > limit {
+			items = items[:limit]
+			out.Next = &LedgerCursor{Date: items[limit-1].Date, Seq: items[limit-1].seq}
+		}
+		// Balance after the newest row of the page, then walk back one entry at a time.
+		var bal dec.Decimal
+		if err := tx.QueryRow(ctx, `SELECT coalesce(sum(credit - debit), 0)`+where+` AND (doc_date, seq) <= ($5::date, $6::bigint)`,
+			companyID, f.VendorID, f.From, f.To, items[0].Date, items[0].seq).Scan(&bal); err != nil {
+			return err
+		}
+		bal = bal.Add(out.Opening)
+		for i := range items {
+			items[i].Balance = bal
+			bal = bal.Sub(items[i].Credit).Add(items[i].Debit)
+		}
+		out.Rows = items
+		return nil
 	})
 	return out, err
 }
@@ -313,38 +331,42 @@ type PayablesFilter struct {
 	// AsOf is the day the list is for (default today): a payable is overdue when its due date is before it.
 	AsOf        time.Time
 	OverdueOnly bool
+	After       *Cursor // start after this position (the previous page's Next)
+	Limit       int     // default 50, at most 200
 }
 
-// Payables lists what is owed to vendors, earliest due date first. Credits held by vendors
-// (advances, returns of paid goods) are not listed.
-func (s *Service) Payables(ctx context.Context, f PayablesFilter) ([]Payable, error) {
-	var out []Payable
+// Payables lists what is owed to vendors, newest document first (keyset on doc_date and the open
+// item id). Credits held by vendors (advances, returns of paid goods) are not listed.
+func (s *Service) Payables(ctx context.Context, f PayablesFilter) (List[Payable], error) {
+	var out List[Payable]
+	limit := ListFilter{Limit: f.Limit}.limit()
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, companyID, err := scope(ctx, f.CompanyID)
 		if err != nil {
 			return err
 		}
-		asOf := orToday(f.AsOf)
+		var after, afterID any
+		if f.After != nil {
+			after, afterID = f.After.Date, f.After.ID
+		}
 		rows, err := tx.Query(ctx, `
 			SELECT o.id, o.party_id, p.name, o.source_type, o.source_id, o.doc_no, o.doc_date, o.due_date, o.amount, o.open_amount,
 				greatest(($3::date - o.due_date), 0)
 			FROM acct.open_items o JOIN core.parties p ON p.id = o.party_id
 			WHERE o.company_id = $1 AND o.side = 'ap' AND o.open_amount > 0 AND ($2::uuid IS NULL OR o.party_id = $2)
-			  AND (NOT $4 OR o.due_date < $3::date)
-			ORDER BY o.due_date, o.doc_date, o.id`, companyID, nullUUID(f.VendorID), asOf, f.OverdueOnly)
+			  AND (NOT $4 OR o.due_date < $3::date) AND ($5::date IS NULL OR (o.doc_date, o.id) < ($5::date, $6::uuid))
+			ORDER BY o.doc_date DESC, o.id DESC LIMIT $7`, companyID, nullUUID(f.VendorID), orToday(f.AsOf), f.OverdueOnly, after, afterID, limit+1)
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var r Payable
-			if err := rows.Scan(&r.OpenItemID, &r.VendorID, &r.VendorName, &r.SourceType, &r.SourceID, &r.DocNo, &r.Date, &r.DueDate, &r.Amount, &r.Open, &r.DaysOverdue); err != nil {
-				return err
-			}
-			r.Overdue = r.DaysOverdue > 0
-			out = append(out, r)
-		}
-		return rows.Err()
+		items, err := collect(rows, func(r pgx.Rows) (Payable, error) {
+			var p Payable
+			err := r.Scan(&p.OpenItemID, &p.VendorID, &p.VendorName, &p.SourceType, &p.SourceID, &p.DocNo, &p.Date, &p.DueDate, &p.Amount, &p.Open, &p.DaysOverdue)
+			p.Overdue = p.DaysOverdue > 0
+			return p, err
+		})
+		out = page(items, limit, func(p Payable) Cursor { return Cursor{p.Date, p.OpenItemID} })
+		return err
 	})
 	return out, err
 }

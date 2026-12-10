@@ -1,7 +1,10 @@
 package purchase
 
 import (
+	"bytes"
 	"context"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -27,47 +30,68 @@ type ReceiveLine struct {
 	Uom        string      `json:"uom"`
 	LotNo      string      `json:"lot_no"`
 	ExpiryDate *time.Time  `json:"-"`
+	// QCRequired holds the goods in stock state "qc" (not available for sale or use) until DecideQC
+	// accepts or rejects them.
+	QCRequired bool `json:"qc_required"`
 	Capture
 }
 
 // ReceiveInput is a goods receipt against a purchase order. With no lines, everything still
 // outstanding on the order is received.
 type ReceiveInput struct {
-	CompanyID uuid.UUID     `json:"company_id"`
-	OrderID   uuid.UUID     `json:"purchase_order_id"`
-	Date      time.Time     `json:"-"`
-	VendorRef string        `json:"vendor_ref"`
-	Notes     string        `json:"notes"`
-	Lines     []ReceiveLine `json:"lines"`
+	CompanyID uuid.UUID `json:"company_id"`
+	OrderID   uuid.UUID `json:"purchase_order_id"`
+	Date      time.Time `json:"-"`
+	VendorRef string    `json:"vendor_ref"`
+	Notes     string    `json:"notes"`
+	// QCRequired sends every line of the receipt to QC (see ReceiveLine.QCRequired).
+	QCRequired bool          `json:"qc_required"`
+	Lines      []ReceiveLine `json:"lines"`
 }
 
-// GRNLine is a posted goods receipt line.
+// GRNLine is a goods receipt line. Quantities are in the item's base unit:
+// Qty = QtyPending (in QC) + QtyRejected (returned to the vendor) + QtyAccepted (in available stock),
+// and the vendor can bill QtyAccepted − QtyBilled.
 type GRNLine struct {
 	ID          uuid.UUID   `json:"id"`
 	OrderLineID uuid.UUID   `json:"po_line_id"`
 	ItemID      uuid.UUID   `json:"item_id"`
+	ItemName    string      `json:"item_name"`
 	LotID       uuid.UUID   `json:"lot_id"`
+	WarehouseID uuid.UUID   `json:"warehouse_id"`
 	EnteredQty  dec.Decimal `json:"entered_qty"`
 	Qty         dec.Decimal `json:"qty"`
 	Qty2        dec.Decimal `json:"qty2"`
 	UnitCost    dec.Decimal `json:"unit_cost"`
 	Value       dec.Decimal `json:"value"`
+	QCRequired  bool        `json:"qc_required"`
+	QCStatus    string      `json:"qc_status"` // pending, accepted, rejected, partial
+	QtyPending  dec.Decimal `json:"qty_pending"`
+	QtyRejected dec.Decimal `json:"qty_rejected"`
+	QtyAccepted dec.Decimal `json:"qty_accepted"`
 	QtyBilled   dec.Decimal `json:"qty_billed"`
 }
 
-// GRN is a goods receipt note.
+// billable is what the vendor can still bill on the line.
+func (l GRNLine) billable() dec.Decimal { return l.QtyAccepted.Sub(l.QtyBilled) }
+
+// GRN is a goods receipt note. Status: qc_pending (goods waiting for QC), posted (accepted goods
+// not yet billed), billed (every accepted unit billed), closed (everything rejected), cancelled.
 type GRN struct {
 	ID          uuid.UUID   `json:"id"`
 	DocNo       string      `json:"doc_no"`
 	Date        time.Time   `json:"doc_date"`
 	OrderID     uuid.UUID   `json:"purchase_order_id"`
+	OrderNo     string      `json:"purchase_order_no"`
 	VendorID    uuid.UUID   `json:"vendor_id"`
+	VendorName  string      `json:"vendor_name"`
 	WarehouseID uuid.UUID   `json:"warehouse_id"`
+	VendorRef   string      `json:"vendor_ref,omitempty"`
 	TotalValue  dec.Decimal `json:"total_value"`
 	Status      string      `json:"status"`
 	JournalID   uuid.UUID   `json:"journal_id"`
 	OrderStatus string      `json:"order_status,omitempty"`
-	Lines       []GRNLine   `json:"lines"`
+	Lines       []GRNLine   `json:"lines,omitempty"`
 }
 
 // ReceiveGoods posts a goods receipt against an approved purchase order. Goods come into stock at
@@ -76,7 +100,9 @@ type GRN struct {
 //	Dr Inventory / Cr Goods Received Not Invoiced
 //
 // A line may be received in parts. Receiving more than ordered is allowed up to the company's
-// tolerance (settings: purchase.receipt_over_pct, default 0).
+// tolerance (settings: purchase.receipt_over_pct, default 0). Lines received with QC come into
+// stock state "qc": they are owned and valued (the same entry) but cannot be sold, used or billed
+// until DecideQC accepts them.
 func (s *Service) ReceiveGoods(ctx context.Context, in ReceiveInput) (GRN, error) {
 	var out GRN
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -110,7 +136,7 @@ func ReceiveGoodsTx(ctx context.Context, tx pgx.Tx, in ReceiveInput) (GRN, error
 	for i := range o.Lines {
 		byID[o.Lines[i].ID] = &o.Lines[i]
 	}
-	lines := in.Lines
+	lines := slices.Clone(in.Lines) // QC flags are filled in below; the caller's lines stay as given
 	if len(lines) == 0 {
 		for _, ol := range o.Lines {
 			if left := ol.Qty.Sub(ol.QtyReceived); left.IsPositive() {
@@ -122,6 +148,13 @@ func ReceiveGoodsTx(ctx context.Context, tx pgx.Tx, in ReceiveInput) (GRN, error
 			return out, apperr.Conflict("nothing_to_receive", "everything on order %s was already received", o.DocNo)
 		}
 	}
+	status := "posted"
+	for i := range lines {
+		lines[i].QCRequired = lines[i].QCRequired || in.QCRequired
+		if lines[i].QCRequired {
+			status = "qc_pending"
+		}
+	}
 
 	grnID := ids.New()
 	docNo, err := numbering.Next(ctx, tx, companyID, "purchase.grn", "GRN")
@@ -130,8 +163,8 @@ func ReceiveGoodsTx(ctx context.Context, tx pgx.Tx, in ReceiveInput) (GRN, error
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO purchase.grns (id, tenant_id, company_id, doc_no, doc_date, purchase_order_id, vendor_id, warehouse_id, vendor_ref, status, notes, posted_at, posted_by, created_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'posted', $10, now(), $11, $11)`,
-		grnID, id.TenantID, companyID, docNo, date, o.ID, o.VendorID, o.WarehouseID, nullStr(in.VendorRef), nullStr(in.Notes), nullUUID(id.UserID)); err != nil {
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, now(), $12, $12)`,
+		grnID, id.TenantID, companyID, docNo, date, o.ID, o.VendorID, o.WarehouseID, nullStr(in.VendorRef), status, nullStr(in.Notes), nullUUID(id.UserID)); err != nil {
 		return out, err
 	}
 
@@ -173,13 +206,17 @@ func ReceiveGoodsTx(ctx context.Context, tx pgx.Tx, in ReceiveInput) (GRN, error
 		if r.Method == "sample" {
 			sq, sw = &l.SampleQty, &l.SampleWeight
 		}
+		state, qcStatus, pending, accepted := inventory.StateAvailable, "accepted", dec.Zero, r.Qty
+		if l.QCRequired {
+			state, qcStatus, pending, accepted = inventory.StateQC, "pending", r.Qty, dec.Zero
+		}
 		unitCost := dec.Cost(dec.Div(value, r.Qty))
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO purchase.grn_lines (id, tenant_id, grn_id, line_no, po_line_id, item_id, lot_id, warehouse_id, entered_qty, entered_uom_id, uom_factor,
-				qty, qty2, unit_cost, value, count_method, sample_qty, sample_weight)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+				qty, qty2, unit_cost, value, count_method, sample_qty, sample_weight, qc_required, qc_status, qty_pending)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)`,
 			lineID, id.TenantID, grnID, i+1, ol.ID, item.ID, r.LotID, o.WarehouseID, dec.Qty(l.Qty), r.UomID, dec.Cost(r.Factor),
-			r.Qty, r.Qty2, unitCost, value, nullStr(r.Method), sq, sw); err != nil {
+			r.Qty, r.Qty2, unitCost, value, nullStr(r.Method), sq, sw, l.QCRequired, qcStatus, pending); err != nil {
 			return out, err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE purchase.purchase_order_lines SET qty_received = qty_received + $2 WHERE id = $1`, ol.ID, r.Qty); err != nil {
@@ -188,12 +225,16 @@ func ReceiveGoodsTx(ctx context.Context, tx pgx.Tx, in ReceiveInput) (GRN, error
 		ol.QtyReceived = after
 		val := value
 		moves = append(moves, inventory.Move{
-			Date: date, ItemID: item.ID, LotID: r.LotID, WarehouseID: o.WarehouseID, Qty: r.Qty, Qty2: r.Qty2, Value: &val,
+			Date: date, ItemID: item.ID, LotID: r.LotID, WarehouseID: o.WarehouseID, State: state, Qty: r.Qty, Qty2: r.Qty2, Value: &val,
 			MoveType: "purchase", SourceType: SrcGRN, SourceID: grnID, SourceLineID: lineID, PartyID: o.VendorID,
 		})
 		jl = append(jl, acct.Dr(acct.RoleInventory, value).WithItem(item.ID, item.CategoryID))
 		total = total.Add(value)
-		out.Lines = append(out.Lines, GRNLine{ID: lineID, OrderLineID: ol.ID, ItemID: item.ID, LotID: r.LotID, EnteredQty: l.Qty, Qty: r.Qty, Qty2: r.Qty2, UnitCost: unitCost, Value: value})
+		out.Lines = append(out.Lines, GRNLine{
+			ID: lineID, OrderLineID: ol.ID, ItemID: item.ID, ItemName: item.Name, LotID: r.LotID, WarehouseID: o.WarehouseID, EnteredQty: l.Qty,
+			Qty: r.Qty, Qty2: r.Qty2, UnitCost: unitCost, Value: value, QCRequired: l.QCRequired, QCStatus: qcStatus,
+			QtyPending: pending, QtyRejected: dec.Zero, QtyAccepted: accepted, QtyBilled: dec.Zero,
+		})
 	}
 	if _, err := inventory.Post(ctx, tx, companyID, moves); err != nil {
 		return out, err
@@ -214,8 +255,8 @@ func ReceiveGoodsTx(ctx context.Context, tx pgx.Tx, in ReceiveInput) (GRN, error
 	if err := link(ctx, tx, companyID, SrcPurchaseOrder, o.ID, SrcGRN, grnID, "received"); err != nil {
 		return out, err
 	}
-	out.ID, out.DocNo, out.Date, out.OrderID, out.VendorID, out.WarehouseID = grnID, docNo, date, o.ID, o.VendorID, o.WarehouseID
-	out.TotalValue, out.Status, out.JournalID = total, "posted", journalID
+	out.ID, out.DocNo, out.Date, out.OrderID, out.OrderNo, out.VendorID, out.VendorName, out.WarehouseID = grnID, docNo, date, o.ID, o.DocNo, o.VendorID, o.VendorName, o.WarehouseID
+	out.VendorRef, out.TotalValue, out.Status, out.JournalID = in.VendorRef, total, status, journalID
 	if err := tx.QueryRow(ctx, `SELECT status FROM purchase.purchase_orders WHERE id = $1`, o.ID).Scan(&out.OrderStatus); err != nil {
 		return out, err
 	}
@@ -223,32 +264,38 @@ func ReceiveGoodsTx(ctx context.Context, tx pgx.Tx, in ReceiveInput) (GRN, error
 }
 
 func loadGRN(ctx context.Context, tx pgx.Tx, companyID, grnID uuid.UUID, lock bool) (GRN, error) {
-	var g GRN
-	q := `SELECT id, doc_no, doc_date, purchase_order_id, vendor_id, warehouse_id, total_value, status, coalesce(journal_id, '00000000-0000-0000-0000-000000000000'::uuid)
-	      FROM purchase.grns WHERE id = $1 AND company_id = $2`
 	if lock {
-		q += ` FOR UPDATE`
+		var n int
+		err := tx.QueryRow(ctx, `SELECT 1 FROM purchase.grns WHERE id = $1 AND company_id = $2 FOR UPDATE`, grnID, companyID).Scan(&n)
+		if err == pgx.ErrNoRows {
+			return GRN{}, apperr.NotFound("goods receipt")
+		}
+		if err != nil {
+			return GRN{}, err
+		}
 	}
-	err := tx.QueryRow(ctx, q, grnID, companyID).Scan(&g.ID, &g.DocNo, &g.Date, &g.OrderID, &g.VendorID, &g.WarehouseID, &g.TotalValue, &g.Status, &g.JournalID)
+	g, err := scanGRN(tx.QueryRow(ctx, `SELECT `+grnCols+grnFrom+` WHERE g.id = $1 AND g.company_id = $2`, grnID, companyID))
 	if err == pgx.ErrNoRows {
 		return g, apperr.NotFound("goods receipt")
 	}
 	if err != nil {
 		return g, err
 	}
-	rows, err := tx.Query(ctx, `SELECT id, po_line_id, item_id, lot_id, entered_qty, qty, qty2, unit_cost, value, qty_billed FROM purchase.grn_lines WHERE grn_id = $1 ORDER BY line_no`, grnID)
+	rows, err := tx.Query(ctx, `
+		SELECT l.id, l.po_line_id, l.item_id, i.name, l.lot_id, l.warehouse_id, l.entered_qty, l.qty, l.qty2, l.unit_cost, l.value,
+			l.qc_required, l.qc_status, l.qty_pending, l.qty_rejected, l.qty_billed
+		FROM purchase.grn_lines l JOIN inventory.items i ON i.id = l.item_id WHERE l.grn_id = $1 ORDER BY l.line_no`, grnID)
 	if err != nil {
 		return g, err
 	}
-	defer rows.Close()
-	for rows.Next() {
+	g.Lines, err = collect(rows, func(r pgx.Rows) (GRNLine, error) {
 		var l GRNLine
-		if err := rows.Scan(&l.ID, &l.OrderLineID, &l.ItemID, &l.LotID, &l.EnteredQty, &l.Qty, &l.Qty2, &l.UnitCost, &l.Value, &l.QtyBilled); err != nil {
-			return g, err
-		}
-		g.Lines = append(g.Lines, l)
-	}
-	return g, rows.Err()
+		err := r.Scan(&l.ID, &l.OrderLineID, &l.ItemID, &l.ItemName, &l.LotID, &l.WarehouseID, &l.EnteredQty, &l.Qty, &l.Qty2, &l.UnitCost, &l.Value,
+			&l.QCRequired, &l.QCStatus, &l.QtyPending, &l.QtyRejected, &l.QtyBilled)
+		l.QtyAccepted = l.Qty.Sub(l.QtyPending).Sub(l.QtyRejected)
+		return l, err
+	})
+	return g, err
 }
 
 // GetGRN returns a goods receipt with its lines.
@@ -265,17 +312,76 @@ func (s *Service) GetGRN(ctx context.Context, grnID uuid.UUID) (GRN, error) {
 	return out, err
 }
 
+// refreshGRNStatus sets a receipt's status from its lines: qc_pending while goods wait for QC,
+// posted while accepted goods are not fully billed, billed once they are, closed when nothing was
+// accepted (everything rejected).
+func refreshGRNStatus(ctx context.Context, tx pgx.Tx, grnID uuid.UUID) error {
+	_, err := tx.Exec(ctx, `
+		UPDATE purchase.grns g SET updated_at = now(), version = version + 1, status = CASE
+			WHEN EXISTS (SELECT 1 FROM purchase.grn_lines l WHERE l.grn_id = g.id AND l.qty_pending > 0) THEN 'qc_pending'
+			WHEN EXISTS (SELECT 1 FROM purchase.grn_lines l WHERE l.grn_id = g.id AND l.qty_billed < l.qty - l.qty_rejected) THEN 'posted'
+			WHEN EXISTS (SELECT 1 FROM purchase.grn_lines l WHERE l.grn_id = g.id AND l.qty_billed > 0) THEN 'billed'
+			ELSE 'closed' END
+		WHERE g.id = $1 AND g.status IN ('qc_pending', 'posted', 'billed', 'closed')`, grnID)
+	return err
+}
+
+// clearing is what already left Goods Received Not Invoiced for a receipt line: the receipt value
+// taken by posted bills and by QC rejections returned to the vendor.
+type clearing struct {
+	Value        dec.Decimal
+	RejectedQty2 dec.Decimal // second quantity of the rejected units
+}
+
+func grniClearing(ctx context.Context, tx pgx.Tx, lineIDs []uuid.UUID) (map[uuid.UUID]clearing, error) {
+	out := make(map[uuid.UUID]clearing, len(lineIDs))
+	if len(lineIDs) == 0 {
+		return out, nil
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT gl.id,
+			coalesce((SELECT sum(bl.grn_value) FROM purchase.vendor_bill_lines bl JOIN purchase.vendor_bills b ON b.id = bl.vendor_bill_id
+				WHERE bl.grn_line_id = gl.id AND b.status = 'posted'), 0)
+			+ coalesce((SELECT sum(rl.line_total) FROM purchase.purchase_return_lines rl JOIN purchase.purchase_returns r ON r.id = rl.purchase_return_id
+				WHERE rl.grn_line_id = gl.id AND r.status = 'posted'), 0),
+			coalesce((SELECT sum(rl.qty2) FROM purchase.purchase_return_lines rl JOIN purchase.purchase_returns r ON r.id = rl.purchase_return_id
+				WHERE rl.grn_line_id = gl.id AND r.status = 'posted'), 0)
+		FROM purchase.grn_lines gl WHERE gl.id = ANY($1)`, lineIDs)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var lineID uuid.UUID
+		var c clearing
+		if err := rows.Scan(&lineID, &c.Value, &c.RejectedQty2); err != nil {
+			return nil, err
+		}
+		out[lineID] = c
+	}
+	return out, rows.Err()
+}
+
+// grniSlice is the receipt value of q more units of a line leaving GRNI (billed or rejected). It is
+// cumulative over everything cleared from the line so far, so the units that complete the line take
+// the exact remainder and GRNI is left with nothing for it.
+func grniSlice(l GRNLine, cleared dec.Decimal, q dec.Decimal) dec.Decimal {
+	done := l.QtyBilled.Add(l.QtyRejected)
+	return dec.Money(l.Value.Mul(done.Add(q)).Div(l.Qty)).Sub(cleared)
+}
+
 // BillGRNLine bills part of a goods receipt line.
 type BillGRNLine struct {
 	GRNLineID uuid.UUID `json:"grn_line_id"`
-	// Qty is in the unit the receipt line was entered in. Zero bills everything not yet billed.
+	// Qty is in the unit the receipt line was entered in. Zero bills everything accepted and not
+	// yet billed on the line.
 	Qty dec.Decimal `json:"entered_qty"`
 	// UnitPrice per entered unit. Nil bills at the order price.
 	UnitPrice *dec.Decimal `json:"unit_price"`
 }
 
-// BillGRNInput is the vendor's bill for a goods receipt. With no lines the whole receipt is billed
-// at the order price.
+// BillGRNInput is the vendor's bill for one goods receipt. With no lines the whole receipt (what QC
+// accepted and is not yet billed) is billed at the order price.
 type BillGRNInput struct {
 	CompanyID uuid.UUID     `json:"company_id"`
 	GRNID     uuid.UUID     `json:"grn_id"`
@@ -290,37 +396,138 @@ type BillGRNInput struct {
 	Payment        *PaymentInput `json:"payment"`
 }
 
-// BillGRN posts the vendor bill for a goods receipt after a 3-way match of order, receipt and bill.
-// Quantity: a line cannot be billed for more than was received. Price: a difference from the order
-// price beyond the tolerance needs AcceptVariance, else the bill is refused (match_out_of_tolerance).
+// BillReceiptsInput is one vendor bill covering one or more goods receipts of the same vendor (a
+// bill for several deliveries). With no lines, everything accepted and not yet billed on the
+// receipts is billed at the order price. With lines, GRNIDs may be left out: the receipts are those
+// of the lines.
+type BillReceiptsInput struct {
+	CompanyID      uuid.UUID     `json:"company_id"`
+	GRNIDs         []uuid.UUID   `json:"grn_ids"`
+	Date           time.Time     `json:"-"`
+	DueDate        *time.Time    `json:"-"`
+	VendorRef      string        `json:"vendor_ref"`
+	Notes          string        `json:"notes"`
+	Lines          []BillGRNLine `json:"lines"`
+	AcceptVariance bool          `json:"accept_variance"` // see BillGRNInput.AcceptVariance
+	Payment        *PaymentInput `json:"payment"`
+}
+
+func (in BillGRNInput) receipts() BillReceiptsInput {
+	return BillReceiptsInput{
+		CompanyID: in.CompanyID, GRNIDs: []uuid.UUID{in.GRNID}, Date: in.Date, DueDate: in.DueDate, VendorRef: in.VendorRef, Notes: in.Notes,
+		Lines: in.Lines, AcceptVariance: in.AcceptVariance, Payment: in.Payment,
+	}
+}
+
+// BillGRN posts the vendor bill for one goods receipt; see BillReceipts.
+func (s *Service) BillGRN(ctx context.Context, in BillGRNInput) (PurchaseResult, error) {
+	return s.BillReceipts(ctx, in.receipts())
+}
+
+// BillGRNTx is BillGRN inside the caller's transaction.
+func BillGRNTx(ctx context.Context, tx pgx.Tx, in BillGRNInput) (PurchaseResult, error) {
+	return BillReceiptsTx(ctx, tx, in.receipts())
+}
+
+// BillReceipts posts a vendor bill for one or more goods receipts of one vendor after a 3-way match
+// of order, receipt and bill on every line. Quantity: a line cannot be billed for more than QC
+// accepted and was not billed yet. Price: a difference from the order price beyond the tolerance
+// needs AcceptVariance, else the bill is refused (match_out_of_tolerance).
 //
 //	Dr GRNI (receipt value) / Cr AP (bill amount)
 //	difference: Dr/Cr Inventory for units still in stock (revalue move) · Dr/Cr Purchase Price Variance for units already issued
-func (s *Service) BillGRN(ctx context.Context, in BillGRNInput) (PurchaseResult, error) {
+func (s *Service) BillReceipts(ctx context.Context, in BillReceiptsInput) (PurchaseResult, error) {
 	var out PurchaseResult
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		out, err = BillGRNTx(ctx, tx, in)
+		out, err = BillReceiptsTx(ctx, tx, in)
 		return err
 	})
 	return out, err
 }
 
-// BillGRNTx is BillGRN inside the caller's transaction.
-func BillGRNTx(ctx context.Context, tx pgx.Tx, in BillGRNInput) (PurchaseResult, error) {
+// docList names documents in a message: "GRN-1, GRN-2".
+func docList(grns []*GRN) string {
+	names := make([]string, len(grns))
+	for i, g := range grns {
+		names[i] = g.DocNo
+	}
+	return strings.Join(names, ", ")
+}
+
+// BillReceiptsTx is BillReceipts inside the caller's transaction.
+func BillReceiptsTx(ctx context.Context, tx pgx.Tx, in BillReceiptsInput) (PurchaseResult, error) {
 	var out PurchaseResult
 	id, companyID, err := scope(ctx, in.CompanyID)
 	if err != nil {
 		return out, err
 	}
-	g, err := loadGRN(ctx, tx, companyID, in.GRNID, true)
-	if err != nil {
-		return out, err
+	// The receipts, in the order given (or of the lines); locked in id order.
+	var order []uuid.UUID
+	seenGRN := map[uuid.UUID]bool{}
+	add := func(g uuid.UUID) {
+		if g != uuid.Nil && !seenGRN[g] {
+			seenGRN[g] = true
+			order = append(order, g)
+		}
 	}
-	if g.Status != "posted" {
-		return out, apperr.Conflict("wrong_status", "receipt %s is %s: only a posted, unbilled receipt can be billed", g.DocNo, g.Status)
+	for _, g := range in.GRNIDs {
+		add(g)
 	}
-	v, err := loadVendor(ctx, tx, companyID, g.VendorID)
+	if len(order) == 0 && len(in.Lines) > 0 {
+		lineIDs := make([]uuid.UUID, len(in.Lines))
+		for i, l := range in.Lines {
+			lineIDs[i] = l.GRNLineID
+		}
+		grnOfLine := map[uuid.UUID]uuid.UUID{}
+		rows, err := tx.Query(ctx, `SELECT id, grn_id FROM purchase.grn_lines WHERE id = ANY($1)`, lineIDs)
+		if err != nil {
+			return out, err
+		}
+		for rows.Next() {
+			var l, g uuid.UUID
+			if err := rows.Scan(&l, &g); err != nil {
+				rows.Close()
+				return out, err
+			}
+			grnOfLine[l] = g
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return out, err
+		}
+		for i, l := range in.Lines {
+			g, ok := grnOfLine[l.GRNLineID]
+			if !ok {
+				return out, apperr.Validation("bad_line", "line %d is not a goods receipt line", i+1)
+			}
+			add(g)
+		}
+	}
+	if len(order) == 0 {
+		return out, apperr.Validation("grns_required", "choose the goods receipts to bill")
+	}
+	locking := slices.Clone(order)
+	slices.SortFunc(locking, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+	loaded := map[uuid.UUID]*GRN{}
+	for _, gid := range locking {
+		g, err := loadGRN(ctx, tx, companyID, gid, true)
+		if err != nil {
+			return out, err
+		}
+		if g.Status != "posted" && g.Status != "qc_pending" {
+			return out, apperr.Conflict("wrong_status", "receipt %s is %s: only a receipt with accepted goods not yet billed can be billed", g.DocNo, g.Status)
+		}
+		loaded[gid] = &g
+	}
+	grns := make([]*GRN, len(order))
+	for i, gid := range order {
+		grns[i] = loaded[gid]
+		if grns[i].VendorID != grns[0].VendorID {
+			return out, apperr.Validation("vendor_mismatch", "receipts %s and %s are from different vendors: one bill covers one vendor", grns[0].DocNo, grns[i].DocNo)
+		}
+	}
+	v, err := loadVendor(ctx, tx, companyID, grns[0].VendorID)
 	if err != nil {
 		return out, err
 	}
@@ -333,20 +540,31 @@ func BillGRNTx(ctx context.Context, tx pgx.Tx, in BillGRNInput) (PurchaseResult,
 	if in.DueDate != nil {
 		due = dateOnly(*in.DueDate)
 	}
-	byID := map[uuid.UUID]GRNLine{}
-	for _, l := range g.Lines {
-		byID[l.ID] = l
+	lineByID := map[uuid.UUID]GRNLine{}
+	grnOf := map[uuid.UUID]*GRN{}
+	var allLines []uuid.UUID
+	for _, g := range grns {
+		for _, l := range g.Lines {
+			lineByID[l.ID], grnOf[l.ID] = l, g
+			allLines = append(allLines, l.ID)
+		}
 	}
 	lines := in.Lines
 	if len(lines) == 0 {
-		for _, l := range g.Lines {
-			if l.Qty.GreaterThan(l.QtyBilled) {
-				lines = append(lines, BillGRNLine{GRNLineID: l.ID})
+		for _, g := range grns {
+			for _, l := range g.Lines {
+				if l.billable().IsPositive() {
+					lines = append(lines, BillGRNLine{GRNLineID: l.ID})
+				}
 			}
 		}
+		if len(lines) == 0 {
+			return out, apperr.Conflict("nothing_to_bill", "nothing accepted on %s is left to bill", docList(grns))
+		}
 	}
-	if len(lines) == 0 {
-		return out, apperr.Conflict("nothing_to_bill", "receipt %s is already fully billed", g.DocNo)
+	cleared, err := grniClearing(ctx, tx, allLines)
+	if err != nil {
+		return out, err
 	}
 	billID := ids.New()
 	docNo, err := numbering.Next(ctx, tx, companyID, "purchase.vendor_bill", "BILL")
@@ -357,6 +575,7 @@ func BillGRNTx(ctx context.Context, tx pgx.Tx, in BillGRNInput) (PurchaseResult,
 	type billed struct {
 		lineID    uuid.UUID
 		grn       GRNLine
+		doc       *GRN
 		item      inventory.Item
 		entered   dec.Decimal
 		uomID     uuid.UUID
@@ -370,14 +589,21 @@ func BillGRNTx(ctx context.Context, tx pgx.Tx, in BillGRNInput) (PurchaseResult,
 	}
 	pools := newPoolTracker(companyID)
 	var bl []billed
+	var billedGRNs []*GRN
+	onBill := map[uuid.UUID]bool{}
+	seenLine := map[uuid.UUID]bool{}
 	subtotal := dec.Zero
 	outOfTolerance := ""
 	for i, l := range lines {
-		gl, ok := byID[l.GRNLineID]
+		gl, ok := lineByID[l.GRNLineID]
 		if !ok {
-			return out, apperr.Validation("bad_line", "line %d is not a line of receipt %s", i+1, g.DocNo)
+			return out, apperr.Validation("bad_line", "line %d is not a line of %s", i+1, docList(grns))
 		}
-		b := billed{lineID: ids.New(), grn: gl}
+		if seenLine[gl.ID] {
+			return out, apperr.Validation("duplicate_line", "line %d bills a receipt line already on the bill", i+1)
+		}
+		seenLine[gl.ID] = true
+		b := billed{lineID: ids.New(), grn: gl, doc: grnOf[gl.ID]}
 		if b.item, err = inventory.GetItem(ctx, tx, gl.ItemID); err != nil {
 			return out, err
 		}
@@ -388,16 +614,23 @@ func BillGRNTx(ctx context.Context, tx pgx.Tx, in BillGRNInput) (PurchaseResult,
 			Scan(&b.uomID, &b.factor, &orderPrice); err != nil {
 			return out, err
 		}
-		unbilled := gl.Qty.Sub(gl.QtyBilled)
+		billable := gl.billable()
 		b.entered, b.qty = dec.Qty(l.Qty), dec.Qty(l.Qty.Mul(b.factor))
 		if !l.Qty.IsPositive() {
-			b.qty = unbilled
-			b.entered = dec.Qty(dec.Div(unbilled, b.factor))
+			b.qty = billable
+			b.entered = dec.Qty(dec.Div(billable, b.factor))
 		}
-		if b.qty.GreaterThan(unbilled) {
-			return out, apperr.Validation("over_billed", "%s: %s received and not yet billed, the bill is for %s", b.item.Name, unbilled, b.qty)
+		if b.qty.GreaterThan(billable) {
+			msg := ""
+			if gl.QtyPending.IsPositive() {
+				msg = " (" + gl.QtyPending.String() + " still waiting for QC)"
+			}
+			return out, apperr.Validation("over_billed", "%s: %s accepted and not yet billed%s, the bill is for %s", b.item.Name, billable, msg, b.qty)
 		}
 		if !b.qty.IsPositive() {
+			if gl.QtyPending.IsPositive() {
+				return out, apperr.Validation("bad_qty", "%s: nothing accepted to bill yet, %s waiting for QC", b.item.Name, gl.QtyPending)
+			}
 			return out, apperr.Validation("bad_qty", "%s: nothing left to bill", b.item.Name)
 		}
 		b.qty2 = dec.Qty(gl.Qty2.Mul(b.qty).Div(gl.Qty))
@@ -409,9 +642,7 @@ func BillGRNTx(ctx context.Context, tx pgx.Tx, in BillGRNInput) (PurchaseResult,
 			b.unitPrice = dec.Cost(*l.UnitPrice)
 		}
 		b.amount = dec.Money(b.entered.Mul(b.unitPrice))
-		// Receipt value of these units: the part that completes the line takes the exact remainder.
-		before := dec.Money(gl.Value.Mul(gl.QtyBilled).Div(gl.Qty))
-		b.grnValue = dec.Money(gl.Value.Mul(gl.QtyBilled.Add(b.qty)).Div(gl.Qty)).Sub(before)
+		b.grnValue = grniSlice(gl, cleared[gl.ID].Value, b.qty)
 		if l.UnitPrice == nil {
 			b.amount = b.grnValue // billed as ordered: no difference by construction
 		}
@@ -430,6 +661,10 @@ func BillGRNTx(ctx context.Context, tx pgx.Tx, in BillGRNInput) (PurchaseResult,
 		}
 		subtotal = subtotal.Add(b.amount)
 		bl = append(bl, b)
+		if !onBill[b.doc.ID] {
+			onBill[b.doc.ID] = true
+			billedGRNs = append(billedGRNs, b.doc)
+		}
 	}
 	if outOfTolerance != "" {
 		if !in.AcceptVariance {
@@ -440,10 +675,14 @@ func BillGRNTx(ctx context.Context, tx pgx.Tx, in BillGRNInput) (PurchaseResult,
 		}
 	}
 
-	if err := insertBill(ctx, tx, id, billHeader{
-		ID: billID, CompanyID: companyID, DocNo: docNo, Date: date, Kind: "standard", VendorID: v.ID, WarehouseID: g.WarehouseID, GRNID: g.ID,
+	head := billHeader{
+		ID: billID, CompanyID: companyID, DocNo: docNo, Date: date, Kind: "standard", VendorID: v.ID, WarehouseID: billedGRNs[0].WarehouseID,
 		VendorRef: in.VendorRef, DueDate: due, Subtotal: subtotal, Total: subtotal, Notes: in.Notes,
-	}); err != nil {
+	}
+	if len(billedGRNs) == 1 {
+		head.GRNID = billedGRNs[0].ID // a bill for several receipts names them on its lines
+	}
+	if err := insertBill(ctx, tx, id, head); err != nil {
 		return out, err
 	}
 	var moves []inventory.Move
@@ -466,7 +705,7 @@ func BillGRNTx(ctx context.Context, tx pgx.Tx, in BillGRNInput) (PurchaseResult,
 		if !b.stockDiff.IsZero() {
 			val := b.stockDiff
 			moves = append(moves, inventory.Move{
-				Date: date, ItemID: b.item.ID, LotID: b.grn.LotID, WarehouseID: g.WarehouseID, Value: &val,
+				Date: date, ItemID: b.item.ID, LotID: b.grn.LotID, WarehouseID: b.grn.WarehouseID, Value: &val,
 				MoveType: "revalue", SourceType: SrcVendorBill, SourceID: billID, SourceLineID: b.lineID, PartyID: v.ID,
 			})
 			jl = append(jl, acct.Dr(acct.RoleInventory, b.stockDiff).WithItem(b.item.ID, b.item.CategoryID).WithMemo("Bill price differs from order"))
@@ -484,25 +723,25 @@ func BillGRNTx(ctx context.Context, tx pgx.Tx, in BillGRNInput) (PurchaseResult,
 	}
 	jl = append(jl, acct.Cr(acct.RoleAP, subtotal).WithParty(v.ID))
 	journalID, err := acct.Post(ctx, tx, acct.Journal{
-		CompanyID: companyID, Date: date, SourceType: SrcVendorBill, SourceID: billID, Memo: "Bill " + docNo + " for " + g.DocNo, Lines: jl,
+		CompanyID: companyID, Date: date, SourceType: SrcVendorBill, SourceID: billID, Memo: "Bill " + docNo + " for " + docList(billedGRNs), Lines: jl,
 	})
 	if err != nil {
 		return out, err
 	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE purchase.grns g SET updated_at = now(), version = version + 1,
-			status = CASE WHEN EXISTS (SELECT 1 FROM purchase.grn_lines l WHERE l.grn_id = g.id AND l.qty_billed < l.qty) THEN 'posted' ELSE 'billed' END
-		WHERE g.id = $1`, g.ID); err != nil {
-		return out, err
+	for _, g := range billedGRNs {
+		if err := refreshGRNStatus(ctx, tx, g.ID); err != nil {
+			return out, err
+		}
+		if err := link(ctx, tx, companyID, SrcGRN, g.ID, SrcVendorBill, billID, "billed"); err != nil {
+			return out, err
+		}
+		out.GRNIDs = append(out.GRNIDs, g.ID)
 	}
 	st, err := settleBill(ctx, tx, companyID, v, billID, docNo, date, due, subtotal, journalID, in.Payment)
 	if err != nil {
 		return out, err
 	}
 	if err := finishBill(ctx, tx, billID, journalID, st, in.Payment); err != nil {
-		return out, err
-	}
-	if err := link(ctx, tx, companyID, SrcGRN, g.ID, SrcVendorBill, billID, "billed"); err != nil {
 		return out, err
 	}
 	bal, err := acct.PartyBalance(ctx, tx, companyID, v.ID, acct.SideAP)
@@ -522,14 +761,17 @@ func BillGRNTx(ctx context.Context, tx pgx.Tx, in BillGRNInput) (PurchaseResult,
 // MatchRow compares order, receipt and bill for one bill line (the 3-way match), per base unit.
 type MatchRow struct {
 	BillLineID    uuid.UUID   `json:"bill_line_id"`
+	GRNID         uuid.UUID   `json:"grn_id"`
+	GRNNo         string      `json:"grn_no"`
 	ItemID        uuid.UUID   `json:"item_id"`
 	ItemName      string      `json:"item_name"`
 	OrderedQty    dec.Decimal `json:"ordered_qty"`
 	ReceivedQty   dec.Decimal `json:"received_qty"` // on this receipt line
+	AcceptedQty   dec.Decimal `json:"accepted_qty"` // of it, accepted by QC
 	BilledQty     dec.Decimal `json:"billed_qty"`   // on this bill line
 	OrderPrice    dec.Decimal `json:"order_price"`
 	BillPrice     dec.Decimal `json:"bill_price"`
-	ReceivedValue dec.Decimal `json:"received_value"`
+	ReceivedValue dec.Decimal `json:"received_value"` // receipt value of the billed units (what the bill took off GRNI)
 	BilledValue   dec.Decimal `json:"billed_value"`
 	PriceVariance dec.Decimal `json:"price_variance"` // billed − received value
 	VariancePct   dec.Decimal `json:"variance_pct"`
@@ -544,7 +786,8 @@ type Match struct {
 	Rows         []MatchRow  `json:"rows"`
 }
 
-// MatchBill returns the 3-way match of a bill that was posted against a goods receipt.
+// MatchBill returns the 3-way match of a bill posted against goods receipts (one row per bill line;
+// a bill may cover several receipts).
 func (s *Service) MatchBill(ctx context.Context, billID uuid.UUID) (Match, error) {
 	out := Match{BillID: billID, Matched: true}
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -556,31 +799,37 @@ func (s *Service) MatchBill(ctx context.Context, billID uuid.UUID) (Match, error
 		if err != nil {
 			return err
 		}
-		if b.GRNID == uuid.Nil {
-			return apperr.Validation("no_receipt", "bill %s was not posted against a goods receipt", b.DocNo)
-		}
 		settings, err := loadPurchaseSettings(ctx, tx, companyID)
 		if err != nil {
 			return err
 		}
 		out.TolerancePct = settings.PriceTolerancePct
 		rows, err := tx.Query(ctx, `
-			SELECT bl.id, bl.item_id, i.name, pl.qty, gl.qty, bl.qty, pl.line_total / pl.qty, bl.line_total / bl.qty,
-				round(gl.value * bl.qty / gl.qty, 4), bl.line_total
+			SELECT bl.id, g.id, g.doc_no, bl.item_id, i.name, pl.qty, gl.qty, gl.qty - gl.qty_pending - gl.qty_rejected, bl.qty,
+				pl.line_total / pl.qty, bl.line_total / bl.qty, bl.grn_value, bl.line_total
 			FROM purchase.vendor_bill_lines bl
 			JOIN purchase.grn_lines gl ON gl.id = bl.grn_line_id
+			JOIN purchase.grns g ON g.id = gl.grn_id
 			JOIN purchase.purchase_order_lines pl ON pl.id = gl.po_line_id
 			JOIN inventory.items i ON i.id = bl.item_id
 			WHERE bl.vendor_bill_id = $1 ORDER BY bl.line_no`, billID)
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			var r MatchRow
-			if err := rows.Scan(&r.BillLineID, &r.ItemID, &r.ItemName, &r.OrderedQty, &r.ReceivedQty, &r.BilledQty, &r.OrderPrice, &r.BillPrice, &r.ReceivedValue, &r.BilledValue); err != nil {
-				return err
-			}
+		out.Rows, err = collect(rows, func(r pgx.Rows) (MatchRow, error) {
+			var m MatchRow
+			err := r.Scan(&m.BillLineID, &m.GRNID, &m.GRNNo, &m.ItemID, &m.ItemName, &m.OrderedQty, &m.ReceivedQty, &m.AcceptedQty, &m.BilledQty,
+				&m.OrderPrice, &m.BillPrice, &m.ReceivedValue, &m.BilledValue)
+			return m, err
+		})
+		if err != nil {
+			return err
+		}
+		if len(out.Rows) == 0 {
+			return apperr.Validation("no_receipt", "bill %s was not posted against a goods receipt", b.DocNo)
+		}
+		for i := range out.Rows {
+			r := &out.Rows[i]
 			r.OrderPrice, r.BillPrice = dec.Cost(r.OrderPrice), dec.Cost(r.BillPrice)
 			r.PriceVariance = r.BilledValue.Sub(r.ReceivedValue)
 			if r.ReceivedValue.IsPositive() {
@@ -595,9 +844,8 @@ func (s *Service) MatchBill(ctx context.Context, billID uuid.UUID) (Match, error
 				r.Status = "variance"
 				out.Matched = false
 			}
-			out.Rows = append(out.Rows, r)
 		}
-		return rows.Err()
+		return nil
 	})
 	return out, err
 }

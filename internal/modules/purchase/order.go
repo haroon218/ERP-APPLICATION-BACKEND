@@ -261,34 +261,28 @@ func (s *Service) GetOrder(ctx context.Context, orderID uuid.UUID) (Order, error
 	return out, err
 }
 
-// ListOrders returns purchase orders (without lines), newest first. status and vendorID are optional.
-func (s *Service) ListOrders(ctx context.Context, status string, vendorID uuid.UUID, limit int) ([]Order, error) {
-	var out []Order
+// ListOrders returns purchase orders (without lines), newest first.
+func (s *Service) ListOrders(ctx context.Context, f ListFilter) (List[Order], error) {
+	var out List[Order]
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, companyID, err := scope(ctx, uuid.Nil)
+		_, companyID, err := scope(ctx, f.CompanyID)
 		if err != nil {
 			return err
-		}
-		if limit <= 0 || limit > 200 {
-			limit = 50
 		}
 		rows, err := tx.Query(ctx, `
 			SELECT o.id, o.company_id, o.doc_no, o.doc_date, o.vendor_id, p.name, o.warehouse_id, o.expected_date, o.total, o.status, coalesce(o.notes, ''), o.version
-			FROM purchase.purchase_orders o JOIN core.parties p ON p.id = o.vendor_id
-			WHERE o.company_id = $1 AND ($2::text IS NULL OR o.status = $2) AND ($3::uuid IS NULL OR o.vendor_id = $3)
-			ORDER BY o.doc_date DESC, o.id DESC LIMIT $4`, companyID, nullStr(status), nullUUID(vendorID), limit)
+			FROM purchase.purchase_orders o JOIN core.parties p ON p.id = o.vendor_id`+
+			docWhere("o", `$2::uuid IS NULL OR o.vendor_id = $2`, ""), f.args(companyID)...)
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
+		items, err := collect(rows, func(r pgx.Rows) (Order, error) {
 			var o Order
-			if err := rows.Scan(&o.ID, &o.CompanyID, &o.DocNo, &o.Date, &o.VendorID, &o.VendorName, &o.WarehouseID, &o.ExpectedDate, &o.Total, &o.Status, &o.Notes, &o.Version); err != nil {
-				return err
-			}
-			out = append(out, o)
-		}
-		return rows.Err()
+			err := r.Scan(&o.ID, &o.CompanyID, &o.DocNo, &o.Date, &o.VendorID, &o.VendorName, &o.WarehouseID, &o.ExpectedDate, &o.Total, &o.Status, &o.Notes, &o.Version)
+			return o, err
+		})
+		out = page(items, f.limit(), func(o Order) Cursor { return Cursor{o.Date, o.ID} })
+		return err
 	})
 	return out, err
 }

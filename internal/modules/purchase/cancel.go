@@ -31,8 +31,8 @@ type CancelInput struct {
 //
 //	Dr AP (bill amount not yet returned) / Cr Inventory (current cost) · difference to Purchase Price Variance
 //
-// A bill posted against a goods receipt is reversed on its own; the receipt stays in stock and can
-// be billed again:
+// A bill posted against goods receipts is reversed on its own; the receipts stay in stock and can
+// be billed again (a bill with returns cannot be cancelled: has_returns):
 //
 //	Dr AP / Cr GRNI, and the price difference the bill booked is taken back (stock or variance)
 //
@@ -106,16 +106,25 @@ func (s *Service) CancelBill(ctx context.Context, in CancelInput) (Bill, error) 
 				credit = credit.Add(b.Freight)
 			}
 		} else {
+			for _, l := range lines {
+				if l.ReturnedQty.IsPositive() {
+					return apperr.Conflict("has_returns", "goods of bill %s were returned to the vendor: a bill with returns cannot be cancelled", b.DocNo)
+				}
+			}
 			pools := newPoolTracker(companyID)
+			var grnIDs []uuid.UUID
+			seenGRN := map[uuid.UUID]bool{}
 			for _, l := range lines {
 				item, err := inventory.GetItem(ctx, tx, l.ItemID)
 				if err != nil {
 					return err
 				}
-				var grnValue, stockDiff dec.Decimal
-				if err := tx.QueryRow(ctx, `SELECT grn_value FROM purchase.vendor_bill_lines WHERE id = $1`, l.ID).Scan(&grnValue); err != nil {
-					return err
+				if !seenGRN[l.GRNID] {
+					seenGRN[l.GRNID] = true
+					grnIDs = append(grnIDs, l.GRNID)
 				}
+				grnValue := l.GRNValue
+				var stockDiff dec.Decimal
 				if err := tx.QueryRow(ctx, `
 					SELECT coalesce(sum(value), 0) FROM inventory.stock_moves
 					WHERE company_id = $1 AND source_type = $2 AND source_id = $3 AND source_line_id = $4 AND move_type = 'revalue'`,
@@ -134,7 +143,7 @@ func (s *Service) CancelBill(ctx context.Context, in CancelInput) (Bill, error) 
 						ps.Value = ps.Value.Sub(stockDiff)
 						val := stockDiff.Neg()
 						moves = append(moves, inventory.Move{
-							Date: date, ItemID: item.ID, LotID: l.LotID, WarehouseID: b.WarehouseID, Value: &val,
+							Date: date, ItemID: item.ID, LotID: l.LotID, WarehouseID: l.WarehouseID, Value: &val,
 							MoveType: "revalue", SourceType: SrcVendorBill, SourceID: b.ID, SourceLineID: l.ID, PartyID: b.VendorID,
 						})
 						jl = append(jl, acct.Cr(acct.RoleInventory, stockDiff).WithItem(item.ID, item.CategoryID))
@@ -158,8 +167,11 @@ func (s *Service) CancelBill(ctx context.Context, in CancelInput) (Bill, error) 
 			if _, err := inventory.Post(ctx, tx, companyID, moves); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `UPDATE purchase.grns SET status = 'posted', updated_at = now(), version = version + 1 WHERE id = $1 AND status = 'billed'`, b.GRNID); err != nil {
-				return err
+			// Every receipt on the bill can be billed again.
+			for _, g := range grnIDs {
+				if err := refreshGRNStatus(ctx, tx, g); err != nil {
+					return err
+				}
 			}
 		}
 
@@ -191,10 +203,11 @@ func (s *Service) CancelBill(ctx context.Context, in CancelInput) (Bill, error) 
 	return out, err
 }
 
-// CancelGRN cancels a goods receipt that has not been billed. The goods leave stock at their
-// current cost (insufficient_stock when they were already used) and the order can be received again:
+// CancelGRN cancels a goods receipt that has not been billed. The goods still held (in QC or
+// accepted) leave stock at their current cost (insufficient_stock when they were already used) and
+// the order can be received again. Goods already rejected at QC stay on their return:
 //
-//	Dr GRNI (receipt value) / Cr Inventory (current cost) · difference to Purchase Price Variance
+//	Dr GRNI (receipt value still held) / Cr Inventory (current cost) · difference to Purchase Price Variance
 func (s *Service) CancelGRN(ctx context.Context, in CancelInput) (GRN, error) {
 	var out GRN
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -209,43 +222,73 @@ func (s *Service) CancelGRN(ctx context.Context, in CancelInput) (GRN, error) {
 		if err != nil {
 			return err
 		}
-		if g.Status != "posted" {
+		if g.Status != "posted" && g.Status != "qc_pending" {
 			return apperr.Conflict("wrong_status", "receipt %s is %s: only a posted, unbilled receipt can be cancelled", g.DocNo, g.Status)
 		}
 		date := g.Date
 		if !in.Date.IsZero() {
 			date = dateOnly(in.Date)
 		}
-		moves := make([]inventory.Move, 0, len(g.Lines))
-		for _, l := range g.Lines {
+		lineIDs := make([]uuid.UUID, len(g.Lines))
+		for i, l := range g.Lines {
 			if l.QtyBilled.IsPositive() {
 				return apperr.Conflict("already_billed", "receipt %s is partly billed: cancel its bill first", g.DocNo)
 			}
-			moves = append(moves, inventory.Move{
-				Date: date, ItemID: l.ItemID, LotID: l.LotID, WarehouseID: g.WarehouseID, Qty: l.Qty.Neg(), Qty2: l.Qty2.Neg(),
+			lineIDs[i] = l.ID
+		}
+		cleared, err := grniClearing(ctx, tx, lineIDs)
+		if err != nil {
+			return err
+		}
+		var moves []inventory.Move
+		moveLine := []int{} // the receipt line of each move
+		for i, l := range g.Lines {
+			// Second quantity still in QC: what the decisions so far did not move (they are cumulative).
+			pending2 := l.Qty2.Sub(dec.Qty(l.Qty2.Mul(l.Qty.Sub(l.QtyPending)).Div(l.Qty)))
+			accepted2 := l.Qty2.Sub(pending2).Sub(cleared[l.ID].RejectedQty2)
+			base := inventory.Move{
+				Date: date, ItemID: l.ItemID, LotID: l.LotID, WarehouseID: l.WarehouseID,
 				MoveType: "purchase_return", SourceType: SrcGRN, SourceID: g.ID, SourceLineID: l.ID, PartyID: g.VendorID,
-			})
+			}
+			if l.QtyPending.IsPositive() {
+				m := base
+				m.State, m.Qty, m.Qty2 = inventory.StateQC, l.QtyPending.Neg(), pending2.Neg()
+				moves, moveLine = append(moves, m), append(moveLine, i)
+			}
+			if l.QtyAccepted.IsPositive() {
+				m := base
+				m.State, m.Qty, m.Qty2 = inventory.StateAvailable, l.QtyAccepted.Neg(), accepted2.Neg()
+				moves, moveLine = append(moves, m), append(moveLine, i)
+			}
 		}
 		posted, err := inventory.Post(ctx, tx, companyID, moves)
 		if err != nil {
 			return err
 		}
+		costs := make([]dec.Decimal, len(g.Lines))
+		for k, p := range posted {
+			costs[moveLine[k]] = costs[moveLine[k]].Add(p.Cost())
+		}
 		var jl []acct.Line
+		held := dec.Zero // receipt value still in GRNI
 		for i, l := range g.Lines {
 			item, err := inventory.GetItem(ctx, tx, l.ItemID)
 			if err != nil {
 				return err
 			}
-			cost := posted[i].Cost()
-			jl = append(jl, acct.Cr(acct.RoleInventory, cost).WithItem(item.ID, item.CategoryID))
-			if v := cost.Sub(l.Value); !v.IsZero() {
+			value := l.Value.Sub(cleared[l.ID].Value)
+			held = held.Add(value)
+			jl = append(jl, acct.Cr(acct.RoleInventory, costs[i]).WithItem(item.ID, item.CategoryID))
+			if v := costs[i].Sub(value); !v.IsZero() {
 				jl = append(jl, acct.Dr(RolePurchasePriceVariance, v).WithItem(item.ID, item.CategoryID).WithMemo("Cancelled receipt: stock cost differs from receipt value"))
 			}
-			if _, err := tx.Exec(ctx, `UPDATE purchase.purchase_order_lines SET qty_received = qty_received - $2 WHERE id = $1`, l.OrderLineID, l.Qty); err != nil {
+			// Rejected units were taken off the order line when they were rejected.
+			if _, err := tx.Exec(ctx, `UPDATE purchase.purchase_order_lines SET qty_received = qty_received - $2 WHERE id = $1`,
+				l.OrderLineID, l.Qty.Sub(l.QtyRejected)); err != nil {
 				return err
 			}
 		}
-		jl = append(jl, acct.Dr(acct.RoleGRNI, g.TotalValue).WithParty(g.VendorID))
+		jl = append(jl, acct.Dr(acct.RoleGRNI, held).WithParty(g.VendorID))
 		journalID, err := acct.Post(ctx, tx, acct.Journal{
 			CompanyID: companyID, Date: date, Kind: "reversal", SourceType: SrcGRN, SourceID: g.ID, Reverses: g.JournalID,
 			Memo: "Cancelled receipt " + g.DocNo + ": " + in.Reason, Lines: jl,

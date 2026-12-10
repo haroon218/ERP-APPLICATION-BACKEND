@@ -27,16 +27,22 @@ func Mount(r chi.Router, d httpx.Deps) {
 // the one in the caller's identity (X-Company-Id). Dates in JSON bodies are YYYY-MM-DD (an RFC 3339
 // timestamp is accepted; its date part is used).
 //
+// Lists are keyset pages ordered by (doc_date, id), newest first: {items, next_cursor}. Pass
+// ?cursor=<next_cursor> for the next page and ?limit= (default 50, at most 200). Document lists
+// also take from, to (doc_date) and status; vendor_id where the document has a vendor.
+//
 //	POST /quick-purchases                       purchase.quick_purchase.create
 //	POST /quick-purchases/preview               purchase.quick_purchase.create (nothing is saved)
-//	GET  /vendor-bills                          purchase.bill.view   (vendor_id, status, from, to, limit)
+//	GET  /vendor-bills                          purchase.bill.view   (list)
+//	POST /vendor-bills  (= /vendor-bills/from-grns)  purchase.bill.create  bill one or more receipts of a vendor {grn_ids, lines}
 //	GET  /vendor-bills/{id}                     purchase.bill.view
 //	GET  /vendor-bills/{id}/match               purchase.bill.view   (3-way match)
 //	POST /vendor-bills/{id}/cancel              purchase.bill.cancel {reason}
 //	POST /vendor-bills/{id}/landed-costs        inventory.landed_cost.create
+//	GET  /returns · GET /returns/{id}           purchase.return.view (list: vendor_id, status, from, to)
 //	POST /returns                               purchase.return.create
 //	POST /vendor-payments                       acct.payment.create
-//	GET  /vendors/{id}/ledger                   purchase.bill.view   (from, to)
+//	GET  /vendors/{id}/ledger                   purchase.bill.view   (from, to; keyset on (doc_date, seq), newest first)
 //	GET  /payables                              purchase.bill.view   (vendor_id, as_of, overdue=true)
 //	POST /orders                                purchase.order.create
 //	GET  /orders · GET /orders/{id}             purchase.order.view
@@ -44,14 +50,17 @@ func Mount(r chi.Router, d httpx.Deps) {
 //	POST /orders/{id}/submit|reopen|close       purchase.order.edit
 //	POST /orders/{id}/approve                   purchase.order.approve
 //	POST /orders/{id}/cancel                    purchase.order.cancel
-//	POST /orders/{id}/receive                   purchase.grn.create
-//	GET  /grns/{id}                             purchase.grn.view
+//	POST /orders/{id}/receive                   purchase.grn.create  (qc_required on the receipt or a line holds goods in QC)
+//	GET  /grns · GET /grns/{id}                 purchase.grn.view    (list: also purchase_order_id)
+//	POST /grns/{id}/qc                          purchase.grn.approve {lines: [{grn_line_id, accepted, rejected}], reason}
 //	POST /grns/{id}/bill                        purchase.bill.create (accept_variance also needs purchase.bill.override_match)
 //	POST /grns/{id}/cancel                      purchase.grn.cancel
+//	GET  /requisitions · GET /requisitions/{id} purchase.requisition.view
 //	POST /requisitions                          purchase.requisition.create
 //	POST /requisitions/{id}/submit|close        purchase.requisition.edit
 //	POST /requisitions/{id}/approve             purchase.requisition.approve
 //	POST /requisitions/{id}/cancel              purchase.requisition.cancel
+//	GET  /rfqs · GET /rfqs/{id}                 purchase.rfq.view    (list: vendor_id = RFQs the vendor quoted on)
 //	POST /rfqs                                  purchase.rfq.create
 //	GET  /rfqs/{id}/comparison                  purchase.rfq.view
 //	POST /vendor-quotations                     purchase.rfq.edit
@@ -64,10 +73,14 @@ func (s *Service) Routes() chi.Router {
 	need("purchase.quick_purchase.create").Post("/quick-purchases", s.hQuickPurchase(false))
 	need("purchase.quick_purchase.create").Post("/quick-purchases/preview", s.hQuickPurchase(true))
 	need("purchase.bill.view").Get("/vendor-bills", s.hListBills)
+	need("purchase.bill.create").Post("/vendor-bills", s.hBillReceipts)
+	need("purchase.bill.create").Post("/vendor-bills/from-grns", s.hBillReceipts)
 	need("purchase.bill.view").Get("/vendor-bills/{id}", s.hGetBill)
 	need("purchase.bill.view").Get("/vendor-bills/{id}/match", s.hMatch)
 	need("purchase.bill.cancel").Post("/vendor-bills/{id}/cancel", s.hCancelBill)
 	need("inventory.landed_cost.create").Post("/vendor-bills/{id}/landed-costs", s.hLandedCost)
+	need("purchase.return.view").Get("/returns", s.hListReturns)
+	need("purchase.return.view").Get("/returns/{id}", s.hGetReturn)
 	need("purchase.return.create").Post("/returns", s.hReturn)
 	need("acct.payment.create").Post("/vendor-payments", s.hPayVendor)
 	need("purchase.bill.view").Get("/vendors/{id}/ledger", s.hVendorLedger)
@@ -84,10 +97,14 @@ func (s *Service) Routes() chi.Router {
 		need(perm).Post("/orders/{id}/"+action, s.hOrderAction(action))
 	}
 	need("purchase.grn.create").Post("/orders/{id}/receive", s.hReceive)
+	need("purchase.grn.view").Get("/grns", s.hListGRNs)
 	need("purchase.grn.view").Get("/grns/{id}", s.hGetGRN)
+	need("purchase.grn.approve").Post("/grns/{id}/qc", s.hDecideQC)
 	need("purchase.bill.create").Post("/grns/{id}/bill", s.hBillGRN)
 	need("purchase.grn.cancel").Post("/grns/{id}/cancel", s.hCancelGRN)
 
+	need("purchase.requisition.view").Get("/requisitions", s.hListRequisitions)
+	need("purchase.requisition.view").Get("/requisitions/{id}", s.hGetRequisition)
 	need("purchase.requisition.create").Post("/requisitions", s.hCreateRequisition)
 	for action, perm := range map[string]string{
 		ActionSubmit: "purchase.requisition.edit", ActionClose: "purchase.requisition.edit",
@@ -95,6 +112,8 @@ func (s *Service) Routes() chi.Router {
 	} {
 		need(perm).Post("/requisitions/{id}/"+action, s.hRequisitionAction(action))
 	}
+	need("purchase.rfq.view").Get("/rfqs", s.hListRFQs)
+	need("purchase.rfq.view").Get("/rfqs/{id}", s.hGetRFQ)
 	need("purchase.rfq.create").Post("/rfqs", s.hCreateRFQ)
 	need("purchase.rfq.view").Get("/rfqs/{id}/comparison", s.hComparison)
 	need("purchase.rfq.edit").Post("/vendor-quotations", s.hAddQuotation)
@@ -149,6 +168,67 @@ func body[T any](w http.ResponseWriter, r *http.Request, in any, status int, fn 
 		return
 	}
 	run(w, r, status, fn)
+}
+
+// listFilter reads the common list query: vendor_id, status, from, to, cursor, limit.
+func listFilter(r *http.Request) (ListFilter, error) {
+	q := r.URL.Query()
+	f := ListFilter{Status: q.Get("status")}
+	var err error
+	if f.VendorID, err = httpx.QueryUUID(r, "vendor_id"); err != nil {
+		return f, err
+	}
+	if f.From, err = optDate(q.Get("from")); err != nil {
+		return f, err
+	}
+	if f.To, err = optDate(q.Get("to")); err != nil {
+		return f, err
+	}
+	if f.Limit, err = httpx.Limit(r, 50, 200); err != nil {
+		return f, err
+	}
+	var c Cursor
+	ok, err := httpx.DecodeCursor(r, &c)
+	if ok {
+		f.After = &c
+	}
+	return f, err
+}
+
+// pageOf turns a list into the HTTP page envelope.
+func pageOf[T any](l List[T]) httpx.Page[T] {
+	p := httpx.Page[T]{Items: l.Items}
+	if p.Items == nil {
+		p.Items = []T{}
+	}
+	if l.Next != nil {
+		p.NextCursor = httpx.EncodeCursor(l.Next)
+	}
+	return p
+}
+
+// list serves a keyset list endpoint.
+func list[T any](w http.ResponseWriter, r *http.Request, fn func(ListFilter) (List[T], error)) {
+	run(w, r, http.StatusOK, func() (httpx.Page[T], error) {
+		f, err := listFilter(r)
+		if err != nil {
+			return httpx.Page[T]{}, err
+		}
+		l, err := fn(f)
+		return pageOf(l), err
+	})
+}
+
+// get serves GET /…/{id}.
+func get[T any](w http.ResponseWriter, r *http.Request, fn func(context.Context, uuid.UUID) (T, error)) {
+	run(w, r, http.StatusOK, func() (T, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			var zero T
+			return zero, err
+		}
+		return fn(r.Context(), id)
+	})
 }
 
 // ---- request bodies ----
@@ -219,46 +299,74 @@ func (s *Service) hQuickPurchase(preview bool) http.HandlerFunc {
 }
 
 func (s *Service) hListBills(w http.ResponseWriter, r *http.Request) {
-	run(w, r, http.StatusOK, func() (httpx.Page[Bill], error) {
-		q := r.URL.Query()
-		vendorID, err := httpx.QueryUUID(r, "vendor_id")
-		if err != nil {
-			return httpx.Page[Bill]{}, err
+	list(w, r, func(f ListFilter) (List[Bill], error) { return s.ListBills(r.Context(), f) })
+}
+
+func (s *Service) hGetBill(w http.ResponseWriter, r *http.Request)   { get(w, r, s.GetBill) }
+func (s *Service) hMatch(w http.ResponseWriter, r *http.Request)     { get(w, r, s.MatchBill) }
+func (s *Service) hGetReturn(w http.ResponseWriter, r *http.Request) { get(w, r, s.GetReturn) }
+func (s *Service) hGetRequisition(w http.ResponseWriter, r *http.Request) {
+	get(w, r, s.GetRequisition)
+}
+func (s *Service) hGetRFQ(w http.ResponseWriter, r *http.Request) { get(w, r, s.GetRFQ) }
+
+func (s *Service) hListReturns(w http.ResponseWriter, r *http.Request) {
+	list(w, r, func(f ListFilter) (List[PurchaseReturn], error) { return s.ListReturns(r.Context(), f) })
+}
+
+func (s *Service) hListGRNs(w http.ResponseWriter, r *http.Request) {
+	list(w, r, func(f ListFilter) (List[GRN], error) {
+		var err error
+		if f.OrderID, err = httpx.QueryUUID(r, "purchase_order_id"); err != nil {
+			return List[GRN]{}, err
 		}
-		from, err := optDate(q.Get("from"))
-		if err != nil {
-			return httpx.Page[Bill]{}, err
-		}
-		to, err := optDate(q.Get("to"))
-		if err != nil {
-			return httpx.Page[Bill]{}, err
-		}
-		limit, err := httpx.Limit(r, 50, 200)
-		if err != nil {
-			return httpx.Page[Bill]{}, err
-		}
-		items, err := s.ListBills(r.Context(), BillFilter{VendorID: vendorID, Status: q.Get("status"), From: from, To: to, Limit: limit})
-		return httpx.Page[Bill]{Items: items}, err
+		return s.ListGRNs(r.Context(), f)
 	})
 }
 
-func (s *Service) hGetBill(w http.ResponseWriter, r *http.Request) {
-	run(w, r, http.StatusOK, func() (Bill, error) {
+func (s *Service) hListRequisitions(w http.ResponseWriter, r *http.Request) {
+	list(w, r, func(f ListFilter) (List[Requisition], error) { return s.ListRequisitions(r.Context(), f) })
+}
+
+func (s *Service) hListRFQs(w http.ResponseWriter, r *http.Request) {
+	list(w, r, func(f ListFilter) (List[RFQ], error) { return s.ListRFQs(r.Context(), f) })
+}
+
+func (s *Service) hDecideQC(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		QCInput
+		DocDate string `json:"doc_date"`
+	}
+	body(w, r, &b, http.StatusOK, func() (QCResult, error) {
 		id, err := httpx.PathUUID(r, "id")
 		if err != nil {
-			return Bill{}, err
+			return QCResult{}, err
 		}
-		return s.GetBill(r.Context(), id)
+		in := b.QCInput
+		in.GRNID = id
+		if in.Date, err = reqDate(b.DocDate); err != nil {
+			return QCResult{}, err
+		}
+		return s.DecideQC(r.Context(), in)
 	})
 }
 
-func (s *Service) hMatch(w http.ResponseWriter, r *http.Request) {
-	run(w, r, http.StatusOK, func() (Match, error) {
-		id, err := httpx.PathUUID(r, "id")
-		if err != nil {
-			return Match{}, err
+func (s *Service) hBillReceipts(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		BillReceiptsInput
+		DocDate string `json:"doc_date"`
+		DueDate string `json:"due_date"`
+	}
+	body(w, r, &b, http.StatusCreated, func() (PurchaseResult, error) {
+		in := b.BillReceiptsInput
+		var err error
+		if in.Date, err = reqDate(b.DocDate); err != nil {
+			return PurchaseResult{}, err
 		}
-		return s.MatchBill(r.Context(), id)
+		if in.DueDate, err = optDate(b.DueDate); err != nil {
+			return PurchaseResult{}, err
+		}
+		return s.BillReceipts(r.Context(), in)
 	})
 }
 
@@ -350,37 +458,54 @@ func (s *Service) hPayVendor(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// ledgerPage is a vendor ledger page with the cursor of the next one.
+type ledgerPage struct {
+	VendorLedger
+	NextCursor string `json:"next_cursor,omitempty"`
+}
+
 func (s *Service) hVendorLedger(w http.ResponseWriter, r *http.Request) {
-	run(w, r, http.StatusOK, func() (VendorLedger, error) {
-		id, err := httpx.PathUUID(r, "id")
-		if err != nil {
-			return VendorLedger{}, err
+	run(w, r, http.StatusOK, func() (ledgerPage, error) {
+		var f LedgerFilter
+		var err error
+		if f.VendorID, err = httpx.PathUUID(r, "id"); err != nil {
+			return ledgerPage{}, err
 		}
-		from, err := optDate(r.URL.Query().Get("from"))
-		if err != nil {
-			return VendorLedger{}, err
+		if f.From, err = optDate(r.URL.Query().Get("from")); err != nil {
+			return ledgerPage{}, err
 		}
-		to, err := optDate(r.URL.Query().Get("to"))
-		if err != nil {
-			return VendorLedger{}, err
+		if f.To, err = optDate(r.URL.Query().Get("to")); err != nil {
+			return ledgerPage{}, err
 		}
-		return s.VendorLedger(r.Context(), id, from, to)
+		if f.Limit, err = httpx.Limit(r, 50, 200); err != nil {
+			return ledgerPage{}, err
+		}
+		var c LedgerCursor
+		ok, err := httpx.DecodeCursor(r, &c)
+		if err != nil {
+			return ledgerPage{}, err
+		}
+		if ok {
+			f.After = &c
+		}
+		led, err := s.VendorLedger(r.Context(), f)
+		out := ledgerPage{VendorLedger: led}
+		if led.Next != nil {
+			out.NextCursor = httpx.EncodeCursor(led.Next)
+		}
+		return out, err
 	})
 }
 
 func (s *Service) hPayables(w http.ResponseWriter, r *http.Request) {
-	run(w, r, http.StatusOK, func() (httpx.Page[Payable], error) {
-		q := r.URL.Query()
-		vendorID, err := httpx.QueryUUID(r, "vendor_id")
+	list(w, r, func(lf ListFilter) (List[Payable], error) {
+		asOf, err := reqDate(r.URL.Query().Get("as_of"))
 		if err != nil {
-			return httpx.Page[Payable]{}, err
+			return List[Payable]{}, err
 		}
-		asOf, err := reqDate(q.Get("as_of"))
-		if err != nil {
-			return httpx.Page[Payable]{}, err
-		}
-		items, err := s.Payables(r.Context(), PayablesFilter{VendorID: vendorID, AsOf: asOf, OverdueOnly: q.Get("overdue") == "true"})
-		return httpx.Page[Payable]{Items: items}, err
+		return s.Payables(r.Context(), PayablesFilter{
+			VendorID: lf.VendorID, AsOf: asOf, OverdueOnly: r.URL.Query().Get("overdue") == "true", After: lf.After, Limit: lf.Limit,
+		})
 	})
 }
 
@@ -431,29 +556,10 @@ func (s *Service) hUpdateOrder(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Service) hListOrders(w http.ResponseWriter, r *http.Request) {
-	run(w, r, http.StatusOK, func() (httpx.Page[Order], error) {
-		vendorID, err := httpx.QueryUUID(r, "vendor_id")
-		if err != nil {
-			return httpx.Page[Order]{}, err
-		}
-		limit, err := httpx.Limit(r, 50, 200)
-		if err != nil {
-			return httpx.Page[Order]{}, err
-		}
-		items, err := s.ListOrders(r.Context(), r.URL.Query().Get("status"), vendorID, limit)
-		return httpx.Page[Order]{Items: items}, err
-	})
+	list(w, r, func(f ListFilter) (List[Order], error) { return s.ListOrders(r.Context(), f) })
 }
 
-func (s *Service) hGetOrder(w http.ResponseWriter, r *http.Request) {
-	run(w, r, http.StatusOK, func() (Order, error) {
-		id, err := httpx.PathUUID(r, "id")
-		if err != nil {
-			return Order{}, err
-		}
-		return s.GetOrder(r.Context(), id)
-	})
-}
+func (s *Service) hGetOrder(w http.ResponseWriter, r *http.Request) { get(w, r, s.GetOrder) }
 
 type actionBody struct {
 	Version int    `json:"version"`
@@ -510,15 +616,7 @@ func (s *Service) hReceive(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Service) hGetGRN(w http.ResponseWriter, r *http.Request) {
-	run(w, r, http.StatusOK, func() (GRN, error) {
-		id, err := httpx.PathUUID(r, "id")
-		if err != nil {
-			return GRN{}, err
-		}
-		return s.GetGRN(r.Context(), id)
-	})
-}
+func (s *Service) hGetGRN(w http.ResponseWriter, r *http.Request) { get(w, r, s.GetGRN) }
 
 func (s *Service) hBillGRN(w http.ResponseWriter, r *http.Request) {
 	var b struct {
@@ -602,15 +700,7 @@ func (s *Service) hCreateRFQ(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (s *Service) hComparison(w http.ResponseWriter, r *http.Request) {
-	run(w, r, http.StatusOK, func() (Comparison, error) {
-		id, err := httpx.PathUUID(r, "id")
-		if err != nil {
-			return Comparison{}, err
-		}
-		return s.CompareQuotations(r.Context(), id)
-	})
-}
+func (s *Service) hComparison(w http.ResponseWriter, r *http.Request) { get(w, r, s.CompareQuotations) }
 
 func (s *Service) hAddQuotation(w http.ResponseWriter, r *http.Request) {
 	var b struct {

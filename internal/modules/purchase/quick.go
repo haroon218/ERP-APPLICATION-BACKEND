@@ -100,7 +100,8 @@ type PurchaseResult struct {
 	Paid           dec.Decimal     `json:"paid_amount"`
 	Open           dec.Decimal     `json:"open_amount"`
 	PaymentID      uuid.UUID       `json:"payment_id"`
-	VendorBalance  dec.Decimal     `json:"vendor_balance"` // what we owe the vendor in total
+	VendorBalance  dec.Decimal     `json:"vendor_balance"`    // what we owe the vendor in total
+	GRNIDs         []uuid.UUID     `json:"grn_ids,omitempty"` // receipts the bill covers (bills against receipts)
 	Lines          []PurchasedLine `json:"lines"`
 	LandedCosts    []LandedCost    `json:"landed_costs,omitempty"`
 }
