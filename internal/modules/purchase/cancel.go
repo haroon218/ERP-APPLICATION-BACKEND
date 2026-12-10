@@ -1,0 +1,270 @@
+package purchase
+
+import (
+	"context"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+
+	"github.com/erp/erp/internal/modules/acct"
+	"github.com/erp/erp/internal/modules/inventory"
+	"github.com/erp/erp/internal/platform/audit"
+	"github.com/erp/erp/internal/platform/tenancy"
+	"github.com/erp/erp/internal/shared/apperr"
+	"github.com/erp/erp/internal/shared/dec"
+)
+
+// CancelInput cancels a posted document. Posted documents are never deleted: cancelling posts
+// reversal entries and keeps the document, marked cancelled, with the reason.
+type CancelInput struct {
+	ID     uuid.UUID `json:"id"`
+	Reason string    `json:"reason"`
+	// Date of the reversal entries. Zero uses the document's own date.
+	Date time.Time `json:"-"`
+}
+
+// CancelBill cancels a posted vendor bill.
+//
+// A Quick Purchase bill takes its goods out of stock again at their current cost; it fails with
+// insufficient_stock when they were already sold or used (return what is left instead):
+//
+//	Dr AP (bill amount not yet returned) / Cr Inventory (current cost) · difference to Purchase Price Variance
+//
+// A bill posted against a goods receipt is reversed on its own; the receipt stays in stock and can
+// be billed again:
+//
+//	Dr AP / Cr GRNI, and the price difference the bill booked is taken back (stock or variance)
+//
+// What was already paid on the bill becomes a credit with the vendor. Charges paid to other
+// parties (freight companies, cash) are not undone.
+func (s *Service) CancelBill(ctx context.Context, in CancelInput) (Bill, error) {
+	var out Bill
+	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		id, companyID, err := scope(ctx, uuid.Nil)
+		if err != nil {
+			return err
+		}
+		if in.Reason == "" {
+			return apperr.Validation("reason_required", "give a reason for cancelling")
+		}
+		b, err := loadBill(ctx, tx, companyID, in.ID, true)
+		if err != nil {
+			return err
+		}
+		if b.Status != "posted" {
+			return apperr.Conflict("wrong_status", "bill %s is %s: only a posted bill can be cancelled", b.DocNo, b.Status)
+		}
+		date := b.Date
+		if !in.Date.IsZero() {
+			date = dateOnly(in.Date)
+		}
+		lines, err := loadBillLines(ctx, tx, b.ID)
+		if err != nil {
+			return err
+		}
+		var jl []acct.Line
+		var moves []inventory.Move
+		credit := dec.Zero // what the vendor is no longer owed
+
+		if b.Kind == "quick" {
+			var live []BillLine
+			for _, l := range lines {
+				left := l.Qty.Sub(l.ReturnedQty)
+				if !left.IsPositive() {
+					continue
+				}
+				live = append(live, l)
+				moves = append(moves, inventory.Move{
+					Date: date, ItemID: l.ItemID, LotID: l.LotID, WarehouseID: b.WarehouseID, Qty: left.Neg(), Qty2: dec.Qty(l.Qty2.Mul(left).Div(l.Qty)).Neg(),
+					MoveType: "purchase_return", SourceType: SrcVendorBill, SourceID: b.ID, SourceLineID: l.ID, PartyID: b.VendorID,
+				})
+			}
+			posted, err := inventory.Post(ctx, tx, companyID, moves)
+			if err != nil {
+				return err
+			}
+			for i, l := range live {
+				item, err := inventory.GetItem(ctx, tx, l.ItemID)
+				if err != nil {
+					return err
+				}
+				amount := l.LineTotal.Sub(dec.Money(l.LineTotal.Mul(l.ReturnedQty).Div(l.Qty)))
+				cost := posted[i].Cost()
+				jl = append(jl, acct.Cr(acct.RoleInventory, cost).WithItem(item.ID, item.CategoryID))
+				if v := cost.Sub(amount); !v.IsZero() {
+					jl = append(jl, acct.Dr(RolePurchasePriceVariance, v).WithItem(item.ID, item.CategoryID).WithMemo("Cancelled bill: stock cost differs from bill price"))
+				}
+				credit = credit.Add(amount)
+				if _, err := tx.Exec(ctx, `UPDATE purchase.vendor_bill_lines SET returned_qty = qty WHERE id = $1`, l.ID); err != nil {
+					return err
+				}
+			}
+			// The vendor's own charges are no longer owed either; their cost left with the stock.
+			if b.Freight.IsPositive() {
+				jl = append(jl, acct.Cr(RolePurchasePriceVariance, b.Freight).WithMemo("Cancelled bill: vendor charges"))
+				credit = credit.Add(b.Freight)
+			}
+		} else {
+			pools := newPoolTracker(companyID)
+			for _, l := range lines {
+				item, err := inventory.GetItem(ctx, tx, l.ItemID)
+				if err != nil {
+					return err
+				}
+				var grnValue, stockDiff dec.Decimal
+				if err := tx.QueryRow(ctx, `SELECT grn_value FROM purchase.vendor_bill_lines WHERE id = $1`, l.ID).Scan(&grnValue); err != nil {
+					return err
+				}
+				if err := tx.QueryRow(ctx, `
+					SELECT coalesce(sum(value), 0) FROM inventory.stock_moves
+					WHERE company_id = $1 AND source_type = $2 AND source_id = $3 AND source_line_id = $4 AND move_type = 'revalue'`,
+					companyID, SrcVendorBill, b.ID, l.ID).Scan(&stockDiff); err != nil {
+					return err
+				}
+				ppv := l.LineTotal.Sub(grnValue).Sub(stockDiff)
+				jl = append(jl, acct.Cr(acct.RoleGRNI, grnValue).WithParty(b.VendorID).WithItem(item.ID, item.CategoryID))
+				if !stockDiff.IsZero() {
+					// Take the difference out of stock again when the goods are still there, else to variance.
+					ps, err := pools.pool(ctx, tx, item, l.LotID)
+					if err != nil {
+						return err
+					}
+					if ps.Qty.IsPositive() && !ps.Value.Sub(stockDiff).IsNegative() {
+						ps.Value = ps.Value.Sub(stockDiff)
+						val := stockDiff.Neg()
+						moves = append(moves, inventory.Move{
+							Date: date, ItemID: item.ID, LotID: l.LotID, WarehouseID: b.WarehouseID, Value: &val,
+							MoveType: "revalue", SourceType: SrcVendorBill, SourceID: b.ID, SourceLineID: l.ID, PartyID: b.VendorID,
+						})
+						jl = append(jl, acct.Cr(acct.RoleInventory, stockDiff).WithItem(item.ID, item.CategoryID))
+					} else {
+						ppv = ppv.Add(stockDiff)
+					}
+				}
+				if !ppv.IsZero() {
+					jl = append(jl, acct.Cr(RolePurchasePriceVariance, ppv).WithItem(item.ID, item.CategoryID))
+				}
+				credit = credit.Add(l.LineTotal)
+				if _, err := tx.Exec(ctx, `UPDATE purchase.grn_lines SET qty_billed = qty_billed - $2 WHERE id = $1`, l.GRNLineID, l.Qty); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `
+					UPDATE purchase.purchase_order_lines pl SET qty_billed = pl.qty_billed - $2
+					FROM purchase.grn_lines gl WHERE gl.id = $1 AND pl.id = gl.po_line_id`, l.GRNLineID, l.Qty); err != nil {
+					return err
+				}
+			}
+			if _, err := inventory.Post(ctx, tx, companyID, moves); err != nil {
+				return err
+			}
+			if _, err := tx.Exec(ctx, `UPDATE purchase.grns SET status = 'posted', updated_at = now(), version = version + 1 WHERE id = $1 AND status = 'billed'`, b.GRNID); err != nil {
+				return err
+			}
+		}
+
+		jl = append(jl, acct.Dr(acct.RoleAP, credit).WithParty(b.VendorID))
+		journalID, err := acct.Post(ctx, tx, acct.Journal{
+			CompanyID: companyID, Date: date, Kind: "reversal", SourceType: SrcVendorBill, SourceID: b.ID, Reverses: b.JournalID,
+			Memo: "Cancelled bill " + b.DocNo + ": " + in.Reason, Lines: jl,
+		})
+		if err != nil {
+			return err
+		}
+		if err := creditVendor(ctx, tx, companyID, b.VendorID, b.OpenItemID, credit, date, SrcVendorBill, b.ID, b.DocNo, "Bill cancelled: "+in.Reason, journalID); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE purchase.vendor_bills SET status = 'cancelled', cancelled_at = now(), cancelled_by = $2, cancel_reason = $3,
+				version = version + 1, updated_at = now(), updated_by = $2 WHERE id = $1`, b.ID, nullUUID(id.UserID), in.Reason); err != nil {
+			return err
+		}
+		if out, err = loadBill(ctx, tx, companyID, b.ID, false); err != nil {
+			return err
+		}
+		if out.Lines, err = loadBillLines(ctx, tx, b.ID); err != nil {
+			return err
+		}
+		return record(ctx, tx, SrcVendorBill, b.ID, audit.ActionCancel, EventBillCancelled, b,
+			map[string]any{"status": out.Status, "reason": in.Reason, "reversal_journal_id": journalID, "vendor_credit": credit})
+	})
+	return out, err
+}
+
+// CancelGRN cancels a goods receipt that has not been billed. The goods leave stock at their
+// current cost (insufficient_stock when they were already used) and the order can be received again:
+//
+//	Dr GRNI (receipt value) / Cr Inventory (current cost) · difference to Purchase Price Variance
+func (s *Service) CancelGRN(ctx context.Context, in CancelInput) (GRN, error) {
+	var out GRN
+	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, companyID, err := scope(ctx, uuid.Nil)
+		if err != nil {
+			return err
+		}
+		if in.Reason == "" {
+			return apperr.Validation("reason_required", "give a reason for cancelling")
+		}
+		g, err := loadGRN(ctx, tx, companyID, in.ID, true)
+		if err != nil {
+			return err
+		}
+		if g.Status != "posted" {
+			return apperr.Conflict("wrong_status", "receipt %s is %s: only a posted, unbilled receipt can be cancelled", g.DocNo, g.Status)
+		}
+		date := g.Date
+		if !in.Date.IsZero() {
+			date = dateOnly(in.Date)
+		}
+		moves := make([]inventory.Move, 0, len(g.Lines))
+		for _, l := range g.Lines {
+			if l.QtyBilled.IsPositive() {
+				return apperr.Conflict("already_billed", "receipt %s is partly billed: cancel its bill first", g.DocNo)
+			}
+			moves = append(moves, inventory.Move{
+				Date: date, ItemID: l.ItemID, LotID: l.LotID, WarehouseID: g.WarehouseID, Qty: l.Qty.Neg(), Qty2: l.Qty2.Neg(),
+				MoveType: "purchase_return", SourceType: SrcGRN, SourceID: g.ID, SourceLineID: l.ID, PartyID: g.VendorID,
+			})
+		}
+		posted, err := inventory.Post(ctx, tx, companyID, moves)
+		if err != nil {
+			return err
+		}
+		var jl []acct.Line
+		for i, l := range g.Lines {
+			item, err := inventory.GetItem(ctx, tx, l.ItemID)
+			if err != nil {
+				return err
+			}
+			cost := posted[i].Cost()
+			jl = append(jl, acct.Cr(acct.RoleInventory, cost).WithItem(item.ID, item.CategoryID))
+			if v := cost.Sub(l.Value); !v.IsZero() {
+				jl = append(jl, acct.Dr(RolePurchasePriceVariance, v).WithItem(item.ID, item.CategoryID).WithMemo("Cancelled receipt: stock cost differs from receipt value"))
+			}
+			if _, err := tx.Exec(ctx, `UPDATE purchase.purchase_order_lines SET qty_received = qty_received - $2 WHERE id = $1`, l.OrderLineID, l.Qty); err != nil {
+				return err
+			}
+		}
+		jl = append(jl, acct.Dr(acct.RoleGRNI, g.TotalValue).WithParty(g.VendorID))
+		journalID, err := acct.Post(ctx, tx, acct.Journal{
+			CompanyID: companyID, Date: date, Kind: "reversal", SourceType: SrcGRN, SourceID: g.ID, Reverses: g.JournalID,
+			Memo: "Cancelled receipt " + g.DocNo + ": " + in.Reason, Lines: jl,
+		})
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE purchase.grns SET status = 'cancelled', notes = coalesce(notes || E'\n', '') || $2, updated_at = now(), version = version + 1 WHERE id = $1`,
+			g.ID, "Cancelled: "+in.Reason); err != nil {
+			return err
+		}
+		if err := refreshOrderStatus(ctx, tx, g.OrderID); err != nil {
+			return err
+		}
+		if out, err = loadGRN(ctx, tx, companyID, g.ID, false); err != nil {
+			return err
+		}
+		return record(ctx, tx, SrcGRN, g.ID, audit.ActionCancel, EventGRNCancelled, g,
+			map[string]any{"status": out.Status, "reason": in.Reason, "reversal_journal_id": journalID})
+	})
+	return out, err
+}
