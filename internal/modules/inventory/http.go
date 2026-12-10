@@ -1,0 +1,674 @@
+package inventory
+
+import (
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+
+	"github.com/erp/erp/internal/platform/auth"
+	"github.com/erp/erp/internal/platform/httpx"
+	"github.com/erp/erp/internal/platform/tenancy"
+	"github.com/erp/erp/internal/shared/apperr"
+	"github.com/erp/erp/internal/shared/dec"
+)
+
+// handler is a thin HTTP handler: it reads the request, calls one use case and returns the
+// status and body. The identity (tenant, company, user, permissions) comes from the context.
+type handler func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error)
+
+// h guards a handler with auth.Require(perm) and writes its result as JSON, or the error as an
+// RFC 7807 problem through httpx.Error. Routes are mounted behind auth.RequireCompany.
+func h(perm string, fn handler) http.HandlerFunc {
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, _ := tenancy.From(r.Context())
+		status, body, err := fn(w, r, id)
+		if err != nil {
+			httpx.Error(w, r, err)
+			return
+		}
+		if status == http.StatusNoContent {
+			w.WriteHeader(status)
+			return
+		}
+		httpx.JSON(w, status, body)
+	})
+	return auth.Require(perm)(inner).ServeHTTP
+}
+
+func queryDate(r *http.Request, key string) (time.Time, error) {
+	s := r.URL.Query().Get(key)
+	if s == "" {
+		now := time.Now().UTC()
+		return time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC), nil
+	}
+	t, err := time.Parse("2006-01-02", s)
+	if err != nil {
+		return t, apperr.Validation("bad_date", "%s must be a date like 2027-01-31", key)
+	}
+	return t, nil
+}
+
+// Mount registers the HTTP API of the item master, price lists, promotions, stock documents, stock
+// queries, custom fields and the import wizard. r is rooted at /api/v1 (paths follow docs/16) and
+// already runs authentication and idempotency; every route here also needs X-Company-Id.
+func Mount(r chi.Router, d httpx.Deps) {
+	s := &Service{Pool: d.Pool}
+	r.Group(func(r chi.Router) {
+		r.Use(auth.RequireCompany)
+		s.mount(r)
+	})
+}
+
+func (s *Service) mount(r chi.Router) {
+
+	// ---- items ----
+	r.Get("/inventory/items", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		q := r.URL.Query()
+		f := ItemFilter{CompanyID: id.CompanyID, Query: q.Get("q"), ItemType: q.Get("type"), Status: q.Get("status"),
+			Deleted: q.Get("deleted") == "true", Limit: queryInt(r, "limit"), Cursor: q.Get("cursor")}
+		var err error
+		if f.CategoryID, err = httpx.QueryUUID(r, "category_id"); err != nil {
+			return 0, nil, err
+		}
+		if f.TemplateID, err = httpx.QueryUUID(r, "template_id"); err != nil {
+			return 0, nil, err
+		}
+		page, err := s.ListItems(r.Context(), f)
+		return http.StatusOK, page, err
+	}))
+	r.Post("/inventory/items", h("inventory.item.create", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		var body struct {
+			Code          string       `json:"code"`
+			Name          string       `json:"name"`
+			Barcode       string       `json:"barcode"`
+			Unit          string       `json:"unit"`
+			CostPrice     dec.Decimal  `json:"cost_price"`
+			SalePrice     dec.Decimal  `json:"sale_price"`
+			CategoryID    uuid.UUID    `json:"category_id"`
+			ItemType      string       `json:"item_type"`
+			ReorderLevel  *dec.Decimal `json:"reorder_level"`
+			Lots          bool         `json:"lots"`
+			Expiry        bool         `json:"expiry"`
+			CostByLot     bool         `json:"cost_by_lot"`
+			Valuation     string       `json:"valuation_method"`
+			SecondaryUnit string       `json:"secondary_unit"`
+			StdQty2PerQty dec.Decimal  `json:"std_qty2_per_qty"`
+			CountMethod   string       `json:"count_method"`
+			AltUoms       []AltUom     `json:"alternate_units"`
+		}
+		if err := httpx.Decode(w, r, &body); err != nil {
+			return 0, nil, err
+		}
+		d, err := s.AddItem(r.Context(), ItemInput{CompanyID: id.CompanyID, Code: body.Code, Name: body.Name, Barcode: body.Barcode, Uom: body.Unit,
+			CostPrice: body.CostPrice, SalePrice: body.SalePrice, CategoryID: body.CategoryID, ItemType: body.ItemType, ReorderLevel: body.ReorderLevel,
+			Lots: body.Lots, Expiry: body.Expiry, CostByLot: body.CostByLot, Valuation: body.Valuation, SecondaryUom: body.SecondaryUnit,
+			StdQty2PerQty: body.StdQty2PerQty, CountMethod: body.CountMethod, AltUoms: body.AltUoms})
+		return http.StatusCreated, d, err
+	}))
+	r.Get("/inventory/items/lookup", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		hit, err := s.Lookup(r.Context(), id.CompanyID, r.URL.Query().Get("barcode"))
+		return http.StatusOK, hit, err
+	}))
+	r.Route("/inventory/items/{id}", func(r chi.Router) {
+		r.Get("/", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+			itemID, err := httpx.PathUUID(r, "id")
+			if err != nil {
+				return 0, nil, err
+			}
+			d, err := s.GetItemDetail(r.Context(), itemID)
+			return http.StatusOK, d, err
+		}))
+		r.Patch("/", h("inventory.item.edit", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+			itemID, err := httpx.PathUUID(r, "id")
+			if err != nil {
+				return 0, nil, err
+			}
+			var p ItemPatch
+			if err := httpx.Decode(w, r, &p); err != nil {
+				return 0, nil, err
+			}
+			d, err := s.UpdateItem(r.Context(), itemID, p)
+			return http.StatusOK, d, err
+		}))
+		r.Delete("/", h("inventory.item.delete", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+			itemID, err := httpx.PathUUID(r, "id")
+			if err != nil {
+				return 0, nil, err
+			}
+			return http.StatusNoContent, nil, s.DeleteItem(r.Context(), itemID, queryInt(r, "version"))
+		}))
+		r.Post("/restore", h("inventory.item.delete", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+			itemID, err := httpx.PathUUID(r, "id")
+			if err != nil {
+				return 0, nil, err
+			}
+			if err := s.RestoreItem(r.Context(), itemID); err != nil {
+				return 0, nil, err
+			}
+			d, err := s.GetItemDetail(r.Context(), itemID)
+			return http.StatusOK, d, err
+		}))
+		r.Get("/form-schema", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+			itemID, err := httpx.PathUUID(r, "id")
+			if err != nil {
+				return 0, nil, err
+			}
+			sections, err := s.GetFormSchema(r.Context(), itemID)
+			return http.StatusOK, map[string]any{"sections": sections}, err
+		}))
+		r.Put("/features/{feature}", h("inventory.item.edit", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+			itemID, err := httpx.PathUUID(r, "id")
+			if err != nil {
+				return 0, nil, err
+			}
+			var body struct {
+				On bool `json:"on"`
+				FeatureOptions
+			}
+			if err := httpx.Decode(w, r, &body); err != nil {
+				return 0, nil, err
+			}
+			d, err := s.SetFeature(r.Context(), itemID, chi.URLParam(r, "feature"), body.On, body.FeatureOptions)
+			return http.StatusOK, d, err
+		}))
+		r.Get("/price", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+			itemID, err := httpx.PathUUID(r, "id")
+			if err != nil {
+				return 0, nil, err
+			}
+			customerID, err := httpx.QueryUUID(r, "customer_id")
+			if err != nil {
+				return 0, nil, err
+			}
+			uomID, err := httpx.QueryUUID(r, "uom_id")
+			if err != nil {
+				return 0, nil, err
+			}
+			qty, err := queryDec(r, "qty")
+			if err != nil {
+				return 0, nil, err
+			}
+			if !qty.IsPositive() {
+				qty = dec.I(1)
+			}
+			date, err := queryDate(r, "date")
+			if err != nil {
+				return 0, nil, err
+			}
+			p, err := s.GetPrice(r.Context(), itemID, uomID, qty, customerID, date)
+			return http.StatusOK, p, err
+		}))
+		// alternate units
+		r.Get("/uoms", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+			itemID, err := httpx.PathUUID(r, "id")
+			if err != nil {
+				return 0, nil, err
+			}
+			rows, err := s.ListItemUoms(r.Context(), itemID)
+			return http.StatusOK, map[string]any{"items": rows}, err
+		}))
+		r.Put("/uoms", h("inventory.item.edit", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+			itemID, err := httpx.PathUUID(r, "id")
+			if err != nil {
+				return 0, nil, err
+			}
+			var a AltUom
+			if err := httpx.Decode(w, r, &a); err != nil {
+				return 0, nil, err
+			}
+			if err := s.SetItemUom(r.Context(), itemID, a); err != nil {
+				return 0, nil, err
+			}
+			rows, err := s.ListItemUoms(r.Context(), itemID)
+			return http.StatusOK, map[string]any{"items": rows}, err
+		}))
+		r.Delete("/uoms/{uom}", h("inventory.item.edit", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+			itemID, err := httpx.PathUUID(r, "id")
+			if err != nil {
+				return 0, nil, err
+			}
+			return http.StatusNoContent, nil, s.RemoveItemUom(r.Context(), itemID, chi.URLParam(r, "uom"))
+		}))
+		// barcodes
+		r.Post("/barcodes", h("inventory.item.edit", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+			itemID, err := httpx.PathUUID(r, "id")
+			if err != nil {
+				return 0, nil, err
+			}
+			var in BarcodeInput
+			if err := httpx.Decode(w, r, &in); err != nil {
+				return 0, nil, err
+			}
+			return http.StatusCreated, in, s.AddBarcode(r.Context(), itemID, in)
+		}))
+		r.Delete("/barcodes/{barcode}", h("inventory.item.edit", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+			itemID, err := httpx.PathUUID(r, "id")
+			if err != nil {
+				return 0, nil, err
+			}
+			return http.StatusNoContent, nil, s.RemoveBarcode(r.Context(), itemID, chi.URLParam(r, "barcode"))
+		}))
+		// variants
+		r.Get("/variants", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+			itemID, err := httpx.PathUUID(r, "id")
+			if err != nil {
+				return 0, nil, err
+			}
+			rows, err := s.ListVariants(r.Context(), itemID)
+			return http.StatusOK, map[string]any{"items": rows}, err
+		}))
+		r.Post("/variants", h("inventory.item.create", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+			itemID, err := httpx.PathUUID(r, "id")
+			if err != nil {
+				return 0, nil, err
+			}
+			var in VariantInput
+			if err := httpx.Decode(w, r, &in); err != nil {
+				return 0, nil, err
+			}
+			rows, err := s.GenerateVariants(r.Context(), itemID, in)
+			return http.StatusCreated, map[string]any{"items": rows}, err
+		}))
+		// vendors
+		r.Put("/vendors", h("inventory.item.edit", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+			itemID, err := httpx.PathUUID(r, "id")
+			if err != nil {
+				return 0, nil, err
+			}
+			var in ItemVendorInput
+			if err := httpx.Decode(w, r, &in); err != nil {
+				return 0, nil, err
+			}
+			return http.StatusOK, in, s.SetItemVendor(r.Context(), itemID, in)
+		}))
+		r.Delete("/vendors/{party_id}", h("inventory.item.edit", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+			itemID, err := httpx.PathUUID(r, "id")
+			if err != nil {
+				return 0, nil, err
+			}
+			partyID, err := httpx.PathUUID(r, "party_id")
+			if err != nil {
+				return 0, nil, err
+			}
+			return http.StatusNoContent, nil, s.RemoveItemVendor(r.Context(), itemID, partyID)
+		}))
+	})
+
+	// ---- categories, brands, units, attributes, reason codes, scale formats ----
+	r.Get("/inventory/categories", h("inventory.category.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		rows, err := s.ListCategories(r.Context(), id.CompanyID)
+		return http.StatusOK, map[string]any{"items": rows}, err
+	}))
+	r.Post("/inventory/categories", h("inventory.category.create", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		var in CategoryInput
+		if err := httpx.Decode(w, r, &in); err != nil {
+			return 0, nil, err
+		}
+		in.CompanyID = id.CompanyID
+		c, err := s.CreateCategory(r.Context(), in)
+		return http.StatusCreated, c, err
+	}))
+	r.Patch("/inventory/categories/{id}", h("inventory.category.edit", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		catID, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		var in CategoryInput
+		if err := httpx.Decode(w, r, &in); err != nil {
+			return 0, nil, err
+		}
+		c, err := s.UpdateCategory(r.Context(), catID, in)
+		return http.StatusOK, c, err
+	}))
+	r.Delete("/inventory/categories/{id}", h("inventory.category.delete", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		catID, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		return http.StatusNoContent, nil, s.DeleteCategory(r.Context(), catID)
+	}))
+	r.Get("/inventory/brands", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		rows, err := s.ListBrands(r.Context(), id.CompanyID)
+		return http.StatusOK, map[string]any{"items": rows}, err
+	}))
+	r.Post("/inventory/brands", h("inventory.item.edit", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		var body struct {
+			Name string `json:"name"`
+		}
+		if err := httpx.Decode(w, r, &body); err != nil {
+			return 0, nil, err
+		}
+		b, err := s.CreateBrand(r.Context(), id.CompanyID, body.Name)
+		return http.StatusCreated, b, err
+	}))
+	r.Delete("/inventory/brands/{id}", h("inventory.item.edit", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		brandID, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		return http.StatusNoContent, nil, s.DeleteBrand(r.Context(), brandID)
+	}))
+	r.Get("/inventory/uoms", h("inventory.uom.view", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		rows, err := s.ListUoms(r.Context())
+		return http.StatusOK, map[string]any{"items": rows}, err
+	}))
+	r.Post("/inventory/uoms", h("inventory.uom.create", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		var u Uom
+		if err := httpx.Decode(w, r, &u); err != nil {
+			return 0, nil, err
+		}
+		u, err := s.CreateUom(r.Context(), u)
+		return http.StatusCreated, u, err
+	}))
+	r.Get("/inventory/attributes", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		rows, err := s.ListAttributes(r.Context(), id.CompanyID)
+		return http.StatusOK, map[string]any{"items": rows}, err
+	}))
+	r.Get("/inventory/reason-codes", h("inventory.reason_code.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		rows, err := s.ListReasonCodes(r.Context(), id.CompanyID)
+		return http.StatusOK, map[string]any{"items": rows}, err
+	}))
+	r.Put("/inventory/scale-barcode-formats", h("inventory.item.edit", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		var f ScaleFormat
+		if err := httpx.Decode(w, r, &f); err != nil {
+			return 0, nil, err
+		}
+		f.CompanyID = id.CompanyID
+		f, err := s.SaveScaleFormat(r.Context(), f)
+		return http.StatusOK, f, err
+	}))
+
+	// ---- price lists and promotions ----
+	r.Get("/inventory/price-lists", h("inventory.price_list.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		rows, err := s.ListPriceLists(r.Context(), id.CompanyID)
+		return http.StatusOK, map[string]any{"items": rows}, err
+	}))
+	r.Put("/inventory/price-lists", h("inventory.price_list.edit", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		var p PriceList
+		if err := httpx.Decode(w, r, &p); err != nil {
+			return 0, nil, err
+		}
+		p.CompanyID = id.CompanyID
+		p, err := s.SavePriceList(r.Context(), p)
+		return http.StatusOK, p, err
+	}))
+	r.Get("/inventory/price-lists/{id}/items", h("inventory.price_list.view", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		listID, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		itemID, err := httpx.QueryUUID(r, "item_id")
+		if err != nil {
+			return 0, nil, err
+		}
+		rows, err := s.ListPrices(r.Context(), listID, itemID)
+		return http.StatusOK, map[string]any{"items": rows}, err
+	}))
+	r.Put("/inventory/price-lists/{id}/items", h("inventory.price_list.edit", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		listID, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		var in PriceListItem
+		if err := httpx.Decode(w, r, &in); err != nil {
+			return 0, nil, err
+		}
+		in, err = s.SetPrice(r.Context(), listID, in)
+		return http.StatusOK, in, err
+	}))
+	r.Delete("/inventory/price-lists/{id}/items/{price_id}", h("inventory.price_list.edit", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		listID, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		priceID, err := httpx.PathUUID(r, "price_id")
+		if err != nil {
+			return 0, nil, err
+		}
+		return http.StatusNoContent, nil, s.DeletePrice(r.Context(), listID, priceID)
+	}))
+	r.Get("/inventory/promotions", h("inventory.promotion.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		rows, err := s.ListPromotions(r.Context(), id.CompanyID)
+		return http.StatusOK, map[string]any{"items": rows}, err
+	}))
+	r.Post("/inventory/promotions", h("inventory.promotion.create", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		var p Promotion
+		if err := httpx.Decode(w, r, &p); err != nil {
+			return 0, nil, err
+		}
+		p.CompanyID = id.CompanyID
+		p, err := s.CreatePromotion(r.Context(), p)
+		return http.StatusCreated, p, err
+	}))
+	r.Put("/inventory/promotions/{id}/active", h("inventory.promotion.edit", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		promoID, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		var body struct {
+			Active bool `json:"is_active"`
+		}
+		if err := httpx.Decode(w, r, &body); err != nil {
+			return 0, nil, err
+		}
+		return http.StatusNoContent, nil, s.SetPromotionActive(r.Context(), promoID, body.Active)
+	}))
+
+	// ---- stock documents ----
+	doc := func(create func(r *http.Request, in AdjustInput) (Adjustment, error)) handler {
+		return func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+			var in AdjustInput
+			if err := httpx.Decode(w, r, &in); err != nil {
+				return 0, nil, err
+			}
+			in.CompanyID = id.CompanyID
+			a, err := create(r, in)
+			return http.StatusCreated, a, err
+		}
+	}
+	r.Get("/inventory/adjustments", h("inventory.adjustment.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		q := r.URL.Query()
+		page, err := s.ListAdjustments(r.Context(), AdjustmentFilter{CompanyID: id.CompanyID, Kind: q.Get("kind"), Status: q.Get("status"),
+			Limit: queryInt(r, "limit"), Cursor: q.Get("cursor")})
+		return http.StatusOK, page, err
+	}))
+	r.Post("/inventory/adjustments", h("inventory.adjustment.create", doc(func(r *http.Request, in AdjustInput) (Adjustment, error) {
+		return s.Adjust(r.Context(), in)
+	})))
+	r.Post("/inventory/write-offs", h("inventory.adjustment.write_off", doc(func(r *http.Request, in AdjustInput) (Adjustment, error) {
+		return s.WriteOff(r.Context(), in)
+	})))
+	r.Post("/inventory/opening-stock", h("inventory.opening.post", doc(func(r *http.Request, in AdjustInput) (Adjustment, error) {
+		return s.OpeningStock(r.Context(), in)
+	})))
+	r.Get("/inventory/adjustments/{id}", h("inventory.adjustment.view", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		docID, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		a, err := s.GetAdjustment(r.Context(), docID)
+		return http.StatusOK, a, err
+	}))
+	action := func(run func(r *http.Request, docID uuid.UUID, reason string) (Adjustment, error)) handler {
+		return func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+			docID, err := httpx.PathUUID(r, "id")
+			if err != nil {
+				return 0, nil, err
+			}
+			var body struct {
+				Reason string `json:"reason"`
+			}
+			if r.ContentLength != 0 {
+				if err := httpx.Decode(w, r, &body); err != nil {
+					return 0, nil, err
+				}
+			}
+			a, err := run(r, docID, body.Reason)
+			return http.StatusOK, a, err
+		}
+	}
+	r.Post("/inventory/adjustments/{id}/post", h("inventory.adjustment.post", action(func(r *http.Request, docID uuid.UUID, _ string) (Adjustment, error) {
+		return s.PostAdjustment(r.Context(), docID)
+	})))
+	r.Post("/inventory/adjustments/{id}/approve", h("inventory.adjustment.approve", action(func(r *http.Request, docID uuid.UUID, _ string) (Adjustment, error) {
+		return s.ApproveAdjustment(r.Context(), docID)
+	})))
+	r.Post("/inventory/adjustments/{id}/cancel", h("inventory.adjustment.cancel", action(func(r *http.Request, docID uuid.UUID, reason string) (Adjustment, error) {
+		return s.CancelAdjustment(r.Context(), docID, reason)
+	})))
+	r.Post("/inventory/weight-corrections", h("inventory.adjustment.create", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		var in WeightCorrection
+		if err := httpx.Decode(w, r, &in); err != nil {
+			return 0, nil, err
+		}
+		in.CompanyID = id.CompanyID
+		res, err := s.CorrectWeight(r.Context(), in)
+		return http.StatusCreated, res, err
+	}))
+
+	// ---- stock queries ----
+	r.Get("/inventory/stock", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		q := r.URL.Query()
+		f := StockFilter{CompanyID: id.CompanyID, Query: q.Get("q"), InStockOnly: q.Get("in_stock") == "true", Limit: queryInt(r, "limit"), Cursor: q.Get("cursor")}
+		var err error
+		if f.WarehouseID, err = httpx.QueryUUID(r, "warehouse_id"); err != nil {
+			return 0, nil, err
+		}
+		if f.CategoryID, err = httpx.QueryUUID(r, "category_id"); err != nil {
+			return 0, nil, err
+		}
+		page, err := s.StockSummary(r.Context(), f)
+		if err == nil && !id.Can("inventory.cost.view") {
+			for i := range page.Items {
+				page.Items[i].Value, page.Items[i].AvgCost = dec.Zero, dec.Zero
+			}
+		}
+		return http.StatusOK, page, err
+	}))
+	r.Get("/inventory/stock/expiring", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		asOf, err := queryDate(r, "as_of")
+		if err != nil {
+			return 0, nil, err
+		}
+		days := queryInt(r, "days")
+		if days == 0 && r.URL.Query().Get("days") == "" {
+			days = 30
+		}
+		rows, err := s.ExpiryList(r.Context(), id.CompanyID, asOf, days)
+		return http.StatusOK, map[string]any{"items": rows}, err
+	}))
+	r.Get("/inventory/stock/{item_id}", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		itemID, err := httpx.PathUUID(r, "item_id")
+		if err != nil {
+			return 0, nil, err
+		}
+		uomID, err := httpx.QueryUUID(r, "uom_id")
+		if err != nil {
+			return 0, nil, err
+		}
+		rows, err := s.StockDetail(r.Context(), id.CompanyID, itemID, uomID)
+		if err == nil && !id.Can("inventory.cost.view") {
+			for i := range rows {
+				rows[i].Value = dec.Zero
+			}
+		}
+		return http.StatusOK, map[string]any{"items": rows}, err
+	}))
+	r.Get("/inventory/stock-moves", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		f := LedgerFilter{CompanyID: id.CompanyID, Limit: queryInt(r, "limit"), Cursor: r.URL.Query().Get("cursor")}
+		var err error
+		if f.ItemID, err = httpx.QueryUUID(r, "item_id"); err != nil {
+			return 0, nil, err
+		}
+		if f.WarehouseID, err = httpx.QueryUUID(r, "warehouse_id"); err != nil {
+			return 0, nil, err
+		}
+		page, err := s.StockLedger(r.Context(), f)
+		if err == nil && !id.Can("inventory.cost.view") {
+			for i := range page.Items {
+				page.Items[i].Value, page.Items[i].UnitCost, page.Items[i].BalanceVal = dec.Zero, dec.Zero, dec.Zero
+			}
+		}
+		return http.StatusOK, page, err
+	}))
+	r.Get("/inventory/reorder-suggestions", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		rows, err := s.ReorderList(r.Context(), id.CompanyID)
+		return http.StatusOK, map[string]any{"items": rows}, err
+	}))
+	r.Post("/inventory/reorder-suggestions/refresh", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		n, err := s.GenerateReorderSuggestions(r.Context(), id.CompanyID)
+		return http.StatusOK, map[string]any{"created": n}, err
+	}))
+
+	// ---- custom fields ----
+	r.Get("/core/custom-fields", h("core.custom_field.view", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		rows, err := s.ListCustomFields(r.Context(), r.URL.Query().Get("entity"))
+		return http.StatusOK, map[string]any{"items": rows}, err
+	}))
+	r.Put("/core/custom-fields", h("core.custom_field.edit", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		var d CustomFieldDef
+		if err := httpx.Decode(w, r, &d); err != nil {
+			return 0, nil, err
+		}
+		d, err := s.SaveCustomField(r.Context(), d)
+		return http.StatusOK, d, err
+	}))
+	r.Delete("/core/custom-fields/{id}", h("core.custom_field.delete", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		fieldID, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		return http.StatusNoContent, nil, s.DeleteCustomField(r.Context(), fieldID)
+	}))
+
+	// ---- import wizard (CSV) ----
+	// POST /core/imports?entity=items|parties|opening_stock with the CSV as the request body
+	// (text/csv), or as multipart/form-data with the fields "entity" and "file".
+	r.Post("/core/imports", h("core.import.create", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		entity, name := r.URL.Query().Get("entity"), r.URL.Query().Get("file_name")
+		var content []byte
+		var err error
+		if strings.HasPrefix(r.Header.Get("Content-Type"), "multipart/form-data") {
+			if err := r.ParseMultipartForm(MaxImportBytes + 1<<20); err != nil {
+				return 0, nil, apperr.Validation("bad_upload", "the upload could not be read")
+			}
+			if v := r.FormValue("entity"); v != "" {
+				entity = v
+			}
+			file, head, err := r.FormFile("file")
+			if err != nil {
+				return 0, nil, apperr.Validation("file_required", "attach the CSV file in the field named file")
+			}
+			defer file.Close()
+			name = head.Filename
+			content, err = io.ReadAll(io.LimitReader(file, MaxImportBytes+1))
+			if err != nil {
+				return 0, nil, apperr.Validation("bad_upload", "the upload could not be read")
+			}
+		} else if content, err = io.ReadAll(io.LimitReader(r.Body, MaxImportBytes+1)); err != nil {
+			return 0, nil, apperr.Validation("bad_upload", "the upload could not be read")
+		}
+		job, err := s.UploadImport(r.Context(), id.CompanyID, entity, name, content)
+		return http.StatusCreated, job, err
+	}))
+	r.Get("/core/imports/{id}/preview", h("core.import.create", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		jobID, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		p, err := s.PreviewImport(r.Context(), jobID)
+		return http.StatusOK, p, err
+	}))
+	r.Post("/core/imports/{id}/commit", h("core.import.create", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		jobID, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		job, err := s.CommitImport(r.Context(), jobID)
+		return http.StatusOK, job, err
+	}))
+}
