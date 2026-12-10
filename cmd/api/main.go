@@ -1,0 +1,103 @@
+// Command api serves the ERP HTTP API.
+package main
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net/http"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/erp/erp/cmd/api/server"
+	"github.com/erp/erp/internal/platform/auth"
+	"github.com/erp/erp/internal/platform/cache"
+	"github.com/erp/erp/internal/platform/config"
+	"github.com/erp/erp/internal/platform/db"
+	"github.com/erp/erp/internal/platform/events"
+	"github.com/erp/erp/internal/platform/httpx"
+)
+
+func main() {
+	log := slog.New(slog.NewJSONHandler(os.Stdout, nil))
+	if err := run(log); err != nil {
+		log.Error("api stopped", "error", err.Error())
+		os.Exit(1)
+	}
+}
+
+func run(log *slog.Logger) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	ownerURL, appURL := cfg.DBOwnerURL, cfg.DBAppURL
+	if cfg.Embedded() {
+		log.Info("starting embedded PostgreSQL", "dir", cfg.EmbeddedDir, "port", cfg.EmbeddedPort)
+		emb, err := db.StartEmbedded(cfg.EmbeddedDir, cfg.EmbeddedPort, true)
+		if err != nil {
+			return err
+		}
+		defer emb.Stop()
+		ownerURL, appURL = emb.OwnerURL(), emb.AppURL()
+	}
+	if err := db.Migrate(ownerURL); err != nil {
+		return err
+	}
+	pool, err := db.Connect(ctx, appURL)
+	if err != nil {
+		return err
+	}
+	defer pool.Close()
+
+	c := cache.NewMemory(0)
+	bus := events.NewInProcess()
+	authSvc, err := auth.NewService(pool, cfg.JWTSecret, cfg.AccessTTL, cfg.RefreshTTL, c)
+	if err != nil {
+		return err
+	}
+	deps := httpx.Deps{Pool: pool, Log: log, Cache: c, Bus: bus}
+
+	dispatcherDone := make(chan struct{})
+	go func() {
+		defer close(dispatcherDone)
+		events.NewDispatcher(pool, bus, log).Run(ctx, cfg.OutboxInterval)
+	}()
+
+	srv := &http.Server{
+		Addr: cfg.HTTPAddr,
+		Handler: server.New(server.Options{
+			Deps: deps, Auth: authSvc, PlatformToken: cfg.PlatformToken, AllowedOrigins: cfg.AllowedOrigins,
+			TrustProxy: os.Getenv("ERP_TRUST_PROXY") == "true",
+		}),
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       30 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	errc := make(chan error, 1)
+	go func() {
+		log.Info("api listening", "addr", cfg.HTTPAddr, "env", cfg.Env)
+		errc <- srv.ListenAndServe()
+	}()
+
+	select {
+	case err := <-errc:
+		if !errors.Is(err, http.ErrServerClosed) {
+			return err
+		}
+	case <-ctx.Done():
+		log.Info("shutting down")
+	}
+	shutCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	err = srv.Shutdown(shutCtx)
+	stop()
+	<-dispatcherDone
+	return err
+}

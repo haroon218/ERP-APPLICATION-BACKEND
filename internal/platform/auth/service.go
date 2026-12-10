@@ -226,7 +226,7 @@ func (s *Service) Login(ctx context.Context, tenantSlug, email, password string)
 
 func splitRefresh(raw string) (uuid.UUID, bool) {
 	i := strings.IndexByte(raw, '.')
-	if i <= 0 || len(raw) > 200 {
+	if i <= 0 || i == len(raw)-1 || len(raw) > 200 {
 		return uuid.Nil, false
 	}
 	tenantID, err := uuid.Parse(raw[:i])
@@ -436,6 +436,21 @@ func (s *Service) Resolve(ctx context.Context, tenantID, userID, companyID uuid.
 		}
 		if err := rows.Err(); err != nil {
 			return err
+		}
+		rows.Close()
+		// A tenant-wide role covers every company of the tenant, but only companies that exist:
+		// an id from another tenant is invisible under RLS and must not be accepted.
+		if companyID != uuid.Nil && az.HasAccess {
+			var exists bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM core.companies WHERE id = $1 AND deleted_at IS NULL)`, companyID).Scan(&exists); err != nil {
+				return err
+			}
+			if !exists {
+				az.HasAccess = false
+				az.Permissions = map[string]bool{}
+				az.Scope = Scope{}
+				return nil
+			}
 		}
 		for id := range companies {
 			az.CompanyIDs = append(az.CompanyIDs, id)

@@ -88,11 +88,11 @@ func Idempotency(pool *pgxpool.Pool) func(http.Handler) http.Handler {
 			}
 			if stored != nil {
 				w.Header().Set("Idempotent-Replay", "true")
-				w.Header().Set("Content-Type", "application/json; charset=utf-8")
-				w.WriteHeader(stored.status)
-				if len(stored.body) > 0 && string(stored.body) != "null" {
-					_, _ = w.Write(stored.body)
+				if stored.contentType != "" {
+					w.Header().Set("Content-Type", stored.contentType)
 				}
+				w.WriteHeader(stored.status)
+				_, _ = w.Write(stored.body)
 				return
 			}
 
@@ -113,14 +113,22 @@ func Idempotency(pool *pgxpool.Pool) func(http.Handler) http.Handler {
 				_ = releaseKey(ctx, pool, key)
 				return
 			}
-			_ = storeResponse(ctx, pool, key, rec.status, rec.body.Bytes())
+			_ = storeResponse(ctx, pool, key, rec.status, w.Header().Get("Content-Type"), rec.body.Bytes())
 		})
 	}
 }
 
 type storedResponse struct {
-	status int
-	body   []byte
+	status      int
+	contentType string
+	body        []byte
+}
+
+// envelope is how a response is kept in the jsonb column: the body as text, so a replay is byte
+// for byte what the first response was.
+type envelope struct {
+	ContentType string `json:"ct"`
+	Body        string `json:"body"`
 }
 
 // reserveKey returns a stored response to replay, or nil when the caller should run the handler.
@@ -161,19 +169,25 @@ func reserveKey(ctx context.Context, pool *pgxpool.Pool, key, hash string) (*sto
 			}
 			return apperr.Conflict("request_in_progress", "The first request with this Idempotency-Key is still being processed. Retry shortly.")
 		}
-		out = &storedResponse{status: *status, body: body}
+		var env envelope
+		if len(body) > 0 {
+			if err := json.Unmarshal(body, &env); err != nil {
+				return err
+			}
+		}
+		out = &storedResponse{status: *status, contentType: env.ContentType, body: []byte(env.Body)}
 		return nil
 	})
 	return out, err
 }
 
-func storeResponse(ctx context.Context, pool *pgxpool.Pool, key string, status int, body []byte) error {
-	var stored any
-	if len(bytes.TrimSpace(body)) > 0 && json.Valid(body) {
-		stored = json.RawMessage(body)
+func storeResponse(ctx context.Context, pool *pgxpool.Pool, key string, status int, contentType string, body []byte) error {
+	stored, err := json.Marshal(envelope{ContentType: contentType, Body: string(body)})
+	if err != nil {
+		return err
 	}
 	return tenancy.WithTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `UPDATE core.idempotency_keys SET response_status = $2, response_body = $3 WHERE key = $1`, key, status, stored)
+		_, err := tx.Exec(ctx, `UPDATE core.idempotency_keys SET response_status = $2, response_body = $3::jsonb WHERE key = $1`, key, status, string(stored))
 		return err
 	})
 }

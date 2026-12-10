@@ -21,8 +21,24 @@ CREATE TABLE core.user_mfa (
 );
 SELECT core.enable_rls('core.user_mfa');
 
+-- core.grant_app() grants full DML on every table, which silently gave UPDATE and DELETE on the
+-- audit log back to the application role each time a later migration called it. From here on the
+-- function itself keeps the audit log append-only, so no migration has to remember the REVOKE.
+-- +goose StatementBegin
+CREATE OR REPLACE FUNCTION core.grant_app() RETURNS void LANGUAGE plpgsql AS $$
+DECLARE s text;
+BEGIN
+  FOREACH s IN ARRAY ARRAY['platform','core','inventory','wms','purchase','sales','pos','mfg','acct','hr','payroll','audit'] LOOP
+    EXECUTE format('GRANT USAGE ON SCHEMA %I TO erp_app', s);
+    EXECUTE format('GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA %I TO erp_app', s);
+    EXECUTE format('GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA %I TO erp_app', s);
+    EXECUTE format('GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA %I TO erp_app', s);
+  END LOOP;
+  REVOKE UPDATE, DELETE, TRUNCATE ON audit.audit_log, audit.login_history FROM erp_app;
+END $$;
+-- +goose StatementEnd
+
 SELECT core.grant_app();
-REVOKE UPDATE, DELETE ON audit.audit_log FROM erp_app;
 
 -- +goose Down
 SELECT 1;

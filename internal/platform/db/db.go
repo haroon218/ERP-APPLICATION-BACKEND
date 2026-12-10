@@ -81,7 +81,9 @@ func Migrate(ownerURL string) error {
 	if err := goose.SetDialect("postgres"); err != nil {
 		return err
 	}
-	return goose.Up(sqlDB, ".")
+	// Modules own separate number ranges, so a lower-numbered migration can
+	// arrive after a higher one has already been applied.
+	return goose.Up(sqlDB, ".", goose.WithAllowMissing())
 }
 
 // Connect opens a pool with decimal support registered.
