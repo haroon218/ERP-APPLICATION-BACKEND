@@ -28,6 +28,7 @@ import (
 //	sales.order.confirmed        pick tasks to the staging bin
 //	sales.order.cancelled        open pick tasks of the order are cancelled
 //	inventory.transfer.received  putaway tasks for received lines that were not put in a bin
+//	mfg.work_order.*             picks for released work orders, putaway of output (consumers_mfg.go)
 //
 // Events arrive at least once. A consumer records the event id in wms.processed_events in the
 // same transaction as the tasks it creates, so a redelivered event creates nothing. Tenants with
@@ -68,6 +69,7 @@ func (s *Service) Subscribe(bus events.Bus) {
 	bus.Subscribe(EventSalesOrderConfirmed, s.OnSalesOrderConfirmed)
 	bus.Subscribe(EventSalesOrderCancelled, s.OnSalesOrderCancelled)
 	bus.Subscribe(EventTransferReceived, s.OnTransferReceived)
+	s.subscribeMfg(bus)
 }
 
 // consumption is the state of one consumer run.
