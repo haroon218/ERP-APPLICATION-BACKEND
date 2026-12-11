@@ -3,9 +3,11 @@ package server
 import (
 	"github.com/erp/erp/internal/modules/acct"
 	"github.com/erp/erp/internal/modules/core"
+	"github.com/erp/erp/internal/modules/hr"
 	"github.com/erp/erp/internal/modules/inventory"
 	"github.com/erp/erp/internal/modules/mfg"
 	"github.com/erp/erp/internal/modules/parties"
+	"github.com/erp/erp/internal/modules/payroll"
 	"github.com/erp/erp/internal/modules/pos"
 	"github.com/erp/erp/internal/modules/purchase"
 	"github.com/erp/erp/internal/modules/reports"
@@ -28,6 +30,8 @@ var businessModules = []httpx.Module{
 	pos.Mount,
 	mfg.Mount,
 	wms.Mount,
+	hr.Mount,
+	payroll.Mount,
 	templates.Mount,
 	reports.Mount,
 }

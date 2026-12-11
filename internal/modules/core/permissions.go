@@ -92,7 +92,7 @@ var specialPermissions = []string{
 	"mfg.assembly.edit_recipe_on_run", "mfg.work_order.release", "mfg.work_order.close", "mfg.mrp.run", "mfg.costing.view",
 	"acct.journal.post_manual", "acct.journal.reverse", "acct.payment.allocate", "acct.period.post_closed", "acct.year.close", "acct.fx.revalue",
 	"hr.attendance.edit_manual", "hr.attendance.lock", "hr.employee.view_sensitive",
-	"payroll.salary.view", "payroll.run.compute", "payroll.run.pay",
+	"payroll.salary.view", "payroll.run.compute", "payroll.run.pay", "payroll.run.override_sod",
 	"reports.exec.view", "reports.inventory.view", "reports.wms.view", "reports.purchase.view", "reports.sales.view",
 	"reports.pos.view", "reports.mfg.view", "reports.acct.view", "reports.hr.view", "reports.audit.view",
 	"reports.credit.view", "reports.profit.view", "reports.export", "reports.schedule",
@@ -222,7 +222,7 @@ func DefaultRoles() []DefaultRole {
 			},
 			"wms.count.approve_variance", "inventory.transfer.approve", "inventory.adjustment.approve",
 		)},
-		{Code: "hr", Name: "HR", Permissions: expand([]string{"hr.**", "payroll.**", "core.branch.view", "reports.hr.view", "reports.export"})},
+		{Code: "hr", Name: "HR", Permissions: expand([]string{"hr.**", "payroll.**", "core.branch.view", "reports.hr.view", "reports.export"}, "payroll.run.override_sod")},
 		{Code: "picker", Name: "Picker", Permissions: expand([]string{
 			"inventory.item.view", "wms.task.view", "wms.task.execute", "wms.bin.view", "wms.package.view", "wms.package.create",
 		})},

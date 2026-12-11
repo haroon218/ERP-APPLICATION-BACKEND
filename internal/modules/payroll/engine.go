@@ -32,10 +32,10 @@ const (
 // BuiltinVars are the variables the engine supplies for every payslip (docs/12 §4.2).
 var BuiltinVars = []string{
 	"PERIOD_DAYS", "WORKING_DAYS", "PAID_DAYS", "PRESENT_DAYS", "LOP_DAYS", "LEAVE_DAYS", "HOLIDAYS",
-	"WORKED_HOURS", "OT_HOURS", "OT_HOURS_HOLIDAY", "LATE_MINUTES", "LATE_COUNT",
+	"WORKED_HOURS", "OT_HOURS", "OT_HOURS_HOLIDAY", "OT_PAY_HOURS", "LATE_MINUTES", "LATE_COUNT",
 	"RATE", "PIECES", "PIECE_AMOUNT", "SALES_AMOUNT", "COMMISSION_AMOUNT",
 	"YTD_TAXABLE", "YTD_TAX", "MONTHS_LEFT", "PERIODS_LEFT", "LOAN_DUE",
-	"OTHER_ANNUAL_INCOME", "YEARS_OF_SERVICE", "LEAVE_ENCASH_DAYS", "LOAN_OUTSTANDING",
+	"OTHER_ANNUAL_INCOME", "YEARS_OF_SERVICE", "LEAVE_ENCASH_DAYS", "LOAN_OUTSTANDING", "FINAL",
 }
 
 // Component is one earning, deduction or employer contribution of a salary structure.
