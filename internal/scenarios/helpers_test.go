@@ -7,6 +7,7 @@ package scenarios
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -70,10 +71,32 @@ func newWorld(t *testing.T, opt testkit.Options) *world {
 	return w
 }
 
-// check asserts invariants I1–I5 (testkit.AssertInvariants).
+// check asserts invariants I1–I5 (testkit.AssertInvariants), and that the trial balance and the
+// balance sheet of the accounting module balance over everything posted so far.
 func (w *world) check() {
 	w.t.Helper()
 	w.f.AssertInvariants()
+	from, to := w.ledgerRange()
+	tb := ok(w.acct.TrialBalance(w.f.Ctx, w.f.CompanyID, from, to))
+	if !tb.Balanced {
+		w.t.Fatalf("trial balance does not balance: %+v", tb.Totals)
+	}
+	bs := ok(w.acct.BalanceSheet(w.f.Ctx, w.f.CompanyID, to))
+	if !bs.Balanced {
+		w.t.Fatalf("balance sheet does not balance: assets %s, liabilities %s, equity %s, difference %s",
+			bs.TotalAssets, bs.TotalLiabilities, bs.TotalEquity, bs.Difference)
+	}
+}
+
+// ledgerRange is the first and last journal date of the company, so a statement over it covers
+// every posting of the scenario.
+func (w *world) ledgerRange() (from, to time.Time) {
+	w.t.Helper()
+	w.f.Tx(func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT coalesce(min(doc_date), $2::date), coalesce(max(doc_date), $2::date) FROM acct.journals WHERE company_id = $1`,
+			w.f.CompanyID, testkit.Day(1)).Scan(&from, &to)
+	})
+	return from, to
 }
 
 func (w *world) eq(what string, got dec.Decimal, want string) {
@@ -175,15 +198,27 @@ func (w *world) lot(itemID, lotID uuid.UUID) (qty, value dec.Decimal) {
 	return
 }
 
-// pl is the profit and loss from the ledger: income and expense accounts. Net profit is income
-// minus expenses.
-type pl struct{ income, expenses, net dec.Decimal }
+// pl is the profit and loss of the whole scenario. Net profit is income minus expenses.
+type pl struct {
+	income, expenses, net dec.Decimal
+	statement             acct.ProfitLoss
+}
 
+// profitLoss reads the Profit and Loss statement of the accounting module (the report the owner
+// sees) over every posting, and checks it against the raw ledger: income and expense accounts.
 func (w *world) profitLoss() pl {
 	w.t.Helper()
 	inc := w.scalar(`SELECT coalesce(sum(l.credit - l.debit), 0) FROM acct.journal_lines l JOIN acct.accounts a ON a.id = l.account_id WHERE l.company_id = $1 AND a.type = 'income'`, w.f.CompanyID)
 	exp := w.scalar(`SELECT coalesce(sum(l.debit - l.credit), 0) FROM acct.journal_lines l JOIN acct.accounts a ON a.id = l.account_id WHERE l.company_id = $1 AND a.type = 'expense'`, w.f.CompanyID)
-	return pl{income: inc, expenses: exp, net: inc.Sub(exp)}
+	from, to := w.ledgerRange()
+	st := ok(w.acct.ProfitLoss(w.f.Ctx, w.f.CompanyID, from, to))
+	if !st.NetProfit.Equal(inc.Sub(exp)) {
+		w.t.Fatalf("P&L statement net profit %s, ledger income − expenses %s", st.NetProfit, inc.Sub(exp))
+	}
+	if gp := st.NetSales.Sub(st.CostOfSales); !st.GrossProfit.Equal(gp) {
+		w.t.Fatalf("P&L gross profit %s, net sales − cost of sales %s", st.GrossProfit, gp)
+	}
+	return pl{income: inc, expenses: exp, net: st.NetProfit, statement: st}
 }
 
 // profitByProduct returns the Profit by product report keyed by item.
