@@ -26125,6 +26125,108 @@
           }
         }
       }
+    },
+    "/api/v1/payroll/structures/preview": {
+      "post": {
+        "tags": [
+          "payroll"
+        ],
+        "summary": "Try a saved or draft salary structure without saving (formula tester)",
+        "operationId": "postPayrollStructuresPreview",
+        "description": "Evaluates structure_id, or draft lines and components, for sample values or for an employee's period (employee_id needs payroll.salary.view). Formula errors come back in errors[] with the component, the code and the 1-based position in the formula; nothing is saved.\n\nPermission: payroll.structure.create.",
+        "x-permission": "payroll.structure.create",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/payroll.PreviewInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/payroll.PreviewResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/payroll/pay-groups/{id}/periods": {
+      "get": {
+        "tags": [
+          "payroll"
+        ],
+        "summary": "Periods of a pay group's calendar, with the run of each",
+        "operationId": "getPayrollPayGroupsByIdPeriods",
+        "description": "From the period containing ?from= (default today), ?count= periods (default 12, at most 60).\n\nPermission: payroll.structure.view.",
+        "x-permission": "payroll.structure.view",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "count",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/payroll.PayPeriod"
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -34944,6 +35046,26 @@
           }
         }
       },
+      "payroll.Calendar": {
+        "type": "object",
+        "properties": {
+          "anchor_date": {
+            "type": "string"
+          },
+          "start_day": {
+            "type": "integer"
+          },
+          "split_day": {
+            "type": "integer"
+          },
+          "cutoff_days": {
+            "type": "integer"
+          },
+          "pay_day_offset": {
+            "type": "integer"
+          }
+        }
+      },
       "payroll.ComponentInfo": {
         "type": "object",
         "properties": {
@@ -35094,6 +35216,32 @@
           "last_day": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "payroll.FormulaIssue": {
+        "type": "object",
+        "properties": {
+          "component": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "formula": {
+            "type": "string"
+          },
+          "position": {
+            "type": "integer"
+          },
+          "path": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -35251,6 +35399,9 @@
           "net_rounding": {
             "$ref": "#/components/schemas/Decimal"
           },
+          "calendar": {
+            "$ref": "#/components/schemas/payroll.Calendar"
+          },
           "version": {
             "type": "integer"
           }
@@ -35279,6 +35430,49 @@
           },
           "net_rounding": {
             "$ref": "#/components/schemas/Decimal"
+          },
+          "calendar": {
+            "$ref": "#/components/schemas/payroll.Calendar"
+          }
+        }
+      },
+      "payroll.PayPeriod": {
+        "type": "object",
+        "properties": {
+          "start": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "end": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "cutoff": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "pay_date": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "days": {
+            "type": "integer"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run_no": {
+            "type": "string"
+          },
+          "run_status": {
+            "type": "string"
           }
         }
       },
@@ -35402,6 +35596,124 @@
           },
           "note": {
             "type": "string"
+          }
+        }
+      },
+      "payroll.PreviewInput": {
+        "type": "object",
+        "properties": {
+          "company_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "structure_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/payroll.StructureLineInput"
+            }
+          },
+          "components": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/payroll.ComponentInput"
+            }
+          },
+          "employee_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "period_start": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "period_end": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "values": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Decimal"
+            }
+          },
+          "vars": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Decimal"
+            }
+          },
+          "inputs": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Decimal"
+            }
+          },
+          "slabs": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/payroll.SlabRow"
+            }
+          },
+          "net_rounding": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Decimal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "payroll.PreviewResult": {
+        "type": "object",
+        "properties": {
+          "valid": {
+            "type": "boolean"
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/payroll.FormulaIssue"
+            }
+          },
+          "order": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "period_start": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "period_end": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "vars": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Decimal"
+            }
+          },
+          "slip": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/payroll.Slip"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -35738,6 +36050,86 @@
           },
           "rate": {
             "$ref": "#/components/schemas/Decimal"
+          }
+        }
+      },
+      "payroll.Slip": {
+        "type": "object",
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/payroll.SlipLine"
+            }
+          },
+          "gross": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "deductions": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "employer_contributions": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "net": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "taxable_gross": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "tax": {
+            "$ref": "#/components/schemas/Decimal"
+          }
+        }
+      },
+      "payroll.SlipLine": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "calc": {
+            "type": "string"
+          },
+          "formula": {
+            "type": "string"
+          },
+          "taxable": {
+            "type": "boolean"
+          },
+          "account_role": {
+            "type": "string"
+          },
+          "sort_order": {
+            "type": "integer"
+          },
+          "default_value": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Decimal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "amount": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "inputs": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
           }
         }
       },
