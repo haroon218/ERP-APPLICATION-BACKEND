@@ -17,6 +17,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/erp/erp/internal/platform/audit"
+	"github.com/erp/erp/internal/platform/cache"
 	"github.com/erp/erp/internal/platform/httpx"
 	"github.com/erp/erp/internal/platform/tenancy"
 	"github.com/erp/erp/internal/shared/apperr"
@@ -93,6 +94,9 @@ type apiKeyRecord struct {
 	ExpiresAt       *time.Time
 	Revoked         bool
 }
+
+// The cached types travel through a shared cache (Redis) when one is configured.
+func init() { cache.Register(Authz{}, apiKeyRecord{}) }
 
 func apiKeyCacheKey(prefix string) string { return "apikey:" + prefix }
 

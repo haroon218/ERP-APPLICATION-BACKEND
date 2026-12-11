@@ -864,7 +864,7 @@ func notifyOwner(ctx context.Context, tx pgx.Tx, c claimedDelivery, title, body 
 // WebhookJob is the worker job that sends due webhook deliveries.
 func WebhookJob(ws *WebhookSender) jobs.Job {
 	return jobs.Job{
-		Name: webhookJobName, Scope: jobs.Global, Every: 15 * time.Second,
+		Name: webhookJobName, Scope: jobs.Global, Every: 30 * time.Second,
 		Func: func(ctx context.Context, r jobs.Run) (int64, error) {
 			if ws.Pool == nil {
 				ws.Pool = r.Pool

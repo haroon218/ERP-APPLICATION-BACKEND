@@ -11,6 +11,8 @@ var vars = []string{
 	"ERP_DB_OWNER_URL", "ERP_DB_URL", "ERP_EMBEDDED_DIR", "ERP_EMBEDDED_PORT", "ERP_HTTP_ADDR", "ERP_JWT_SECRET",
 	"ERP_ACCESS_TTL", "ERP_REFRESH_TTL", "ERP_PLATFORM_TOKEN", "ERP_ENV", "ERP_OUTBOX_INTERVAL", "ERP_FILES_DIR",
 	"ERP_UPLOAD_MAX_MB", "ERP_ALLOWED_ORIGINS", "ERP_METRICS", "ERP_METRICS_ADDR", "ERP_METRICS_TOKEN",
+	"ERP_CACHE", "ERP_REDIS_URL", "ERP_BUS", "ERP_NATS_URL", "ERP_NATS_STREAM", "ERP_RATE_LIMITS", "ERP_RATE_LIMIT_IP",
+	"ERP_RATE_LIMIT_USER",
 }
 
 func clean(t *testing.T) {
@@ -49,6 +51,9 @@ func TestLoadDefaults(t *testing.T) {
 	if !c.MetricsEnabled || c.MetricsAddr != "" || c.MetricsToken != "" {
 		t.Errorf("metrics: %v %q", c.MetricsEnabled, c.MetricsAddr)
 	}
+	if c.Cache != "memory" || c.Bus != "inprocess" || c.NATSStream != "ERP_EVENTS" || !c.RateLimits || c.RateIPPerMin != 1200 || c.RateUserPerMin != 600 {
+		t.Errorf("cache/bus/rate limits: %q %q %q %v %d %d", c.Cache, c.Bus, c.NATSStream, c.RateLimits, c.RateIPPerMin, c.RateUserPerMin)
+	}
 }
 
 func TestLoadOverrides(t *testing.T) {
@@ -68,6 +73,12 @@ func TestLoadOverrides(t *testing.T) {
 	t.Setenv("ERP_METRICS", "off")
 	t.Setenv("ERP_METRICS_ADDR", "127.0.0.1:9090")
 	t.Setenv("ERP_METRICS_TOKEN", "scrape-token-0123456789")
+	t.Setenv("ERP_CACHE", "redis")
+	t.Setenv("ERP_REDIS_URL", "redis://cache:6379/0")
+	t.Setenv("ERP_BUS", "nats")
+	t.Setenv("ERP_NATS_URL", "nats://bus:4222")
+	t.Setenv("ERP_RATE_LIMITS", "off")
+	t.Setenv("ERP_RATE_LIMIT_IP", "300")
 	c, err := Load()
 	if err != nil {
 		t.Fatal(err)
@@ -87,6 +98,9 @@ func TestLoadOverrides(t *testing.T) {
 	if c.MetricsEnabled || c.MetricsAddr != "127.0.0.1:9090" || c.MetricsToken != "scrape-token-0123456789" {
 		t.Errorf("metrics: %+v", c)
 	}
+	if c.Cache != "redis" || c.RedisURL != "redis://cache:6379/0" || c.Bus != "nats" || c.NATSURL != "nats://bus:4222" || c.RateLimits || c.RateIPPerMin != 300 {
+		t.Errorf("cache/bus/rate limits: %+v", c)
+	}
 }
 
 func TestLoadInvalid(t *testing.T) {
@@ -105,6 +119,11 @@ func TestLoadInvalid(t *testing.T) {
 		{"unknown env", map[string]string{"ERP_ENV": "prod"}, "ERP_ENV"},
 		{"metrics flag", map[string]string{"ERP_METRICS": "maybe"}, "ERP_METRICS"},
 		{"short metrics token", map[string]string{"ERP_METRICS_TOKEN": "short"}, "ERP_METRICS_TOKEN"},
+		{"unknown cache", map[string]string{"ERP_CACHE": "memcached"}, "ERP_CACHE"},
+		{"redis without url", map[string]string{"ERP_CACHE": "redis"}, "ERP_REDIS_URL"},
+		{"unknown bus", map[string]string{"ERP_BUS": "kafka"}, "ERP_BUS"},
+		{"nats without url", map[string]string{"ERP_BUS": "nats"}, "ERP_NATS_URL"},
+		{"rate limit zero", map[string]string{"ERP_RATE_LIMIT_USER": "0"}, "ERP_RATE_LIMIT_USER"},
 		{"app url without owner url", map[string]string{"ERP_DB_URL": "postgres://app@db/erp"}, "ERP_DB_OWNER_URL"},
 		{"short secret", map[string]string{"ERP_JWT_SECRET": "too-short"}, "ERP_JWT_SECRET"},
 		{"production with the dev secret", map[string]string{"ERP_ENV": "production", "ERP_DB_URL": "x", "ERP_DB_OWNER_URL": "y"}, "ERP_JWT_SECRET"},

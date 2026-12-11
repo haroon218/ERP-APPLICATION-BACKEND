@@ -6,6 +6,9 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/alicebob/miniredis/v2"
+	"github.com/redis/go-redis/v9"
 )
 
 type fakeClock struct{ t time.Time }
@@ -87,5 +90,46 @@ func TestMiddlewareHeadersAnd429(t *testing.T) {
 	}
 	if ct := rec.Header().Get("Content-Type"); ct != "application/problem+json" {
 		t.Fatalf("429 content type %q", ct)
+	}
+}
+
+func TestRedisTokenBucket(t *testing.T) {
+	mr := miniredis.RunT(t)
+	clk := &fakeClock{t: time.Date(2027, 1, 1, 9, 0, 0, 0, time.UTC)}
+	newLimiter := func() *Redis {
+		c := redis.NewClient(&redis.Options{Addr: mr.Addr()})
+		t.Cleanup(func() { _ = c.Close() })
+		l := NewRedis(c)
+		l.SetClock(clk.now)
+		return l
+	}
+	testBucket(t, newLimiter(), clk.advance)
+
+	// Two instances draw from one bucket.
+	a, b := newLimiter(), newLimiter()
+	rule := PerMinute("login", 2, 2)
+	ctx := context.Background()
+	if d, _ := a.Allow(ctx, "1.2.3.4", rule); !d.Allowed {
+		t.Fatal("first")
+	}
+	if d, _ := b.Allow(ctx, "1.2.3.4", rule); !d.Allowed || d.Remaining != 0 {
+		t.Fatalf("second, other instance: %+v", d)
+	}
+	if d, _ := a.Allow(ctx, "1.2.3.4", rule); d.Allowed || d.RetryAfter < 29*time.Second || d.RetryAfter > 31*time.Second {
+		t.Fatalf("third: %+v, want a retry in 30 s", d)
+	}
+	// The bucket key expires once it would be full again.
+	if ttl := mr.TTL("erp:rl:login|1.2.3.4"); ttl <= 0 || ttl > 62*time.Second {
+		t.Fatalf("bucket ttl %s", ttl)
+	}
+
+	// Redis down: an error, which Check turns into "let it through" (fail open).
+	mr.Close()
+	if _, err := a.Allow(ctx, "1.2.3.4", rule); err == nil {
+		t.Fatal("no error with Redis down")
+	}
+	rec := httptest.NewRecorder()
+	if !Check(a, rec, httptest.NewRequest(http.MethodGet, "/", nil), "k", rule) {
+		t.Fatal("a limiter failure blocked the request")
 	}
 }
