@@ -26125,6 +26125,280 @@
           }
         }
       }
+    },
+    "/api/v1/reports/{report}": {
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "summary": "A report's definition: filters, groupings, drill-down and reconciliation checks",
+        "operationId": "getReportsByReport",
+        "description": "The same entry as in /reports/catalog. 404 for an unknown report, 403 without the report's permission.\n\nPermission: the report's permission.",
+        "x-permission": "the report's permission",
+        "parameters": [
+          {
+            "name": "report",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/reports.ReportInfo"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/reports/dashboards/cashier": {
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "summary": "Cashier dashboard: the caller's open shift (X report) and their day",
+        "operationId": "getReportsDashboardsCashier",
+        "description": "Permission: reports.pos.view.",
+        "x-permission": "reports.pos.view",
+        "parameters": [
+          {
+            "name": "date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/reports.CashierDashboard"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/reports/dashboards/storekeeper": {
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "summary": "Storekeeper dashboard: receipts, putaway, picks, dispatch, transfers, low stock, expiry, count accuracy",
+        "operationId": "getReportsDashboardsStorekeeper",
+        "description": "warehouse_id outside the caller's warehouse scope is refused (403).\n\nPermission: reports.inventory.view.",
+        "x-permission": "reports.inventory.view",
+        "parameters": [
+          {
+            "name": "date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "warehouse_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/reports.StorekeeperDashboard"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/reports/dashboards/accountant": {
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "summary": "Accountant dashboard: cash, bank, receivables, payables, month to date, reconciliation checks",
+        "operationId": "getReportsDashboardsAccountant",
+        "description": "Permission: reports.acct.view.",
+        "x-permission": "reports.acct.view",
+        "parameters": [
+          {
+            "name": "as_of",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/reports.AccountantDashboard"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/dashboards/cashier": {
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "summary": "Cashier dashboard: the caller's open shift (X report) and their day (same as /reports/dashboards)",
+        "operationId": "getDashboardsCashier",
+        "description": "Permission: reports.pos.view.",
+        "x-permission": "reports.pos.view",
+        "parameters": [
+          {
+            "name": "date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/reports.CashierDashboard"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/dashboards/storekeeper": {
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "summary": "Storekeeper dashboard: receipts, putaway, picks, dispatch, transfers, low stock, expiry, count accuracy (same as /reports/dashboards)",
+        "operationId": "getDashboardsStorekeeper",
+        "description": "warehouse_id outside the caller's warehouse scope is refused (403).\n\nPermission: reports.inventory.view.",
+        "x-permission": "reports.inventory.view",
+        "parameters": [
+          {
+            "name": "date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "warehouse_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/reports.StorekeeperDashboard"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/dashboards/accountant": {
+      "get": {
+        "tags": [
+          "reports"
+        ],
+        "summary": "Accountant dashboard: cash, bank, receivables, payables, month to date, reconciliation checks (same as /reports/dashboards)",
+        "operationId": "getDashboardsAccountant",
+        "description": "Permission: reports.acct.view.",
+        "x-permission": "reports.acct.view",
+        "parameters": [
+          {
+            "name": "as_of",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/reports.AccountantDashboard"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -39344,6 +39618,29 @@
           }
         }
       },
+      "reports.AccountantDashboard": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string"
+          },
+          "as_of": {
+            "type": "string"
+          },
+          "tiles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/reports.Tile"
+            }
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/reports.Check"
+            }
+          }
+        }
+      },
       "reports.Alert": {
         "type": "object",
         "properties": {
@@ -39368,7 +39665,53 @@
           "next_cursor": {
             "type": "string"
           },
-          "totals": {}
+          "totals": {},
+          "drill": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/reports.Drill"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/reports.Check"
+            }
+          }
+        }
+      },
+      "reports.CashierDashboard": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string"
+          },
+          "shift": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/pos.Report"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tiles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/reports.Tile"
+            }
+          }
         }
       },
       "reports.Check": {
@@ -39380,10 +39723,10 @@
           "ok": {
             "type": "boolean"
           },
-          "report": {
+          "expected": {
             "$ref": "#/components/schemas/Decimal"
           },
-          "ledger": {
+          "actual": {
             "$ref": "#/components/schemas/Decimal"
           },
           "difference": {
@@ -39483,6 +39826,49 @@
           }
         }
       },
+      "reports.Drill": {
+        "type": "object",
+        "properties": {
+          "report": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "doc_type": {
+            "type": "string"
+          },
+          "doc_id": {
+            "type": "string"
+          }
+        }
+      },
+      "reports.DrillDown": {
+        "type": "object",
+        "properties": {
+          "report": {
+            "type": "string"
+          },
+          "params": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "string"
+            }
+          },
+          "doc_type": {
+            "type": "string"
+          },
+          "doc_type_field": {
+            "type": "string"
+          },
+          "doc_id_field": {
+            "type": "string"
+          }
+        }
+      },
       "reports.ExpiryRow": {
         "type": "object",
         "properties": {
@@ -39531,6 +39917,49 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "reports.Filter": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "default": {
+            "type": "string"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "lookup": {
+            "type": "string"
+          }
+        }
+      },
+      "reports.Grouping": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "report": {
+            "type": "string"
           }
         }
       },
@@ -39927,7 +40356,26 @@
           "next_cursor": {
             "type": "string"
           },
-          "totals": {}
+          "totals": {},
+          "drill": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/reports.Drill"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/reports.Check"
+            }
+          }
         }
       },
       "reports.Page_reports.ItemPurchaseRow": {
@@ -39942,7 +40390,26 @@
           "next_cursor": {
             "type": "string"
           },
-          "totals": {}
+          "totals": {},
+          "drill": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/reports.Drill"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/reports.Check"
+            }
+          }
         }
       },
       "reports.Page_reports.MovementRow": {
@@ -39957,7 +40424,26 @@
           "next_cursor": {
             "type": "string"
           },
-          "totals": {}
+          "totals": {},
+          "drill": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/reports.Drill"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/reports.Check"
+            }
+          }
         }
       },
       "reports.Page_reports.PriceRow": {
@@ -39972,7 +40458,26 @@
           "next_cursor": {
             "type": "string"
           },
-          "totals": {}
+          "totals": {},
+          "drill": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/reports.Drill"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/reports.Check"
+            }
+          }
         }
       },
       "reports.Page_reports.ReorderRow": {
@@ -39987,7 +40492,26 @@
           "next_cursor": {
             "type": "string"
           },
-          "totals": {}
+          "totals": {},
+          "drill": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/reports.Drill"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/reports.Check"
+            }
+          }
         }
       },
       "reports.Page_reports.Run": {
@@ -40002,7 +40526,26 @@
           "next_cursor": {
             "type": "string"
           },
-          "totals": {}
+          "totals": {},
+          "drill": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/reports.Drill"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/reports.Check"
+            }
+          }
         }
       },
       "reports.Page_reports.SalesRow": {
@@ -40017,7 +40560,26 @@
           "next_cursor": {
             "type": "string"
           },
-          "totals": {}
+          "totals": {},
+          "drill": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/reports.Drill"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/reports.Check"
+            }
+          }
         }
       },
       "reports.Page_reports.SavedView": {
@@ -40032,7 +40594,26 @@
           "next_cursor": {
             "type": "string"
           },
-          "totals": {}
+          "totals": {},
+          "drill": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/reports.Drill"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/reports.Check"
+            }
+          }
         }
       },
       "reports.Page_reports.Schedule": {
@@ -40047,7 +40628,26 @@
           "next_cursor": {
             "type": "string"
           },
-          "totals": {}
+          "totals": {},
+          "drill": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/reports.Drill"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/reports.Check"
+            }
+          }
         }
       },
       "reports.Page_reports.SlowRow": {
@@ -40062,7 +40662,26 @@
           "next_cursor": {
             "type": "string"
           },
-          "totals": {}
+          "totals": {},
+          "drill": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/reports.Drill"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/reports.Check"
+            }
+          }
         }
       },
       "reports.Page_reports.StockRow": {
@@ -40077,7 +40696,26 @@
           "next_cursor": {
             "type": "string"
           },
-          "totals": {}
+          "totals": {},
+          "drill": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/reports.Drill"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/reports.Check"
+            }
+          }
         }
       },
       "reports.Page_reports.ValuationRow": {
@@ -40092,7 +40730,26 @@
           "next_cursor": {
             "type": "string"
           },
-          "totals": {}
+          "totals": {},
+          "drill": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/reports.Drill"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/reports.Check"
+            }
+          }
         }
       },
       "reports.Page_reports.VendorPurchaseRow": {
@@ -40107,7 +40764,26 @@
           "next_cursor": {
             "type": "string"
           },
-          "totals": {}
+          "totals": {},
+          "drill": {
+            "type": "array",
+            "items": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/reports.Drill"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/reports.Check"
+            }
+          }
         }
       },
       "reports.PriceRow": {
@@ -40263,6 +40939,37 @@
           },
           "path": {
             "type": "string"
+          },
+          "group": {
+            "type": "string"
+          },
+          "filters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/reports.Filter"
+            }
+          },
+          "groupings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/reports.Grouping"
+            }
+          },
+          "drill_down": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/reports.DrillDown"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -40704,6 +41411,39 @@
           }
         }
       },
+      "reports.StorekeeperDashboard": {
+        "type": "object",
+        "properties": {
+          "role": {
+            "type": "string"
+          },
+          "date": {
+            "type": "string"
+          },
+          "warehouse_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tiles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/reports.Tile"
+            }
+          },
+          "workers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/reports.WorkerTasks"
+            }
+          }
+        }
+      },
       "reports.StoryItem": {
         "type": "object",
         "properties": {
@@ -40842,6 +41582,39 @@
           },
           "cogs": {
             "$ref": "#/components/schemas/Decimal"
+          }
+        }
+      },
+      "reports.Tile": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "value": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "note": {
+            "type": "string"
+          },
+          "alert": {
+            "type": "boolean"
+          },
+          "drill": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/reports.Drill"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -40986,6 +41759,29 @@
             }
           },
           "page": {}
+        }
+      },
+      "reports.WorkerTasks": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "name": {
+            "type": "string"
+          },
+          "open": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "in_progress": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "done_today": {
+            "type": "integer",
+            "format": "int64"
+          }
         }
       },
       "sales.ApprovalInput": {
