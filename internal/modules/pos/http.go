@@ -231,6 +231,50 @@ func (s *Service) Routes() chi.Router {
 		return s.GetLoyaltyAccount(r.Context(), id)
 	}))
 
+	// Fiscal integration: FBR, ZATCA or the mock (ADR-0021).
+	anyFiscal := auth.RequireAny(PermFiscalManage, PermShiftView)
+	r.With(anyFiscal).Get("/fiscal/settings", get(func(r *http.Request) (any, error) {
+		return s.GetFiscalSettings(r.Context())
+	}))
+	r.With(auth.Require(PermFiscalManage)).Put("/fiscal/settings", post(http.StatusOK, func(r *http.Request, in FiscalSettingsInput) (any, error) {
+		return s.SaveFiscalSettings(r.Context(), in)
+	}))
+	r.With(anyFiscal).Get("/fiscal/submissions", get(func(r *http.Request) (any, error) {
+		limit, err := httpx.Limit(r, 50, 200)
+		if err != nil {
+			return nil, err
+		}
+		f := FiscalFilter{Status: r.URL.Query().Get("status"), Limit: limit}
+		var cur FiscalCursor
+		ok, err := httpx.DecodeCursor(r, &cur)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			f.After = &cur
+		}
+		items, next, err := s.ListFiscal(r.Context(), f)
+		page := httpx.Page[FiscalSubmission]{Items: items}
+		if next != nil {
+			page.NextCursor = httpx.EncodeCursor(next)
+		}
+		return page, err
+	}))
+	r.With(auth.Require(PermFiscalManage)).Post("/fiscal/submissions/{id}/retry", post(http.StatusOK, func(r *http.Request, _ struct{}) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.RetryFiscal(r.Context(), id)
+	}))
+	r.With(anyPOS).Get("/receipts/{id}/fiscal", get(func(r *http.Request) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.ReceiptFiscal(r.Context(), id)
+	}))
+
 	// Held carts.
 	r.With(auth.Require(PermSaleCreate)).Post("/held-carts", post(http.StatusCreated, func(r *http.Request, in HoldInput) (any, error) {
 		return s.Hold(r.Context(), in)

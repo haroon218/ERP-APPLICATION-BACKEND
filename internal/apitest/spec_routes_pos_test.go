@@ -30,6 +30,17 @@ func posRouteGroups() []group {
 				desc: "Version 0 creates it. A new point value revalues the points already earned.", perm: pos.PermStoredValueManage,
 				in: pos.LoyaltyProgram{}, optBody: true, out: pos.LoyaltyProgram{}},
 			{m: "GET", p: "/loyalty/accounts/{customer_id}", sum: "A customer's loyalty points", perm: anyPOS, out: pos.LoyaltyAccount{}},
+			{m: "GET", p: "/fiscal/settings", sum: "The company's fiscal provider (FBR, ZATCA or mock)",
+				desc: "Credentials are never returned; has_credentials says whether they are set.", perm: pos.PermFiscalManage + " or " + pos.PermShiftView,
+				out: pos.FiscalSettings{}},
+			{m: "PUT", p: "/fiscal/settings", sum: "Set up the fiscal provider",
+				desc: "Version 0 creates the settings. Leave credentials out to keep the stored ones. A new provider or POS ID starts a new invoice chain.",
+				perm: pos.PermFiscalManage, in: pos.FiscalSettingsInput{}, optBody: true, out: pos.FiscalSettings{}},
+			{m: "GET", p: "/fiscal/submissions", sum: "Fiscal submissions of receipts, newest first", perm: pos.PermFiscalManage + " or " + pos.PermShiftView,
+				q: append(qs("status"), paging...), out: pos.FiscalSubmission{}, wrap: wrapItems},
+			{m: "POST", p: "/fiscal/submissions/{id}/retry", sum: "Send a pending or failed submission again now",
+				desc: "A failed submission starts its attempts over.", perm: pos.PermFiscalManage, in: struct{}{}, optBody: true, out: pos.FiscalSubmission{}, st: 200},
+			{m: "GET", p: "/receipts/{id}/fiscal", sum: "A receipt's fiscal number and QR payload", perm: anyPOS, out: pos.FiscalSubmission{}},
 		}},
 	}
 }

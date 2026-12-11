@@ -16416,6 +16416,135 @@ paths:
                 "$ref": "#/components/schemas/pos.LoyaltyAccount"
         default:
           "$ref": "#/components/responses/Problem"
+  "/api/v1/pos/fiscal/settings":
+    get:
+      tags:
+        - "pos"
+      summary: "The company's fiscal provider (FBR, ZATCA or mock)"
+      operationId: "getPosFiscalSettings"
+      description: "Credentials are never returned; has_credentials says whether they are set.\n\nPermission: pos.fiscal.manage or pos.shift.view."
+      x-permission: "pos.fiscal.manage or pos.shift.view"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/pos.FiscalSettings"
+        default:
+          "$ref": "#/components/responses/Problem"
+    put:
+      tags:
+        - "pos"
+      summary: "Set up the fiscal provider"
+      operationId: "putPosFiscalSettings"
+      description: "Version 0 creates the settings. Leave credentials out to keep the stored ones. A new provider or POS ID starts a new invoice chain.\n\nPermission: pos.fiscal.manage."
+      x-permission: "pos.fiscal.manage"
+      requestBody:
+        required: false
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/pos.FiscalSettingsInput"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/pos.FiscalSettings"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/pos/fiscal/submissions":
+    get:
+      tags:
+        - "pos"
+      summary: "Fiscal submissions of receipts, newest first"
+      operationId: "getPosFiscalSubmissions"
+      description: "Permission: pos.fiscal.manage or pos.shift.view."
+      x-permission: "pos.fiscal.manage or pos.shift.view"
+      parameters:
+        - name: "status"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - "$ref": "#/components/parameters/Limit"
+        - "$ref": "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                required:
+                  - "items"
+                properties:
+                  items:
+                    type: "array"
+                    items:
+                      "$ref": "#/components/schemas/pos.FiscalSubmission"
+                  next_cursor:
+                    "$ref": "#/components/schemas/Cursor"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/pos/fiscal/submissions/{id}/retry":
+    post:
+      tags:
+        - "pos"
+      summary: "Send a pending or failed submission again now"
+      operationId: "postPosFiscalSubmissionsByIdRetry"
+      description: "A failed submission starts its attempts over.\n\nPermission: pos.fiscal.manage."
+      x-permission: "pos.fiscal.manage"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: false
+        content:
+          "application/json":
+            schema:
+              type: "object"
+      responses:
+        "200":
+          description: "OK."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/pos.FiscalSubmission"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/pos/receipts/{id}/fiscal":
+    get:
+      tags:
+        - "pos"
+      summary: "A receipt's fiscal number and QR payload"
+      operationId: "getPosReceiptsByIdFiscal"
+      description: "Permission: any POS permission."
+      x-permission: "any POS permission"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/pos.FiscalSubmission"
+        default:
+          "$ref": "#/components/responses/Problem"
 components:
   securitySchemes:
     bearerAuth:
@@ -23068,6 +23197,100 @@ components:
           "$ref": "#/components/schemas/Decimal"
         loyalty_value:
           "$ref": "#/components/schemas/Decimal"
+    pos.FiscalSettings:
+      type: "object"
+      properties:
+        provider:
+          type: "string"
+        endpoint:
+          type: "string"
+        pos_id:
+          type: "string"
+        seller_name:
+          type: "string"
+        seller_tax_id:
+          type: "string"
+        is_active:
+          type: "boolean"
+        max_attempts:
+          type: "integer"
+        has_credentials:
+          type: "boolean"
+        chain_counter:
+          type: "integer"
+          format: "int64"
+        version:
+          type: "integer"
+        updated_at:
+          type: "string"
+          format: "date-time"
+    pos.FiscalSettingsInput:
+      type: "object"
+      properties:
+        provider:
+          type: "string"
+        endpoint:
+          type: "string"
+        pos_id:
+          type: "string"
+        seller_name:
+          type: "string"
+        seller_tax_id:
+          type: "string"
+        credentials:
+          type:
+            - "string"
+            - "null"
+        is_active:
+          type: "boolean"
+        max_attempts:
+          type: "integer"
+        version:
+          type: "integer"
+    pos.FiscalSubmission:
+      type: "object"
+      properties:
+        id:
+          "$ref": "#/components/schemas/UUID"
+        invoice_id:
+          "$ref": "#/components/schemas/UUID"
+        doc_no:
+          type: "string"
+        doc_date:
+          type: "string"
+          format: "date-time"
+        provider:
+          type: "string"
+        status:
+          type: "string"
+        attempts:
+          type: "integer"
+        next_attempt_at:
+          type:
+            - "string"
+            - "null"
+          format: "date-time"
+        fiscal_no:
+          type: "string"
+        qr:
+          type: "string"
+        invoice_hash:
+          type: "string"
+        counter:
+          type:
+            - "integer"
+            - "null"
+          format: "int64"
+        last_error:
+          type: "string"
+        created_at:
+          type: "string"
+          format: "date-time"
+        submitted_at:
+          type:
+            - "string"
+            - "null"
+          format: "date-time"
     pos.GiftCardSaleInput:
       type: "object"
       properties:
