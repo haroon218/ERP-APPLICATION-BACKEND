@@ -88,9 +88,11 @@ type (
 		Comment string `json:"comment"`
 	}
 	reports_AnyPage struct {
-		Items      []any  `json:"items"`
-		NextCursor string `json:"next_cursor,omitempty"`
-		Totals     any    `json:"totals,omitempty"`
+		Items      []any            `json:"items"`
+		NextCursor string           `json:"next_cursor,omitempty"`
+		Totals     any              `json:"totals,omitempty"`
+		Drill      []*reports.Drill `json:"drill,omitempty"`  // per row, null where the row has no target
+		Checks     []reports.Check  `json:"checks,omitempty"` // first page only
 	}
 	sales_CommissionPage struct {
 		sales.CommissionReport

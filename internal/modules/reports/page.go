@@ -18,6 +18,13 @@ type Page[T any] struct {
 	Items      []T    `json:"items"`
 	NextCursor string `json:"next_cursor,omitempty"`
 	Totals     any    `json:"totals,omitempty"`
+	// Drill holds the drill target of each row of a catalog report run, by position: Drill[i]
+	// belongs to Items[i] and is null when that row leads nowhere (doc 13 §1.6). Absent when no
+	// row has one.
+	Drill []*Drill `json:"drill,omitempty"`
+	// Checks are the reconciliation checks of a catalog report run (doc 13 §4), first page only. A
+	// failed check has ok=false and is never left out: the viewer shows it as a red banner.
+	Checks []Check `json:"checks,omitempty"`
 }
 
 // PageReq asks for one page: Cursor is the NextCursor of the previous page ("" for the first).

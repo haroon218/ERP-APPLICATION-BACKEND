@@ -217,12 +217,12 @@ func TestPurchaseReports(t *testing.T) {
 	if len(bt.Checks) != 1 || bt.Checks[0].OK {
 		t.Fatalf("GRNI check after the wrong posting %+v", bt.Checks)
 	}
-	eq(t, "GRNI ledger", bt.Checks[0].Ledger, "1900")
+	eq(t, "GRNI ledger", bt.Checks[0].Expected, "1900")
 	eq(t, "GRNI difference", bt.Checks[0].Difference, "100")
 	vt = must(s.StockValuation(f.Ctx, ValuationFilter{AsOf: testkit.Day(31)}, PageReq{})).Totals.(ValuationTotals)
 	if len(vt.Checks) != 1 || vt.Checks[0].OK {
 		t.Fatalf("valuation check after the wrong posting %+v", vt.Checks)
 	}
-	eq(t, "inventory ledger", vt.Checks[0].Ledger, "7120")
+	eq(t, "inventory ledger", vt.Checks[0].Expected, "7120")
 	eq(t, "stock difference", vt.Checks[0].Difference, "100")
 }

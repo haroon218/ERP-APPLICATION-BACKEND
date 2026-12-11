@@ -15,21 +15,22 @@ import (
 // Shared pieces of the list reports: the keyset page runner, the common cursors and the
 // reconciliation checks shown in report footers.
 
-// Check is a reconciliation check of a report footer (doc 13 §4): a figure of the report that must
-// equal a general ledger balance. A failed check is returned with ok=false and never left out, so
-// the screen can show its red banner.
+// Check is a reconciliation check of a report footer (doc 13 §4): a figure of the report (Actual)
+// that must equal another figure, usually a general ledger balance (Expected). Difference is
+// Actual − Expected. A failed check is returned with ok=false and never left out, so the screen
+// can show its red banner.
 type Check struct {
 	Name       string      `json:"name"`
 	OK         bool        `json:"ok"`
-	Report     dec.Decimal `json:"report"`
-	Ledger     dec.Decimal `json:"ledger"`
+	Expected   dec.Decimal `json:"expected"`
+	Actual     dec.Decimal `json:"actual"`
 	Difference dec.Decimal `json:"difference"`
 	Message    string      `json:"message"`
 }
 
 func newCheck(name, what string, report, ledger dec.Decimal) Check {
 	diff := report.Sub(ledger)
-	c := Check{Name: name, OK: diff.IsZero(), Report: report, Ledger: ledger, Difference: diff}
+	c := Check{Name: name, OK: diff.IsZero(), Actual: report, Expected: ledger, Difference: diff}
 	if c.OK {
 		c.Message = what + " agrees with the general ledger."
 	} else {

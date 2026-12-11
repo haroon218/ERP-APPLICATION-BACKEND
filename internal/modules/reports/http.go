@@ -32,7 +32,16 @@ func Mount(r chi.Router, d httpx.Deps) {
 	alias := chi.NewRouter()
 	alias.Use(auth.RequireCompany)
 	alias.With(auth.Require(PermExec)).Get("/owner", s.handleDashboard)
+	s.mountRoleDashboards(alias, "")
 	r.Mount("/dashboards", alias)
+}
+
+// mountRoleDashboards adds the cashier, storekeeper and accountant dashboards (role_dashboards.go)
+// to a dashboards router, each behind the report permission of its role.
+func (s *Service) mountRoleDashboards(r chi.Router, prefix string) {
+	r.With(auth.Require(PermPOS)).Get(prefix+"/cashier", s.handleCashierDashboard)
+	r.With(auth.Require(PermInventory)).Get(prefix+"/storekeeper", s.handleStorekeeperDashboard)
+	r.With(auth.Require(PermAcct)).Get(prefix+"/accountant", s.handleAccountantDashboard)
 }
 
 // Routes returns the /reports router.
@@ -41,6 +50,7 @@ func (s *Service) Routes() chi.Router {
 	r.Use(auth.RequireCompany)
 
 	r.With(auth.Require(PermExec)).Get("/dashboards/owner", s.handleDashboard)
+	s.mountRoleDashboards(r, "/dashboards")
 	r.With(auth.Require(PermInventory)).Get("/items/{id}/story", s.handleItemStory)
 	r.Get("/catalog", func(w http.ResponseWriter, r *http.Request) { httpx.JSON(w, http.StatusOK, Catalog(r.Context())) })
 
@@ -78,6 +88,9 @@ func (s *Service) Routes() chi.Router {
 	// Saved views and consolidated (multi-company) reports.
 	s.mountViews(r)
 	s.mountConsolidated(r)
+
+	// One report's definition (filters, groupings, drill-down, checks). Static paths above win.
+	r.Get("/{report}", s.handleDefinition)
 	return r
 }
 
