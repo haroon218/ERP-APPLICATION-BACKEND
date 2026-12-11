@@ -208,6 +208,12 @@ type Report struct {
 	CountedCash  *dec.Decimal `json:"counted_cash,omitempty"`
 	Variance     *dec.Decimal `json:"variance,omitempty"`
 	HeldCarts    int          `json:"held_carts"`
+	// DrawerOpens counts no-sale drawer openings.
+	DrawerOpens int `json:"drawer_opens"`
+	// A Z report reissued after receipts that arrived late through offline sync (docs/10 §8.3).
+	Revised      bool `json:"revised,omitempty"`
+	Revision     int  `json:"revision,omitempty"`
+	LateReceipts int  `json:"late_receipts,omitempty"`
 }
 
 // report builds the figures of a shift from the sales ledger. Receipts are sales.invoices rows with
@@ -310,6 +316,9 @@ func report(ctx context.Context, tx pgx.Tx, sh Shift, kind string) (Report, erro
 		return r, err
 	}
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM pos.held_carts WHERE terminal_id = $1 AND status = 'held'`, sh.TerminalID).Scan(&r.HeldCarts); err != nil {
+		return r, err
+	}
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM pos.drawer_opens WHERE shift_id = $1`, sh.ID).Scan(&r.DrawerOpens); err != nil {
 		return r, err
 	}
 	r.ExpectedCash = r.OpeningFloat.Add(r.CashSales).Sub(r.CashRefunds).Add(r.CashIn).Sub(r.CashOut).Sub(r.Drops)

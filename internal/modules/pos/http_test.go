@@ -143,3 +143,68 @@ func TestHTTPSmoke(t *testing.T) {
 	noCompany := client{t: t, h: h, ctx: tenancy.WithIdentity(context.Background(), tenancy.Identity{TenantID: f.TenantID, UserID: f.UserID})}
 	noCompany.do("GET", "/terminals", nil, http.StatusUnprocessableEntity, nil)
 }
+
+// The review queue and the override routes over HTTP.
+func TestHTTPQueueAndOverrides(t *testing.T) {
+	sh := newShop(t)
+	f := sh.f
+	h := sh.s.Routes()
+	owner := client{t: t, h: h, ctx: context.WithoutCancel(f.Ctx)}
+	shift := sh.open(t, "500")
+	cid, cctx := sh.cashier(t, pos.PermSaleCreate)
+	cashier := client{t: t, h: h, ctx: cctx}
+	nobody := client{t: t, h: h, ctx: tenancy.WithIdentity(context.Background(), tenancy.Identity{TenantID: f.TenantID, CompanyID: f.CompanyID,
+		UserID: f.UserID, Permissions: map[string]bool{}})}
+
+	var res pos.SyncResult
+	cashier.do("POST", "/sync", map[string]any{"shift_id": shift.ID, "sales": []json.RawMessage{
+		offlineSale(uuid.Must(uuid.NewV7()), uuid.Nil, "", []line{{"item_id": sh.shampoo.ID, "qty": "1", "unit_price": "300"}}, line{"method": "cash"})}},
+		http.StatusOK, &res)
+	if res.WithConflicts != 1 || res.Results[0].Status != "accepted_with_conflict" {
+		t.Fatalf("sync %+v", res)
+	}
+
+	nobody.do("GET", "/sync/conflicts", nil, http.StatusForbidden, nil)
+	var page struct {
+		Items      []pos.Conflict
+		NextCursor string `json:"next_cursor"`
+	}
+	owner.do("GET", "/sync/conflicts?status=open&limit=10", nil, http.StatusOK, &page)
+	if len(page.Items) != 1 || page.Items[0].Code != pos.ConflictPriceChanged || page.NextCursor != "" {
+		t.Fatalf("queue %+v", page)
+	}
+	owner.do("GET", "/sync/conflicts?status=bogus", nil, http.StatusUnprocessableEntity, nil)
+	cid0 := page.Items[0].ID.String()
+	cashier.do("POST", "/sync/conflicts/"+cid0+"/resolve", map[string]any{"action": "accept"}, http.StatusForbidden, nil)
+	owner.do("POST", "/sync/conflicts/"+cid0+"/resolve", map[string]any{"action": "maybe"}, http.StatusUnprocessableEntity, nil)
+	var rr pos.ResolveResult
+	owner.do("POST", "/sync/conflicts/"+cid0+"/resolve", map[string]any{"action": "accept", "note": "ok"}, http.StatusOK, &rr)
+	if rr.Conflict.Resolution != "accepted" {
+		t.Errorf("resolved %+v", rr.Conflict)
+	}
+	owner.do("GET", "/sync/conflicts", nil, http.StatusOK, &page)
+	if len(page.Items) != 0 {
+		t.Errorf("open entries after resolving: %d", len(page.Items))
+	}
+
+	// Drawer: a cashier is told what to ask the supervisor for, then opens it with the token.
+	m := cashier.do("POST", "/shifts/"+shift.ID.String()+"/drawer-open", map[string]any{"reason": "no sale"}, http.StatusForbidden, nil)
+	if m["code"] != "override_required" {
+		t.Errorf("drawer refusal %v", m)
+	}
+	if fl, _ := m["fields"].(map[string]any); fl["override_action"] != pos.PermDrawerOpen {
+		t.Errorf("drawer refusal fields %v", m["fields"])
+	}
+	cashier.do("POST", "/shifts/"+shift.ID.String()+"/drawer-open", map[string]any{"reason": "no sale",
+		"override_token": sh.approve(t, cid, pos.PermDrawerOpen, uuid.Nil, "0")}, http.StatusCreated, nil)
+	nobody.do("POST", "/shifts/"+shift.ID.String()+"/drawer-open", map[string]any{"reason": "no sale"}, http.StatusForbidden, nil)
+
+	// Void through the route with the cashier's token.
+	var sale pos.SaleResult
+	cashier.do("POST", "/sales", map[string]any{"shift_id": shift.ID, "lines": []map[string]any{{"item_id": sh.shampoo.ID, "qty": "1"}},
+		"tenders": []map[string]any{{"method": "cash"}}}, http.StatusCreated, &sale)
+	cashier.do("POST", "/receipts/"+sale.ID.String()+"/void", map[string]any{"reason": "wrong"}, http.StatusForbidden, nil)
+	cashier.do("POST", "/receipts/"+sale.ID.String()+"/void", map[string]any{"reason": "wrong",
+		"override_token": sh.approve(t, cid, pos.PermSaleVoid, sale.ID, "320")}, http.StatusOK, nil)
+	f.AssertInvariants()
+}

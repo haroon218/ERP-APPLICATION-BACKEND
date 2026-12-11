@@ -20,6 +20,7 @@ import (
 
 	"github.com/erp/erp/internal/modules/sales"
 	"github.com/erp/erp/internal/platform/audit"
+	"github.com/erp/erp/internal/platform/auth"
 	"github.com/erp/erp/internal/platform/events"
 	"github.com/erp/erp/internal/platform/tenancy"
 	"github.com/erp/erp/internal/shared/apperr"
@@ -39,6 +40,11 @@ const (
 	PermApproveVariance  = "pos.shift.approve_variance"
 	PermCashMove         = "pos.cash.move"
 	PermRegisterManage   = "pos.register.manage"
+	// PermDrawerOpen opens the drawer without a sale (docs/10 lists it as pos.drawer.no_sale; the catalog
+	// calls it pos.drawer.open).
+	PermDrawerOpen = "pos.drawer.open"
+	// PermConflictResolve works the offline-sync review queue: the supervisors who approve overrides.
+	PermConflictResolve = auth.PermOverrideGrant
 )
 
 // Source types written on journals, audit rows and events.
@@ -49,6 +55,8 @@ const (
 	SrcHeldCart     = "pos.held_cart"
 	SrcSyncBatch    = "pos.sync_batch"
 	SrcReceipt      = "pos.receipt"
+	SrcSyncConflict = "pos.sync_conflict"
+	SrcDrawerOpen   = "pos.drawer_open"
 )
 
 // Events emitted to the outbox.
@@ -64,6 +72,9 @@ const (
 	EventReturnTaken    = "pos.return.taken"
 	EventSyncReceived   = "pos.sync.received"
 	EventReceiptRecords = "pos.receipt.recorded"
+	EventSyncConflict   = "pos.sync.conflict"
+	EventConflictClosed = "pos.sync.conflict_resolved"
+	EventDrawerOpened   = "pos.drawer.opened"
 )
 
 // Service exposes the POS use cases.

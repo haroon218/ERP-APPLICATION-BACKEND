@@ -413,10 +413,19 @@ func TestOfflineSync(t *testing.T) {
 	// A receipt for a shift closed in the meantime is still taken, and flagged.
 	must(sh.s.CloseShift(f.Ctx, pos.CloseShiftInput{ShiftID: shift.ID, Denominations: []pos.Denomination{{Value: d("2000"), Count: 1}, {Value: d("640"), Count: 1}, {Value: d("320"), Count: 1}}}))
 	late := must(sh.s.Sync(f.Ctx, pos.SyncInput{ShiftID: shift.ID, Sales: []json.RawMessage{raw(sale(ids.New(), sh.shampoo.ID, "1", "320"))}}))
-	if late.Accepted != 1 || len(late.Results[0].Warnings) == 0 || late.Results[0].Warnings[len(late.Results[0].Warnings)-1] != "shift_closed" {
+	if late.Accepted != 1 || late.WithConflicts != 1 || late.Results[0].Status != "accepted_with_conflict" ||
+		len(late.Results[0].Conflicts) != 1 || late.Results[0].Conflicts[0].Code != pos.ConflictShiftClosed {
 		t.Errorf("late receipt %+v", late.Results)
 	}
 	f.AssertInvariants()
+	// The Z report is reissued as revised; the count and variance of the close stay.
+	z := must(sh.s.ZReport(f.Ctx, shift.ID))
+	if !z.Revised || z.Revision != 1 || z.LateReceipts != 1 || z.Receipts != 3 {
+		t.Errorf("revised z: revised %v revision %d late %d receipts %d", z.Revised, z.Revision, z.LateReceipts, z.Receipts)
+	}
+	eq(t, "revised z expected cash", z.ExpectedCash, "3280")
+	eq(t, "revised z counted", *z.CountedCash, "2960")
+	eq(t, "revised z variance", *z.Variance, "0")
 
 	_, err := sh.s.Sync(f.Ctx, pos.SyncInput{ShiftID: shift.ID})
 	wantCode(t, err, "no_sales")

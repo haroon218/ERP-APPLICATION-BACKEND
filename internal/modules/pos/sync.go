@@ -21,8 +21,8 @@ import (
 const MaxSyncBatch = 50
 
 // SyncInput is a batch of receipts rung up while the register was offline (or one receipt sent
-// online). Each receipt is a SaleInput with its client_uuid and offline_at; shift_id defaults to
-// the batch's shift.
+// online). Each receipt is a SaleInput with its client_uuid and, when it was rung up offline, its
+// offline_at; shift_id defaults to the batch's shift.
 type SyncInput struct {
 	TerminalID uuid.UUID         `json:"terminal_id"`
 	ShiftID    uuid.UUID         `json:"shift_id"`
@@ -36,35 +36,55 @@ type SyncError struct {
 	Detail string `json:"detail"`
 }
 
+// Per-receipt sync statuses (docs/10 §8.2).
+const (
+	SyncAccepted     = "accepted"
+	SyncWithConflict = "accepted_with_conflict" // posted as rung up; the conflicts wait for review
+	SyncDuplicate    = "duplicate"              // already posted: the first result is returned
+	SyncHeld         = "held"                   // kept, not posted yet: a supervisor posts it from the queue
+	SyncFailed       = "failed"                 // could not be read or posted; kept with its payload
+)
+
 // SyncItemResult is what happened to one receipt.
 type SyncItemResult struct {
 	Seq        int         `json:"seq"`
 	ClientUUID uuid.UUID   `json:"client_uuid"`
-	Status     string      `json:"status"` // accepted, duplicate, failed
+	Status     string      `json:"status"`
 	InvoiceID  *uuid.UUID  `json:"invoice_id,omitempty"`
 	DocNo      string      `json:"doc_no,omitempty"`
 	Total      dec.Decimal `json:"total"`
 	ChangeDue  dec.Decimal `json:"change_due"`
 	Warnings   []string    `json:"warnings,omitempty"`
+	Conflicts  []Conflict  `json:"conflicts,omitempty"`
 	Error      *SyncError  `json:"error,omitempty"`
 }
 
-// SyncResult is the outcome of a batch.
+// SyncResult is the outcome of a batch. Accepted includes the receipts accepted with conflicts.
 type SyncResult struct {
-	BatchID    uuid.UUID        `json:"batch_id"`
-	Accepted   int              `json:"accepted"`
-	Duplicates int              `json:"duplicates"`
-	Failed     int              `json:"failed"`
-	Results    []SyncItemResult `json:"results"`
+	BatchID       uuid.UUID        `json:"batch_id"`
+	Accepted      int              `json:"accepted"`
+	WithConflicts int              `json:"with_conflicts"`
+	Duplicates    int              `json:"duplicates"`
+	Held          int              `json:"held"`
+	Failed        int              `json:"failed"`
+	Results       []SyncItemResult `json:"results"`
 }
 
 // Sync posts a batch of receipts. The batch is stored first; then each receipt posts in its own
-// transaction, so one bad receipt does not hold up the others. A receipt that already posted (same
-// client_uuid) comes back as "duplicate" with its stored result. A receipt that fails is kept in
-// pos.sync_items with its payload and the error, so nothing the register sent is lost; sending it
-// again after the cause is fixed posts it and marks the failed row resolved. A receipt for a shift
-// that has meanwhile been closed is still taken (the goods and money have changed hands) and flagged
-// "shift_closed".
+// transaction, so one bad receipt does not hold up the others.
+//
+//   - A receipt that already posted (same client_uuid) comes back as "duplicate" with its stored
+//     result and conflicts.
+//   - A receipt rung up offline (offline_at set) is never refused for a rule it broke at the counter
+//     (docs/10 §8.3): it posts as rung up, comes back "accepted_with_conflict", and each break is
+//     queued in pos.sync_conflicts for a supervisor (GET /pos/sync/conflicts).
+//   - When the stock policy is "block" and the receipt would take stock below zero it cannot post:
+//     it is "held" in the queue with its payload and posts when it is sent again after the stock
+//     is there, or when a supervisor posts it from the queue.
+//   - A receipt that cannot be read or posted at all is "failed", kept in pos.sync_items with its
+//     payload and the error (GET /pos/sync/failed); sending it again after the fix posts it.
+//
+// A receipt that lands in a shift closed meanwhile reissues that shift's Z report as revised.
 func (s *Service) Sync(ctx context.Context, in SyncInput) (SyncResult, error) {
 	out := SyncResult{Results: []SyncItemResult{}}
 	if len(in.Sales) == 0 {
@@ -102,6 +122,7 @@ func (s *Service) Sync(ctx context.Context, in SyncInput) (SyncResult, error) {
 		return out, err
 	}
 
+	revise := map[uuid.UUID]bool{} // closed shifts that took late receipts
 	for i, raw := range in.Sales {
 		seq := i + 1
 		item := SyncItemResult{Seq: seq}
@@ -109,17 +130,18 @@ func (s *Service) Sync(ctx context.Context, in SyncInput) (SyncResult, error) {
 		jd := json.NewDecoder(bytes.NewReader(raw))
 		jd.DisallowUnknownFields()
 		if err := jd.Decode(&sale); err != nil {
-			item.Status, item.Error = "failed", &SyncError{Code: "bad_payload", Detail: "the receipt could not be read: " + err.Error()}
+			item.Status, item.Error = SyncFailed, &SyncError{Code: "bad_payload", Detail: "the receipt could not be read: " + err.Error()}
 		} else {
 			item.ClientUUID = sale.ClientUUID
 			if sale.ShiftID == uuid.Nil {
 				sale.ShiftID = in.ShiftID
 			}
 			if sale.ClientUUID == uuid.Nil {
-				item.Status, item.Error = "failed", &SyncError{Code: "client_uuid_required", Detail: "an offline receipt needs its client_uuid"}
+				item.Status, item.Error = SyncFailed, &SyncError{Code: "client_uuid_required", Detail: "an offline receipt needs its client_uuid"}
 			}
 		}
-		stored := (*SyncError)(nil) // what is kept for the supervisor when it differs from what the register is told
+		var stored *SyncError // what is kept for the supervisor when it differs from what the register is told
+		var held *heldError
 		if item.Status == "" {
 			err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 				res, err := s.sellTx(ctx, tx, sale, sellOpts{offline: true})
@@ -128,49 +150,115 @@ func (s *Service) Sync(ctx context.Context, in SyncInput) (SyncResult, error) {
 				}
 				item.Status, item.InvoiceID, item.DocNo, item.Total, item.ChangeDue, item.Warnings =
 					res.Status, &res.ID, res.DocNo, res.Total, res.ChangeDue, res.Warnings
-				if err := insertSyncItem(ctx, tx, id, out.BatchID, seq, sale, raw, item.Status, &res.ID, nil); err != nil {
+				syncItemID := ids.New()
+				if res.Status == SyncDuplicate {
+					if err := insertSyncItem(ctx, tx, id, syncItemID, out.BatchID, seq, sale, raw, SyncDuplicate, &res.ID, nil); err != nil {
+						return err
+					}
+					item.Conflicts, err = receiptConflicts(ctx, tx, id.CompanyID, sale.ClientUUID)
 					return err
 				}
-				// An earlier failed attempt of this receipt is now resolved.
-				_, err = tx.Exec(ctx, `UPDATE pos.sync_items SET status = 'resolved' WHERE company_id = $1 AND client_uuid = $2 AND status = 'failed'`,
-					id.CompanyID, sale.ClientUUID)
-				return err
+				if err := insertSyncItem(ctx, tx, id, syncItemID, out.BatchID, seq, sale, raw, SyncAccepted, &res.ID, nil); err != nil {
+					return err
+				}
+				// Earlier failed or held attempts of this receipt are now resolved, and so are the
+				// entries a held attempt left in the queue.
+				if _, err := tx.Exec(ctx, `
+					UPDATE pos.sync_items SET status = 'resolved', invoice_id = CASE WHEN status = 'held' THEN $3 ELSE invoice_id END
+					WHERE company_id = $1 AND client_uuid = $2 AND status IN ('failed', 'held')`, id.CompanyID, sale.ClientUUID, res.ID); err != nil {
+					return err
+				}
+				if _, err := tx.Exec(ctx, `
+					UPDATE pos.sync_conflicts SET status = 'resolved', resolution = 'posted', resolution_note = 'posted when the register sent it again',
+						resolved_at = now(), resolved_by = $3, invoice_id = $4
+					WHERE company_id = $1 AND client_uuid = $2 AND status = 'open' AND invoice_id IS NULL`,
+					id.CompanyID, sale.ClientUUID, nullUUID(id.UserID), res.ID); err != nil {
+					return err
+				}
+				if err := insertConflicts(ctx, tx, id, syncItemID, res.TerminalID, res.ShiftID, sale.ClientUUID, &res.ID, res.Conflicts); err != nil {
+					return err
+				}
+				item.Conflicts = res.Conflicts
+				if len(res.Conflicts) > 0 {
+					item.Status = SyncWithConflict
+				}
+				for _, c := range res.Conflicts {
+					if c.Code == ConflictShiftClosed {
+						revise[res.ShiftID] = true
+					}
+				}
+				return nil
 			})
 			if err != nil {
-				item.Status, item.InvoiceID = "failed", nil
-				item.Error, stored = syncError(err)
-				item.DocNo, item.Total, item.ChangeDue, item.Warnings = "", dec.Zero, dec.Zero, nil
+				item.InvoiceID, item.DocNo, item.Total, item.ChangeDue, item.Warnings, item.Conflicts = nil, "", dec.Zero, dec.Zero, nil, nil
+				if errors.As(err, &held) {
+					item.Status = SyncHeld
+				} else {
+					item.Status = SyncFailed
+					item.Error, stored = syncError(err)
+				}
 			}
 		}
-		if item.Status == "failed" {
+		switch item.Status {
+		case SyncHeld:
+			if err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
+				syncItemID := ids.New()
+				detail, _ := held.conflict.Details["detail"].(string)
+				e := &SyncError{Code: "insufficient_stock", Detail: detail}
+				if err := insertSyncItem(ctx, tx, id, syncItemID, out.BatchID, seq, sale, raw, SyncHeld, nil, e); err != nil {
+					return err
+				}
+				if err := insertConflicts(ctx, tx, id, syncItemID, held.terminalID, held.shiftID, sale.ClientUUID, nil, []Conflict{held.conflict}); err != nil {
+					return err
+				}
+				var err error
+				item.Conflicts, err = queryConflicts(ctx, tx, `WHERE c.company_id = $1 AND c.client_uuid = $2 AND c.status = 'open' ORDER BY c.created_at, c.id`,
+					id.CompanyID, sale.ClientUUID)
+				return err
+			}); err != nil {
+				return out, err
+			}
+			out.Held++
+		case SyncFailed:
 			if stored == nil {
 				stored = item.Error
 			}
 			if err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
-				return insertSyncItem(ctx, tx, id, out.BatchID, seq, sale, raw, "failed", nil, stored)
+				return insertSyncItem(ctx, tx, id, ids.New(), out.BatchID, seq, sale, raw, SyncFailed, nil, stored)
 			}); err != nil {
 				return out, err
 			}
 			out.Failed++
-		} else if item.Status == "duplicate" {
+		case SyncDuplicate:
 			out.Duplicates++
-		} else {
+		case SyncWithConflict:
+			out.Accepted++
+			out.WithConflicts++
+		default:
 			out.Accepted++
 		}
 		out.Results = append(out.Results, item)
 	}
 
 	err = tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `UPDATE pos.sync_batches SET accepted = $2, duplicates = $3, failed = $4 WHERE id = $1`,
-			out.BatchID, out.Accepted, out.Duplicates, out.Failed); err != nil {
+		if _, err := tx.Exec(ctx, `UPDATE pos.sync_batches SET accepted = $2, duplicates = $3, failed = $4, held = $5, conflicts = $6 WHERE id = $1`,
+			out.BatchID, out.Accepted, out.Duplicates, out.Failed, out.Held, out.WithConflicts); err != nil {
 			return err
 		}
 		return record(ctx, tx, SrcSyncBatch, out.BatchID, audit.ActionPost, EventSyncReceived, map[string]any{
-			"batch_id": out.BatchID, "terminal_id": in.TerminalID, "shift_id": in.ShiftID, "device_id": in.DeviceID,
-			"total": len(in.Sales), "accepted": out.Accepted, "duplicates": out.Duplicates, "failed": out.Failed,
+			"batch_id": out.BatchID, "terminal_id": in.TerminalID, "shift_id": in.ShiftID, "device_id": in.DeviceID, "total": len(in.Sales),
+			"accepted": out.Accepted, "with_conflicts": out.WithConflicts, "duplicates": out.Duplicates, "held": out.Held, "failed": out.Failed,
 		})
 	})
-	return out, err
+	if err != nil {
+		return out, err
+	}
+	for shiftID := range revise {
+		if err := s.reviseZ(ctx, shiftID); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
 }
 
 // syncError turns a posting error into what the register is told and what is stored for the
@@ -188,7 +276,7 @@ func syncError(err error) (shown, stored *SyncError) {
 	return &SyncError{Code: "internal", Detail: "the receipt could not be posted; it is kept for a supervisor"}, &SyncError{Code: "internal", Detail: err.Error()}
 }
 
-func insertSyncItem(ctx context.Context, tx pgx.Tx, id tenancy.Identity, batchID uuid.UUID, seq int, sale SaleInput, raw json.RawMessage,
+func insertSyncItem(ctx context.Context, tx pgx.Tx, id tenancy.Identity, syncItemID, batchID uuid.UUID, seq int, sale SaleInput, raw json.RawMessage,
 	status string, invoiceID *uuid.UUID, e *SyncError) error {
 	payload := []byte(raw)
 	if !json.Valid(payload) {
@@ -202,7 +290,7 @@ func insertSyncItem(ctx context.Context, tx pgx.Tx, id tenancy.Identity, batchID
 	_, err := tx.Exec(ctx, `
 		INSERT INTO pos.sync_items (id, tenant_id, company_id, batch_id, seq, client_uuid, offline_at, payload, status, invoice_id, error_code, error_detail)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-		ids.New(), id.TenantID, id.CompanyID, batchID, seq, nullUUID(sale.ClientUUID), sale.OfflineAt, payload, status, invoiceID, code, detail)
+		syncItemID, id.TenantID, id.CompanyID, batchID, seq, nullUUID(sale.ClientUUID), sale.OfflineAt, payload, status, invoiceID, code, detail)
 	return err
 }
 

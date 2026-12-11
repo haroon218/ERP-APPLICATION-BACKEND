@@ -3,6 +3,7 @@ package pos
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"github.com/google/uuid"
@@ -113,8 +114,18 @@ type SaleInput struct {
 	OverrideCredit bool             `json:"override_credit"`
 	Notes          string           `json:"notes"`
 	// ClientUUID is the receipt id made by the register; the same id posts once (offline replay).
-	ClientUUID uuid.UUID  `json:"client_uuid"`
-	OfflineAt  *time.Time `json:"offline_at"`
+	ClientUUID uuid.UUID `json:"client_uuid"`
+	// OfflineAt is when the receipt was rung up with the register offline. Sent through /pos/sync,
+	// such a receipt is posted as it was rung up and its rule breaks go to the review queue.
+	OfflineAt *time.Time `json:"offline_at"`
+	// Overrides are supervisor approvals (docs/15 "POS PIN override") by action, for a cashier who
+	// lacks the permission. Each token is bound to this receipt's client_uuid and to an amount:
+	//
+	//	pos.discount.override   the sum of the line discounts over the register's limit
+	//	                        (every discount, when the cashier may give none)
+	//	sales.price.override    the value, at the entered prices, of the lines whose entered price
+	//	sales.price.below_min   is not the list price (below_min when one is under the item minimum)
+	Overrides map[string]string `json:"overrides"`
 }
 
 // SaleResult is the posted receipt with the cash received and the change.
@@ -126,10 +137,12 @@ type SaleResult struct {
 	ChangeDue    dec.Decimal `json:"change_due"`
 	// Status is "accepted", or "duplicate" when ClientUUID was already posted.
 	Status string `json:"status"`
+	// Conflicts are the rules an offline receipt broke (queued for review).
+	Conflicts []Conflict `json:"conflicts,omitempty"`
 }
 
 type sellOpts struct {
-	offline bool // offline sync: a closed shift still takes the receipt, flagged "shift_closed"
+	offline bool // the receipt came through /pos/sync
 }
 
 // Sell posts a receipt in one transaction.
@@ -145,6 +158,15 @@ func (s *Service) Sell(ctx context.Context, in SaleInput) (SaleResult, error) {
 
 func isCash(method string) bool { return method == "cash" || method == "" }
 
+// sellTx posts one receipt inside tx.
+//
+// A receipt sent through /pos/sync with offline_at is "lenient" (docs/10 §8.3): it already happened
+// at the counter, so it is posted as it was rung up. A closed shift, a date in a closed period (moved
+// to the first open date), an inactive item, a changed price, a discount over the cashier's limit
+// and a customer over the credit limit do not stop it; each is returned as a Conflict for the review
+// queue. Stock that the "block" policy will not let go negative holds the receipt (heldError).
+// Every other receipt follows the rules, with a supervisor's override token where a permission is
+// missing.
 func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellOpts) (SaleResult, error) {
 	var out SaleResult
 	id, err := who(ctx)
@@ -154,6 +176,7 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 	if in.ShiftID == uuid.Nil {
 		return out, apperr.Validation("shift_required", "a receipt belongs to an open shift")
 	}
+	lenient := opt.offline && in.OfflineAt != nil
 
 	// Replay: the same receipt id returns what was posted the first time.
 	if in.ClientUUID != uuid.Nil {
@@ -171,12 +194,12 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 	if err != nil {
 		return out, err
 	}
-	var warnings []string
+	var conflicts []Conflict
 	if sh.Status != "open" {
-		if !opt.offline {
+		if !lenient {
 			return out, requireOpen(sh)
 		}
-		warnings = append(warnings, "shift_closed")
+		conflicts = append(conflicts, newConflict(ConflictShiftClosed, 0, uuid.Nil, map[string]any{"shift_no": sh.ShiftNo, "closed_at": sh.ClosedAt}))
 	}
 	var warehouseID uuid.UUID
 	var maxDisc *dec.Decimal
@@ -212,14 +235,110 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 		nonCashSum = nonCashSum.Add(amt)
 	}
 
-	date := in.Date
-	if date == "" {
-		date = sh.BusinessDate.Format("2006-01-02")
+	// Date: the shift's business date unless the receipt carries its own. A date in a closed
+	// accounting period moves to the first open date for an offline receipt; online it is refused.
+	date := sh.BusinessDate
+	if in.Date != "" {
+		if date, err = parseDate(in.Date); err != nil {
+			return out, err
+		}
 	}
+	postDate, moved, err := firstOpenDate(ctx, tx, id.CompanyID, date)
+	if err != nil {
+		return out, err
+	}
+	var offlineDate *string
+	if moved {
+		if !lenient {
+			return out, apperr.Conflict("period_closed", "%s is in a closed accounting period", date.Format("2006-01-02"))
+		}
+		od := date.Format("2006-01-02")
+		offlineDate = &od
+		conflicts = append(conflicts, newConflict(ConflictPeriodClosed, 0, uuid.Nil, map[string]any{
+			"offline_date": od, "posted_date": postDate.Format("2006-01-02")}))
+	}
+
+	// Rules checked before posting. grants are the sales permissions the receipt posts with: an
+	// offline receipt gets the ones it may already have broken, an online one those a supervisor
+	// approved.
+	var grants []string
+	var approvals []auth.Override
+	if lenient {
+		grants = append(grants, offlinePerms...)
+		blocked, err := blockedItems(ctx, tx, in.Lines)
+		if err != nil {
+			return out, err
+		}
+		conflicts = append(conflicts, blocked...)
+	}
+	if lenient || !can(ctx, sales.PermPriceOverride) || !can(ctx, sales.PermPriceBelowMin) {
+		prices, err := priceChanges(ctx, tx, id.CompanyID, in.CustomerID, postDate, in.Lines)
+		if err != nil {
+			return out, err
+		}
+		needBelow, needChange, value := false, false, dec.Zero
+		for _, p := range prices {
+			if lenient {
+				d := map[string]any{"charged": p.charged.String(), "server_price": p.list.String(), "below_min": p.belowMin}
+				if p.minPrice != nil {
+					d["min_price"] = p.minPrice.String()
+				}
+				conflicts = append(conflicts, newConflict(ConflictPriceChanged, p.lineNo, p.itemID, d))
+				continue
+			}
+			needBelow = needBelow || (p.belowMin && !can(ctx, sales.PermPriceBelowMin))
+			needChange = needChange || (p.changed && !can(ctx, sales.PermPriceOverride))
+			value = value.Add(p.value)
+		}
+		if needBelow || needChange {
+			action := sales.PermPriceOverride
+			if needBelow {
+				action = sales.PermPriceBelowMin
+			}
+			o, err := useOverride(ctx, tx, in.Overrides, action, in.ClientUUID, value, "price_override_required",
+				"an entered price is not the list price: a supervisor must approve it")
+			if err != nil {
+				return out, err
+			}
+			approvals = append(approvals, o)
+			grants = append(grants, sales.PermPriceOverride, sales.PermPriceBelowMin)
+		}
+	}
+	noDiscountRight := !can(ctx, sales.PermDiscountApply)
+	selfApproved := can(ctx, PermDiscountOverride)
+	if noDiscountRight && !lenient {
+		for i, l := range in.Lines {
+			if l.IsFree {
+				return out, apperr.Forbidden("forbidden", "line %d: a free item needs the permission %q", i+1, sales.PermDiscountApply)
+			}
+			if l.Discount.IsPositive() {
+				// Every discount is over this cashier's limit: approved below by their own
+				// pos.discount.override or by a supervisor's token.
+				grants = append(grants, sales.PermDiscountApply)
+				break
+			}
+		}
+	}
+	sellCtx := withPerms(ctx, grants...)
+
 	base := sales.SaleInput{
 		CompanyID: id.CompanyID, Kind: "pos", CustomerID: in.CustomerID, WarehouseID: warehouseID, SalespersonID: in.SalespersonID,
-		ShiftID: sh.ID, DocDate: date, DueDateStr: in.DueDate, Lines: in.Lines, OverrideCredit: in.OverrideCredit, Notes: in.Notes,
+		ShiftID: sh.ID, DocDate: postDate.Format("2006-01-02"), DueDateStr: in.DueDate, Lines: in.Lines,
+		OverrideCredit: in.OverrideCredit || (lenient && in.CustomerID != uuid.Nil), Notes: in.Notes,
 		ClientUUID: in.ClientUUID, OfflineAt: in.OfflineAt,
+	}
+	post := func(t pgx.Tx, si sales.SaleInput) (sales.SaleResult, error) {
+		r, err := s.Sales.CreateSaleTx(sellCtx, t, si)
+		if err != nil && lenient && apperr.Code(err) == "insufficient_stock" {
+			detail := err.Error()
+			var ae *apperr.Error
+			if errors.As(err, &ae) {
+				detail = ae.Detail
+			}
+			return r, &heldError{cause: err, shiftID: sh.ID, terminalID: sh.TerminalID,
+				conflict: newConflict(ConflictNegativeStock, 0, uuid.Nil, map[string]any{"policy": "block", "detail": detail})}
+		}
+		return r, err
 	}
 	// A cash tender of zero tells the sales module to take whatever is still due.
 	withCashRest := append(append([]sales.Tender{}, nonCash...), sales.Tender{Method: "cash"})
@@ -229,7 +348,7 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 	switch {
 	case exactCash:
 		base.Payments = withCashRest
-		if res, err = s.Sales.CreateSaleTx(ctx, tx, base); err != nil {
+		if res, err = post(tx, base); err != nil {
 			return out, err
 		}
 		cashUsed = res.Total.Sub(nonCashSum)
@@ -241,13 +360,13 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 		}
 	case !cashReceived.IsPositive():
 		base.Payments = nonCash
-		if res, err = s.Sales.CreateSaleTx(ctx, tx, base); err != nil {
+		if res, err = post(tx, base); err != nil {
 			return out, err
 		}
 	case in.CustomerID == uuid.Nil:
 		// Walk-in: cash covers the rest of the bill; the difference is change.
 		base.Payments = withCashRest
-		if res, err = s.Sales.CreateSaleTx(ctx, tx, base); err != nil {
+		if res, err = post(tx, base); err != nil {
 			return out, err
 		}
 		cashUsed = res.Total.Sub(nonCashSum)
@@ -263,7 +382,7 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 		}
 		probeIn := base
 		probeIn.Payments = withCashRest
-		probe, err := s.Sales.CreateSaleTx(ctx, sp, probeIn)
+		probe, err := post(sp, probeIn)
 		if rbErr := sp.Rollback(ctx); rbErr != nil && err == nil {
 			err = rbErr
 		}
@@ -282,29 +401,88 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 		if cashUsed.IsPositive() {
 			base.Payments = append(append([]sales.Tender{}, nonCash...), sales.Tender{Method: "cash", Amount: cashUsed})
 		}
-		if res, err = s.Sales.CreateSaleTx(ctx, tx, base); err != nil {
+		if res, err = post(tx, base); err != nil {
 			return out, err
 		}
 	}
 
-	// Line discounts above the terminal's limit need a supervisor's permission.
-	if maxDisc != nil {
-		for i, l := range in.Lines {
-			if !l.Discount.IsPositive() || i >= len(res.Lines) {
-				continue
-			}
-			gross := res.Lines[i].LineTotal.Add(dec.Money(l.Discount))
-			if gross.IsPositive() && dec.Div(l.Discount.Mul(dec.I(100)), gross).GreaterThan(*maxDisc) {
-				if err := auth.Check(ctx, PermDiscountOverride); err != nil {
-					return out, apperr.Forbidden("discount_over_limit", "line %d: a discount over %s%% needs a supervisor", i+1, maxDisc.String())
-				}
+	// Line discounts above the register's limit (any discount, for a cashier who may give none)
+	// need pos.discount.override: the cashier's own, or a supervisor's token.
+	type overLine struct {
+		i             int
+		discount, pct dec.Decimal
+	}
+	var overs []overLine
+	overAmt := dec.Zero
+	for i, l := range in.Lines {
+		if !l.Discount.IsPositive() || i >= len(res.Lines) {
+			continue
+		}
+		gross := res.Lines[i].LineTotal.Add(dec.Money(l.Discount))
+		pct := dec.Zero
+		if gross.IsPositive() {
+			pct = dec.Div(l.Discount.Mul(dec.I(100)), gross)
+		}
+		if noDiscountRight || (maxDisc != nil && pct.GreaterThan(*maxDisc)) {
+			overs = append(overs, overLine{i: i, discount: dec.Money(l.Discount), pct: pct})
+			overAmt = overAmt.Add(dec.Money(l.Discount))
+		}
+	}
+	if len(overs) > 0 {
+		limit := "0"
+		if maxDisc != nil && !noDiscountRight {
+			limit = maxDisc.String()
+		}
+		switch {
+		case selfApproved:
+			for _, o := range overs {
 				if err := audit.Write(ctx, tx, sales.SrcInvoice, res.ID, audit.ActionOverride, nil, map[string]any{
-					"line": i + 1, "discount": l.Discount.String(), "limit_pct": maxDisc.String(),
+					"line": o.i + 1, "discount": o.discount.String(), "limit_pct": limit, "approved_by": id.UserID,
 				}); err != nil {
 					return out, err
 				}
 			}
+		case lenient:
+			for _, o := range overs {
+				conflicts = append(conflicts, newConflict(ConflictDiscountLimit, o.i+1, in.Lines[o.i].ItemID, map[string]any{
+					"discount": o.discount.String(), "pct": dec.Money(o.pct).String(), "limit_pct": limit}))
+			}
+		default:
+			o, err := useOverride(ctx, tx, in.Overrides, PermDiscountOverride, in.ClientUUID, overAmt, "discount_over_limit",
+				"a discount over "+limit+"% needs a supervisor")
+			if err != nil {
+				return out, err
+			}
+			approvals = append(approvals, o)
 		}
+	}
+	for _, o := range approvals {
+		if err := audit.Write(ctx, tx, sales.SrcInvoice, res.ID, audit.ActionOverride, nil, map[string]any{
+			"action": o.Action, "amount": o.Amount.String(), "supervisor_id": o.SupervisorID, "cashier_id": o.RequestedBy, "override_id": o.ID,
+		}); err != nil {
+			return out, err
+		}
+	}
+
+	// Rules only known once the receipt has posted.
+	if lenient {
+		if in.CustomerID != uuid.Nil {
+			var reasons []string
+			for _, w := range res.Warnings {
+				if w == "credit_limit_exceeded" || w == "credit_overdue" {
+					reasons = append(reasons, w)
+				}
+			}
+			if len(reasons) > 0 {
+				conflicts = append(conflicts, newConflict(ConflictCreditLimit, 0, uuid.Nil, map[string]any{
+					"reasons": reasons, "customer_id": in.CustomerID, "balance": res.PartyBalance.String()}))
+			}
+		}
+		neg, err := negativeStock(ctx, tx, id.CompanyID, warehouseID, res.ID, in.Lines)
+		if err != nil {
+			return out, err
+		}
+		conflicts = append(conflicts, neg...)
 	}
 
 	change := cashReceived.Sub(cashUsed)
@@ -314,14 +492,20 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 		res.ID, id.TenantID, id.CompanyID, sh.ID, sh.TerminalID, cashReceived, change, opt.offline || in.OfflineAt != nil); err != nil {
 		return out, err
 	}
-	if len(warnings) > 0 {
-		res.Warnings = append(res.Warnings, warnings...)
-		conflicts, _ := json.Marshal(warnings)
-		if _, err := tx.Exec(ctx, `UPDATE sales.invoices SET sync_conflicts = $2 WHERE id = $1`, res.ID, conflicts); err != nil {
+	if len(conflicts) > 0 {
+		cj, err := json.Marshal(conflicts)
+		if err != nil {
+			return out, err
+		}
+		if _, err := tx.Exec(ctx, `
+			UPDATE sales.invoices SET sync_conflicts = $3,
+				custom = CASE WHEN $4::text IS NULL THEN custom ELSE custom || jsonb_build_object('offline_date', $4::text) END
+			WHERE id = $1 AND doc_date = $2`, res.ID, postDate, cj, offlineDate); err != nil {
 			return out, err
 		}
 	}
-	return SaleResult{SaleResult: res, ShiftID: sh.ID, TerminalID: sh.TerminalID, CashReceived: cashReceived, ChangeDue: change, Status: "accepted"}, nil
+	return SaleResult{SaleResult: res, ShiftID: sh.ID, TerminalID: sh.TerminalID, CashReceived: cashReceived, ChangeDue: change,
+		Status: "accepted", Conflicts: conflicts}, nil
 }
 
 // replay returns a receipt that was already posted.
@@ -352,10 +536,12 @@ func (s *Service) replay(ctx context.Context, tx pgx.Tx, invoiceID uuid.UUID, in
 // ---------------------------------------------------------------------------------------------
 // Voids
 
-// VoidInput cancels a receipt of the current shift.
+// VoidInput cancels a receipt of the current shift. A cashier without pos.sale.void sends a
+// supervisor's override token approved for pos.sale.void, this receipt (invoice id) and its total.
 type VoidInput struct {
-	InvoiceID uuid.UUID `json:"-"`
-	Reason    string    `json:"reason"`
+	InvoiceID     uuid.UUID `json:"-"`
+	Reason        string    `json:"reason"`
+	OverrideToken string    `json:"override_token"`
 }
 
 // Void cancels a receipt taken in a shift that is still open: stock comes back at its cost, the
@@ -370,7 +556,10 @@ func (s *Service) Void(ctx context.Context, in VoidInput) error {
 			return err
 		}
 		var shiftID uuid.UUID
-		err = tx.QueryRow(ctx, `SELECT shift_id FROM pos.receipts WHERE invoice_id = $1 AND company_id = $2`, in.InvoiceID, id.CompanyID).Scan(&shiftID)
+		var total dec.Decimal
+		err = tx.QueryRow(ctx, `
+			SELECT r.shift_id, i.total FROM pos.receipts r JOIN sales.invoices i ON i.id = r.invoice_id
+			WHERE r.invoice_id = $1 AND r.company_id = $2`, in.InvoiceID, id.CompanyID).Scan(&shiftID, &total)
 		if err == pgx.ErrNoRows {
 			return apperr.NotFound("POS receipt")
 		}
@@ -384,15 +573,30 @@ func (s *Service) Void(ctx context.Context, in VoidInput) error {
 		if sh.Status != "open" {
 			return apperr.Conflict("shift_closed", "only receipts of the open shift can be voided; take a return instead")
 		}
+		var approval *auth.Override
+		if !can(ctx, PermSaleVoid) {
+			o, err := useOverride(ctx, tx, map[string]string{PermSaleVoid: in.OverrideToken}, PermSaleVoid, in.InvoiceID, total,
+				"override_required", "voiding a receipt needs a supervisor's approval")
+			if err != nil {
+				return err
+			}
+			approval = &o
+		}
 		if err := s.Sales.CancelInvoice(ctx, sales.CancelInput{CompanyID: id.CompanyID, InvoiceID: in.InvoiceID, Date: sh.BusinessDate, Reason: "POS void: " + in.Reason}); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `INSERT INTO pos.voids (invoice_id, tenant_id, company_id, shift_id, reason, voided_by) VALUES ($1, $2, $3, $4, $5, $6)`,
-			in.InvoiceID, id.TenantID, id.CompanyID, sh.ID, in.Reason, nullUUID(id.UserID)); err != nil {
+		var approvedBy, overrideID *uuid.UUID
+		if approval != nil {
+			approvedBy, overrideID = &approval.SupervisorID, &approval.ID
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO pos.voids (invoice_id, tenant_id, company_id, shift_id, reason, voided_by, approved_by, override_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+			in.InvoiceID, id.TenantID, id.CompanyID, sh.ID, in.Reason, nullUUID(id.UserID), approvedBy, overrideID); err != nil {
 			return err
 		}
 		return record(ctx, tx, SrcReceipt, in.InvoiceID, audit.ActionCancel, EventReceiptVoided, map[string]any{
-			"invoice_id": in.InvoiceID, "shift_id": sh.ID, "reason": in.Reason,
+			"invoice_id": in.InvoiceID, "shift_id": sh.ID, "reason": in.Reason, "total": total.String(), "approved_by": approvedBy,
 		})
 	})
 }

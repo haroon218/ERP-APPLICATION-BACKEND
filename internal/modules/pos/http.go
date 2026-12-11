@@ -107,12 +107,23 @@ func (s *Service) Routes() chi.Router {
 		return s.MoveCash(r.Context(), in)
 	}))
 
+	// No-sale drawer opening; a cashier without pos.drawer.open sends a supervisor's override token.
+	r.With(auth.RequireAny(PermDrawerOpen, PermSaleCreate)).Post("/shifts/{id}/drawer-open", post(http.StatusCreated, func(r *http.Request, in DrawerOpenInput) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		in.ShiftID = id
+		return s.OpenDrawer(r.Context(), in)
+	}))
+
 	// Selling, voids, returns.
 	r.With(auth.Require(PermSaleCreate)).Post("/sales", post(http.StatusCreated, func(r *http.Request, in SaleInput) (any, error) {
 		out, err := s.Sell(r.Context(), in)
 		return hideCost(r.Context(), out), err
 	}))
-	r.With(auth.Require(PermSaleVoid)).Post("/receipts/{id}/void", post(http.StatusOK, func(r *http.Request, in VoidInput) (any, error) {
+	// A cashier without pos.sale.void voids with a supervisor's override token.
+	r.With(auth.RequireAny(PermSaleVoid, PermSaleCreate)).Post("/receipts/{id}/void", post(http.StatusOK, func(r *http.Request, in VoidInput) (any, error) {
 		id, err := httpx.PathUUID(r, "id")
 		if err != nil {
 			return nil, err
@@ -172,6 +183,48 @@ func (s *Service) Routes() chi.Router {
 		}
 		items, err := s.FailedSync(r.Context(), limit)
 		return httpx.Page[FailedItem]{Items: items}, err
+	}))
+
+	// Offline-sync review queue (docs/10 §8.3).
+	r.With(auth.RequireAny(PermConflictResolve, PermShiftView)).Get("/sync/conflicts", get(func(r *http.Request) (any, error) {
+		limit, err := httpx.Limit(r, 50, 200)
+		if err != nil {
+			return nil, err
+		}
+		f := ConflictFilter{Status: r.URL.Query().Get("status"), Code: r.URL.Query().Get("code"), Limit: limit}
+		if f.ShiftID, err = httpx.QueryUUID(r, "shift_id"); err != nil {
+			return nil, err
+		}
+		if f.TerminalID, err = httpx.QueryUUID(r, "terminal_id"); err != nil {
+			return nil, err
+		}
+		var cur ConflictCursor
+		ok, err := httpx.DecodeCursor(r, &cur)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			f.After = &cur
+		}
+		items, next, err := s.ListConflicts(r.Context(), f)
+		page := httpx.Page[Conflict]{Items: items}
+		if next != nil {
+			page.NextCursor = httpx.EncodeCursor(next)
+		}
+		return page, err
+	}))
+	r.With(auth.Require(PermConflictResolve)).Post("/sync/conflicts/{id}/resolve", post(http.StatusOK, func(r *http.Request, in ResolveInput) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		in.ConflictID = id
+		out, err := s.ResolveConflict(r.Context(), in)
+		if err == nil && out.Receipt != nil {
+			rc := hideCost(r.Context(), *out.Receipt)
+			out.Receipt = &rc
+		}
+		return out, err
 	}))
 	return r
 }
