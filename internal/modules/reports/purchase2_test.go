@@ -205,9 +205,14 @@ func TestPurchaseReports(t *testing.T) {
 		t.Fatalf("valuation checks %+v", vt.Checks)
 	}
 
-	// A stray manual journal breaks both checks; the reports say so instead of hiding it.
-	must((&acct.Service{Pool: f.Pool}).PostManualJournal(f.Ctx, acct.ManualJournalInput{CompanyID: f.CompanyID, Date: testkit.Day(15), Kind: "manual",
-		Memo: "Wrong posting", Lines: []acct.ManualLine{{AccountCode: "2110", Debit: d("100")}, {AccountCode: "1400", Credit: d("100")}}}))
+	// A stray journal breaks both checks; the reports say so instead of hiding it. Manual journals
+	// may no longer touch 1400 (a control account), so the stray posting goes in below that guard.
+	f.Tx(func(ctx context.Context, tx pgx.Tx) error {
+		_, err := acct.Post(ctx, tx, acct.Journal{CompanyID: f.CompanyID, Date: testkit.Day(15), Kind: "manual",
+			SourceType: "test.stray", SourceID: uuid.Must(uuid.NewV7()), Memo: "Wrong posting",
+			Lines: []acct.Line{{AccountCode: "2110", Debit: d("100")}, {AccountCode: "1400", Credit: d("100")}}})
+		return err
+	})
 	bt = must(s.PendingBills(f.Ctx, PendingBillsFilter{}, PageReq{})).Totals.(PendingBillsTotals)
 	if len(bt.Checks) != 1 || bt.Checks[0].OK {
 		t.Fatalf("GRNI check after the wrong posting %+v", bt.Checks)

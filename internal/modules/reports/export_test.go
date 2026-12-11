@@ -256,7 +256,6 @@ func TestXLSXCellRules(t *testing.T) {
 	}
 }
 
-
 // ---- /run/{id}: any catalog report as CSV ----
 
 // runCSV fetches a catalog report as CSV and returns its records (BOM checked and dropped).

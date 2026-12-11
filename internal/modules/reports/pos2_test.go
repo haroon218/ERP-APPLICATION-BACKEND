@@ -42,7 +42,8 @@ func seedPOS(t *testing.T) *posDay {
 	p.shampoo = f.Item(inventory.ItemInput{Code: "SH200", Name: "Shampoo 200ml", SalePrice: d("320")})
 	f.Stock(p.shampoo.ID, uuid.Nil, d("100"), dec.Zero, d("25000"))
 	limit := d("10")
-	p.term = must(ps.CreateTerminal(f.Ctx, pos.TerminalInput{Code: "R1", Name: "Register 1", WarehouseID: f.WarehouseID, MaxLineDiscountPct: &limit}))
+	p.term = must(ps.CreateTerminal(f.Ctx, pos.TerminalInput{Code: "R1", Name: "Register 1", WarehouseID: f.WarehouseID, MaxLineDiscountPct: &limit,
+		VarianceThreshold: d("20")})) // the -50 variance at close needs (self-)approval
 	p.shift = must(ps.OpenShift(f.Ctx, pos.OpenShiftInput{TerminalID: p.term.ID, OpeningFloat: d("5000"), Date: testkit.Day(2)}))
 	lines := func(qty, discount string) []sales.SaleLine {
 		return []sales.SaleLine{{ItemID: p.shampoo.ID, Qty: d(qty), Discount: d(discount)}}
@@ -262,7 +263,7 @@ func TestAuditReports(t *testing.T) {
 		return nil
 	})
 	lh := must(s.LoginHistory(f.Ctx, AuditFilter{Range: rg}, nil, PageReq{}))
-	if len(lh.Items) != 3 || lh.Items[0].Result != "failed" || lh.Items[1].Result != "failed" || lh.Items[2].Result != "success" {
+	if len(lh.Items) != 3 || lh.Items[0].Result != "mfa_pending" || lh.Items[1].Result != "failed" || lh.Items[2].Result != "success" {
 		t.Fatalf("logins %+v", lh.Items)
 	}
 	if lh.Items[0].Reason == nil || *lh.Items[0].Reason != "mfa_pending" || lh.Items[0].User == nil || *lh.Items[0].User != "Owner" {

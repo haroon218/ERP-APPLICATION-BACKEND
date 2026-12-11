@@ -94,7 +94,7 @@ func TestMatchAndRender(t *testing.T) {
 func user(f *testkit.Fixture, email, roleCode string, companyID uuid.UUID) uuid.UUID {
 	id := ids.New()
 	f.Tx(func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO core.users (id, tenant_id, email, password_hash, full_name) VALUES ($1, $2, $3, 'x', $3)`, id, f.TenantID, email); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO core.users (id, tenant_id, email, password_hash, full_name) VALUES ($1, $2, $3, 'x', $4)`, id, f.TenantID, email, email); err != nil {
 			return err
 		}
 		var role uuid.UUID

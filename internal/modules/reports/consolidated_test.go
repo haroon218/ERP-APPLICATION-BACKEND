@@ -56,7 +56,7 @@ func journal(t *testing.T, f *testkit.Fixture, day int, memo string, lines ...ac
 func grantRole(f *testkit.Fixture, userID, companyID uuid.UUID, perms ...string) {
 	f.Tx(func(ctx context.Context, tx pgx.Tx) error {
 		role := ids.New()
-		if _, err := tx.Exec(ctx, `INSERT INTO core.roles (id, tenant_id, code, name) VALUES ($1, $2, $3, $3)`, role, f.TenantID, "r-"+role.String()[:8]); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO core.roles (id, tenant_id, code, name) VALUES ($1, $2, $3, $3)`, role, f.TenantID, "r-"+role.String()); err != nil {
 			return err
 		}
 		for _, p := range perms {

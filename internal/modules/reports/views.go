@@ -224,22 +224,24 @@ func (s *Service) CreateView(ctx context.Context, reportID string, in ViewInput)
 	if err := s.validateView(ctx, r, &in); err != nil {
 		return out, err
 	}
+	newID := ids.New()
 	err = tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		// The partial unique index allows one default per owner and report: clear the old one first.
+		if in.IsDefault {
+			if err := clearDefault(ctx, tx, SavedView{ID: newID, CompanyID: co, OwnerID: who.UserID, ReportID: r.ID}); err != nil {
+				return err
+			}
+		}
 		rows, err := tx.Query(ctx, `
 			INSERT INTO core.saved_views (id, tenant_id, company_id, owner_id, screen, name, config, is_shared, is_default, created_by, updated_by)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $4, $4)
 			RETURNING `+viewCols,
-			ids.New(), who.TenantID, co, who.UserID, viewScreenPrefix+r.ID, in.Name, in.Config, in.IsShared, in.IsDefault)
+			newID, who.TenantID, co, who.UserID, viewScreenPrefix+r.ID, in.Name, in.Config, in.IsShared, in.IsDefault)
 		if err != nil {
 			return err
 		}
 		if out, err = pgx.CollectExactlyOneRow(rows, scanView(who.UserID)); err != nil {
 			return viewConflict(err)
-		}
-		if out.IsDefault {
-			if err := clearDefault(ctx, tx, out); err != nil {
-				return err
-			}
 		}
 		return audit.Write(ctx, tx, "core.saved_view", out.ID, "create", nil, out)
 	})
@@ -312,6 +314,11 @@ func (s *Service) UpdateView(ctx context.Context, viewID uuid.UUID, in ViewInput
 	}
 	who, _ := tenancy.From(ctx)
 	err = tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		if in.IsDefault {
+			if err := clearDefault(ctx, tx, before); err != nil {
+				return err
+			}
+		}
 		rows, err := tx.Query(ctx, `
 			UPDATE core.saved_views SET name = $3, config = $4, is_shared = $5, is_default = $6,
 				updated_at = now(), updated_by = $7, version = version + 1
@@ -327,11 +334,6 @@ func (s *Service) UpdateView(ctx context.Context, viewID uuid.UUID, in ViewInput
 		}
 		if err != nil {
 			return viewConflict(err)
-		}
-		if out.IsDefault {
-			if err := clearDefault(ctx, tx, out); err != nil {
-				return err
-			}
 		}
 		return audit.Write(ctx, tx, "core.saved_view", out.ID, "update", before, out)
 	})

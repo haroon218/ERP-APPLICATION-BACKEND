@@ -21,7 +21,7 @@ import (
 func addUser(f *testkit.Fixture, email string) uuid.UUID {
 	id := ids.New()
 	f.Tx(func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `INSERT INTO core.users (id, tenant_id, email, password_hash, full_name) VALUES ($1, $2, $3, 'x', $3)`, id, f.TenantID, email)
+		_, err := tx.Exec(ctx, `INSERT INTO core.users (id, tenant_id, email, password_hash, full_name) VALUES ($1, $2, $3, 'x', $4)`, id, f.TenantID, email, email)
 		return err
 	})
 	return id

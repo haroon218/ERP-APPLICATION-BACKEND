@@ -8,6 +8,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/erp/erp/internal/modules/acct"
 	"github.com/erp/erp/internal/modules/inventory"
 	"github.com/erp/erp/internal/modules/wms"
 	"github.com/erp/erp/internal/shared/dec"
@@ -77,8 +78,15 @@ func TestWarehouseReports(t *testing.T) {
 	shp := must(ws.Ship(f.Ctx, wms.ShipInput{CompanyID: f.CompanyID, WarehouseID: f.WarehouseID, Date: testkit.Day(5), SourceType: "sales.order", SourceID: order,
 		Carrier: "TCS", VehicleNo: "LEB-77", TrackingNo: "TRK-1001", PackageIDs: []uuid.UUID{c1.ID, c2.ID}}))
 	f.Tx(func(ctx context.Context, tx pgx.Tx) error {
-		_, err := inventory.Post(ctx, tx, f.CompanyID, []inventory.Move{{Date: testkit.Day(5), ItemID: sp.ID, WarehouseID: f.WarehouseID, Qty: d("-7"),
+		posted, err := inventory.Post(ctx, tx, f.CompanyID, []inventory.Move{{Date: testkit.Day(5), ItemID: sp.ID, WarehouseID: f.WarehouseID, Qty: d("-7"),
 			MoveType: "sale", SourceType: "sales.delivery", SourceID: order}})
+		if err != nil {
+			return err
+		}
+		// The cost of the delivered goods leaves the Inventory account in the same transaction (I3).
+		cost := posted[0].Value.Neg()
+		_, err = acct.Post(ctx, tx, acct.Journal{CompanyID: f.CompanyID, Date: testkit.Day(5), SourceType: "sales.delivery", SourceID: order,
+			Memo: "Delivery cost", Lines: []acct.Line{acct.Dr(acct.RoleCOGS, cost), acct.Cr(acct.RoleInventory, cost)}})
 		return err
 	})
 	if err := ws.ConfirmDelivery(f.Ctx, wms.PODInput{ShipmentID: shp.ID, PODRef: "POD-55", ReceivedBy: "Bilal"}); err != nil {
