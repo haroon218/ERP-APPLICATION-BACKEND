@@ -161,8 +161,16 @@ type WorkOrderMaterial struct {
 	ItemID      uuid.UUID   `json:"item_id"`
 	Uom         string      `json:"uom"`
 	QtyRequired dec.Decimal `json:"qty_required"`
-	QtyIssued   dec.Decimal `json:"qty_issued"`
-	CostIssued  dec.Decimal `json:"cost_issued"`
+	// QtyIssued and CostIssued are what was issued (or backflushed), net of what came back on close.
+	QtyIssued  dec.Decimal `json:"qty_issued"`
+	CostIssued dec.Decimal `json:"cost_issued"`
+	// QtyConsumed and CostConsumed are what output reports used of the material issued by hand;
+	// the rest waits in work in progress until the order is closed (ADR-0022).
+	QtyConsumed  dec.Decimal `json:"qty_consumed"`
+	CostConsumed dec.Decimal `json:"cost_consumed"`
+	// QtyReturned and CostReturned came back to stock unused when the order was closed.
+	QtyReturned  dec.Decimal `json:"qty_returned"`
+	CostReturned dec.Decimal `json:"cost_returned"`
 }
 
 // WorkOrderOperation is a routing step of a work order.
@@ -189,8 +197,9 @@ type WorkOrder struct {
 	QtyScrap     dec.Decimal `json:"qty_scrap"`
 	Status       string      `json:"status"`
 	Backflush    bool        `json:"backflush"`
-	WipIssued    dec.Decimal `json:"wip_issued"`
+	WipIssued    dec.Decimal `json:"wip_issued"` // net of materials returned on close
 	WipRelieved  dec.Decimal `json:"wip_relieved"`
+	WipReturned  dec.Decimal `json:"wip_returned"`  // unused materials returned to stock on close
 	StandardCost dec.Decimal `json:"standard_cost"` // for the planned quantity
 	ActualCost   dec.Decimal `json:"actual_cost"`
 	Variance     dec.Decimal `json:"variance"` // actual − standard for the quantity made
@@ -342,13 +351,13 @@ func loadWorkOrder(ctx context.Context, tx pgx.Tx, woID uuid.UUID, lock bool) (W
 	var w WorkOrder
 	var routing *uuid.UUID
 	q := `SELECT id, company_id, doc_no, doc_date, item_id, bom_id, routing_id, warehouse_id, qty_planned, qty_done, qty_scrap, status, backflush,
-		wip_issued, wip_relieved, standard_cost, actual_cost, variance, costing, variance_posted, qc_required, qty_qc_pending, qty_qc_accepted, qty_qc_rejected
+		wip_issued, wip_relieved, wip_returned, standard_cost, actual_cost, variance, costing, variance_posted, qc_required, qty_qc_pending, qty_qc_accepted, qty_qc_rejected
 		FROM mfg.work_orders WHERE id = $1`
 	if lock {
 		q += ` FOR UPDATE`
 	}
 	err := tx.QueryRow(ctx, q, woID).Scan(&w.ID, &w.CompanyID, &w.DocNo, &w.Date, &w.ItemID, &w.BomID, &routing, &w.WarehouseID, &w.QtyPlanned, &w.QtyDone, &w.QtyScrap,
-		&w.Status, &w.Backflush, &w.WipIssued, &w.WipRelieved, &w.StandardCost, &w.ActualCost, &w.Variance, &w.Costing, &w.VariancePosted,
+		&w.Status, &w.Backflush, &w.WipIssued, &w.WipRelieved, &w.WipReturned, &w.StandardCost, &w.ActualCost, &w.Variance, &w.Costing, &w.VariancePosted,
 		&w.QCRequired, &w.QtyQCPending, &w.QtyQCAccepted, &w.QtyQCRejected)
 	if err == pgx.ErrNoRows {
 		return w, apperr.NotFound("work order")
@@ -360,14 +369,15 @@ func loadWorkOrder(ctx context.Context, tx pgx.Tx, woID uuid.UUID, lock bool) (W
 		w.RoutingID = *routing
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT m.item_id, u.code, m.qty_required, m.qty_issued, m.cost_issued FROM mfg.work_order_materials m JOIN inventory.uoms u ON u.id = m.uom_id
+		SELECT m.item_id, u.code, m.qty_required, m.qty_issued, m.cost_issued, m.qty_consumed, m.cost_consumed, m.qty_returned, m.cost_returned
+		FROM mfg.work_order_materials m JOIN inventory.uoms u ON u.id = m.uom_id
 		WHERE m.work_order_id = $1 ORDER BY m.id`, woID)
 	if err != nil {
 		return w, err
 	}
 	for rows.Next() {
 		var m WorkOrderMaterial
-		if err := rows.Scan(&m.ItemID, &m.Uom, &m.QtyRequired, &m.QtyIssued, &m.CostIssued); err != nil {
+		if err := rows.Scan(&m.ItemID, &m.Uom, &m.QtyRequired, &m.QtyIssued, &m.CostIssued, &m.QtyConsumed, &m.CostConsumed, &m.QtyReturned, &m.CostReturned); err != nil {
 			rows.Close()
 			return w, err
 		}
@@ -668,11 +678,23 @@ func (s *Service) CompleteWorkOrder(ctx context.Context, in CompleteInput) (Resu
 		}
 		relief := dec.Zero
 		if bal := w.WipIssued.Sub(w.WipRelieved); bal.IsPositive() {
-			relief = bal
-			if !final {
-				relief = minDec(bal, dec.Money(w.WipIssued.Mul(share)))
+			if w.Backflush {
+				// Hand issues to a backflush order: relieved as a whole.
+				relief = bal
+				if !final {
+					relief = minDec(bal, dec.Money(w.WipIssued.Mul(share)))
+				}
+			} else {
+				// Each material issued by hand is used at the recipe's proportion of what is
+				// reported; what is left waits for close (ADR-0022).
+				if relief, err = relieveIssued(ctx, tx, w, share); err != nil {
+					return err
+				}
+				relief = minDec(relief, bal)
 			}
-			t.Charges = append(t.Charges, ChargeLine{Type: "other", Description: "Materials issued", Amount: relief, CreditRole: roleWIP})
+			if relief.IsPositive() {
+				t.Charges = append(t.Charges, ChargeLine{Type: "other", Description: "Materials issued", Amount: relief, CreditRole: roleWIP})
+			}
 		}
 
 		// Labor and overhead from the routing.
@@ -799,39 +821,6 @@ func (s *Service) CompleteWorkOrder(ctx context.Context, in CompleteInput) (Resu
 			Final: final, Status: status, Costing: w.Costing, Variance: res.Variance, Outputs: outs})
 	})
 	return res, err
-}
-
-// CloseWorkOrder closes a finished work order. Whatever is still in work in progress (materials
-// issued but not used) is written off to Production Variance.
-func (s *Service) CloseWorkOrder(ctx context.Context, woID uuid.UUID, date time.Time) (WorkOrder, error) {
-	var out WorkOrder
-	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
-		w, err := loadWorkOrder(ctx, tx, woID, true)
-		if err != nil {
-			return err
-		}
-		if w.Status != "done" {
-			return wrongState(w, "closed")
-		}
-		left := w.WipIssued.Sub(w.WipRelieved)
-		if left.IsPositive() {
-			if _, err := acct.Post(ctx, tx, acct.Journal{CompanyID: w.CompanyID, Date: dateOrToday(date), SourceType: WorkOrderSource, SourceID: w.ID,
-				Memo:  "Close " + w.DocNo + ": unused work in progress",
-				Lines: []acct.Line{acct.Dr(roleProductionVariance, left), acct.Cr(roleWIP, left)}}); err != nil {
-				return err
-			}
-		}
-		if _, err := tx.Exec(ctx, `
-			UPDATE mfg.work_orders SET status = 'closed', wip_relieved = wip_issued, actual_cost = actual_cost + $2, variance = variance + $2,
-				variance_posted = variance_posted + $2, updated_at = now(), version = version + 1 WHERE id = $1`, woID, left); err != nil {
-			return err
-		}
-		if out, err = loadWorkOrder(ctx, tx, woID, false); err != nil {
-			return err
-		}
-		return record(ctx, tx, "mfg.work_order", woID, audit.ActionUpdate, w, out, "mfg.work_order.closed")
-	})
-	return out, err
 }
 
 // ---------- subcontracting ----------
