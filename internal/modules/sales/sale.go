@@ -211,7 +211,7 @@ func (s *Service) CreateSaleTx(ctx context.Context, tx pgx.Tx, in SaleInput) (Sa
 
 	if in.ClientUUID != uuid.Nil {
 		var existing uuid.UUID
-		err := tx.QueryRow(ctx, `SELECT id FROM sales.invoices WHERE company_id = $1 AND client_uuid = $2`, in.CompanyID, in.ClientUUID).Scan(&existing)
+		err := tx.QueryRow(ctx, `SELECT id FROM sales.invoice_keys WHERE company_id = $1 AND client_uuid = $2`, in.CompanyID, in.ClientUUID).Scan(&existing)
 		if err == nil {
 			out, err = loadSaleResult(ctx, tx, existing)
 			out.Replayed = true
@@ -343,6 +343,12 @@ func (s *Service) CreateSaleTx(ctx context.Context, tx pgx.Tx, in SaleInput) (Sa
 	if !rounding.IsZero() {
 		jl = append(jl, acct.Cr(acct.RoleRounding, rounding).WithMemo("Rounding on sale by amount"))
 	}
+	// Commission of the salesperson, accrued in the same journal.
+	commissions, err := accrueSale(ctx, tx, in.CompanyID, in.SalespersonID, lines)
+	if err != nil {
+		return out, err
+	}
+	jl = append(jl, commissionJournal(commissions, "Commission on "+docNo)...)
 	total := subtotal.Sub(discountTotal).Add(rounding)
 	if total.IsNegative() {
 		return out, apperr.Validation("negative_total", "the sale total cannot be negative")
@@ -387,6 +393,9 @@ func (s *Service) CreateSaleTx(ctx context.Context, tx pgx.Tx, in SaleInput) (Sa
 		Lines: append(money, jl...),
 	})
 	if err != nil {
+		return out, err
+	}
+	if err := writeCommissions(ctx, tx, who.TenantID, in.CompanyID, env.invoiceID, date, date, SrcInvoice, env.invoiceID, docNo, journalID, commissions); err != nil {
 		return out, err
 	}
 
@@ -541,7 +550,8 @@ func (s *Service) CreateSaleTx(ctx context.Context, tx pgx.Tx, in SaleInput) (Sa
 	if _, err := tx.Exec(ctx, `
 		UPDATE sales.invoices SET subtotal = $2, discount_total = $3, rounding = $4, total = $5, paid_amount = $6, credit_amount = $7,
 			cost_total = $8, profit = $9, due_date = $10, below_cost = $11, journal_id = $12
-		WHERE id = $1`, env.invoiceID, subtotal, discountTotal, rounding, total, paid, total.Sub(paid), costTotal, profit, dueDate, belowCost, nullUUID(journalID)); err != nil {
+		WHERE id = $1 AND doc_date = $13`, env.invoiceID, subtotal, discountTotal, rounding, total, paid, total.Sub(paid), costTotal, profit, dueDate, belowCost,
+		nullUUID(journalID), date); err != nil {
 		return out, err
 	}
 
@@ -792,8 +802,8 @@ func (s *Service) postLine(ctx context.Context, tx pgx.Tx, env saleEnv, lineNo i
 		return lo, err
 	}
 	for _, c := range compRows {
-		if _, err := tx.Exec(ctx, `INSERT INTO sales.invoice_line_components (id, tenant_id, invoice_line_id, item_id, qty, qty2, cost) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-			ids.New(), env.tenantID, lineID, c.itemID, c.qty, c.qty2, c.cost); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO sales.invoice_line_components (id, tenant_id, invoice_line_id, invoice_doc_date, item_id, qty, qty2, cost) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+			ids.New(), env.tenantID, lineID, env.date, c.itemID, c.qty, c.qty2, c.cost); err != nil {
 			return lo, err
 		}
 	}
@@ -1015,10 +1025,14 @@ const zeroUUID = `'00000000-0000-0000-0000-000000000000'::uuid`
 
 func getInvoiceTx(ctx context.Context, tx pgx.Tx, invoiceID uuid.UUID) (Invoice, error) {
 	var inv Invoice
-	err := tx.QueryRow(ctx, `
+	date, err := invoiceDate(ctx, tx, invoiceID)
+	if err != nil {
+		return inv, err
+	}
+	err = tx.QueryRow(ctx, `
 		SELECT id, doc_no, doc_date, kind, status, coalesce(customer_id, `+zeroUUID+`), warehouse_id, subtotal, discount_total, rounding, total,
 			paid_amount, credit_amount, cost_total, profit, due_date, below_cost, coalesce(journal_id, `+zeroUUID+`)
-		FROM sales.invoices WHERE id = $1`, invoiceID).
+		FROM sales.invoices WHERE id = $1 AND doc_date = $2`, invoiceID, date).
 		Scan(&inv.ID, &inv.DocNo, &inv.Date, &inv.Kind, &inv.Status, &inv.CustomerID, &inv.Warehouse, &inv.Subtotal, &inv.Discount, &inv.Rounding,
 			&inv.Total, &inv.Paid, &inv.Credit, &inv.CostTotal, &inv.Profit, &inv.DueDate, &inv.BelowCost, &inv.JournalID)
 	if err == pgx.ErrNoRows {
@@ -1032,7 +1046,7 @@ func getInvoiceTx(ctx context.Context, tx pgx.Tx, invoiceID uuid.UUID) (Invoice,
 			l.priced_qty, l.unit_price, l.discount, l.line_total, l.unit_cost, l.cost_total, l.profit, l.is_free, l.below_cost,
 			l.returned_qty, l.returned_amount, l.returned_cost
 		FROM sales.invoice_lines l JOIN inventory.items i ON i.id = l.item_id
-		WHERE l.invoice_id = $1 ORDER BY l.line_no`, invoiceID)
+		WHERE l.invoice_id = $1 AND l.doc_date = $2 ORDER BY l.line_no`, invoiceID, date)
 	if err != nil {
 		return inv, err
 	}

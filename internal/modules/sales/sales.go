@@ -107,6 +107,9 @@ var eventMeta = map[string]struct{ entity, idKey, action string }{
 	"sales.installments.planned": {"sales.installment_plan", "plan_id", audit.ActionCreate},
 	"sales.late_fee.charged":     {SrcInstallment, "installment_id", audit.ActionPost},
 	"sales.reminder.logged":      {"sales.reminder", "reminder_id", audit.ActionCreate},
+
+	"sales.commission_rule.created":     {SrcCommissionRule, "rule_id", audit.ActionCreate},
+	"sales.commission_rule.deactivated": {SrcCommissionRule, "rule_id", audit.ActionUpdate},
 }
 
 // emit records a business command inside its transaction: one audit row and one outbox event.
@@ -402,4 +405,15 @@ func addMonths(t time.Time, n int) time.Time {
 		day = last
 	}
 	return time.Date(first.Year(), first.Month(), day, 0, 0, 0, 0, time.UTC)
+}
+
+// invoiceDate returns the date of an invoice from the key registry (sales.invoice_keys, ADR-0010).
+// The invoice tables are partitioned by date, so lookups that also give the date read one partition.
+func invoiceDate(ctx context.Context, tx pgx.Tx, invoiceID uuid.UUID) (time.Time, error) {
+	var d time.Time
+	err := tx.QueryRow(ctx, `SELECT doc_date FROM sales.invoice_keys WHERE id = $1`, invoiceID).Scan(&d)
+	if err == pgx.ErrNoRows {
+		return d, apperr.NotFound("invoice")
+	}
+	return d, err
 }

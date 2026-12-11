@@ -110,9 +110,12 @@ func (s *Service) createReturnTx(ctx context.Context, tx pgx.Tx, in ReturnInput)
 	var invDate time.Time
 	var customerID, branchID, salespersonID *uuid.UUID
 	var warehouseID uuid.UUID
+	if invDate, err = invoiceDate(ctx, tx, in.InvoiceID); err != nil {
+		return out, err
+	}
 	err = tx.QueryRow(ctx, `
 		SELECT doc_no, doc_date, status, customer_id, warehouse_id, branch_id, salesperson_id
-		FROM sales.invoices WHERE id = $1 AND company_id = $2 FOR UPDATE`, in.InvoiceID, in.CompanyID).
+		FROM sales.invoices WHERE id = $1 AND company_id = $2 AND doc_date = $3 FOR UPDATE`, in.InvoiceID, in.CompanyID, invDate).
 		Scan(&invDocNo, &invDate, &status, &customerID, &warehouseID, &branchID, &salespersonID)
 	if err == pgx.ErrNoRows {
 		return out, apperr.NotFound("invoice")
@@ -157,7 +160,7 @@ func (s *Service) createReturnTx(ctx context.Context, tx pgx.Tx, in ReturnInput)
 			SELECT l.item_id, l.qty, l.returned_qty, l.line_total, l.returned_amount, l.cost_total, l.returned_cost, l.delivery_line_id,
 				coalesce(i.category_id, `+zeroUUID+`)
 			FROM sales.invoice_lines l JOIN inventory.items i ON i.id = l.item_id
-			WHERE l.id = $1 AND l.invoice_id = $2 FOR UPDATE OF l`, l.InvoiceLineID, in.InvoiceID).
+			WHERE l.id = $1 AND l.invoice_id = $2 AND l.doc_date = $3 FOR UPDATE OF l`, l.InvoiceLineID, in.InvoiceID, invDate).
 			Scan(&r.itemID, &r.sold, &r.returned, &r.lineTotal, &r.retAmt, &r.costTotal, &r.retCost, &deliveryLine, &r.categoryID)
 		if err == pgx.ErrNoRows {
 			return out, apperr.Validation("line_not_found", "line %d does not belong to invoice %s", i+1, invDocNo)
@@ -262,8 +265,16 @@ func (s *Service) createReturnTx(ctx context.Context, tx pgx.Tx, in ReturnInput)
 
 	total, costTotal := dec.Zero, dec.Zero
 	var jl []acct.Line
+	var commissions []commissionLine
 	itemCats := map[uuid.UUID]uuid.UUID{}
 	for i, r := range rls {
+		// The commission of the returned share comes back too (all that is left when the line is
+		// now fully returned).
+		back, err := reverseLineCommission(ctx, tx, r.lineID, invDate, r.itemID, r.categoryID, r.amount, r.cost, r.returned.Add(r.qty).Equal(r.sold))
+		if err != nil {
+			return out, err
+		}
+		commissions = append(commissions, back...)
 		if len(r.moves) > 0 {
 			if _, err := inventory.Post(ctx, tx, in.CompanyID, r.moves); err != nil {
 				return out, err
@@ -271,16 +282,16 @@ func (s *Service) createReturnTx(ctx context.Context, tx pgx.Tx, in ReturnInput)
 		}
 		unitPrice, unitCost := dec.Cost(dec.Div(r.amount, r.qty)), dec.Cost(dec.Div(r.cost, r.qty))
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO sales.sales_return_lines (id, tenant_id, company_id, sales_return_id, doc_date, line_no, invoice_line_id, item_id, lot_id, qty, qty2,
-				unit_price, line_total, unit_cost, cost_total)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
-			ids.New(), who.TenantID, in.CompanyID, returnID, date, i+1, r.lineID, r.itemID, nullUUID(r.lotID), r.qty, r.qty2,
+			INSERT INTO sales.sales_return_lines (id, tenant_id, company_id, sales_return_id, doc_date, line_no, invoice_line_id, invoice_doc_date, item_id, lot_id,
+				qty, qty2, unit_price, line_total, unit_cost, cost_total)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+			ids.New(), who.TenantID, in.CompanyID, returnID, date, i+1, r.lineID, invDate, r.itemID, nullUUID(r.lotID), r.qty, r.qty2,
 			unitPrice, r.amount, unitCost, r.cost); err != nil {
 			return out, err
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE sales.invoice_lines SET returned_qty = returned_qty + $2, returned_amount = returned_amount + $3, returned_cost = returned_cost + $4
-			WHERE id = $1`, r.lineID, r.qty, r.amount, r.cost); err != nil {
+			WHERE id = $1 AND doc_date = $5`, r.lineID, r.qty, r.amount, r.cost, invDate); err != nil {
 			return out, err
 		}
 		total, costTotal = total.Add(r.amount), costTotal.Add(r.cost)
@@ -367,10 +378,14 @@ func (s *Service) createReturnTx(ctx context.Context, tx pgx.Tx, in ReturnInput)
 			jl = append(jl, acct.Cr(role, refund).WithMemo("Refund "+docNo))
 		}
 	}
+	jl = append(jl, commissionJournal(commissions, "Commission reversed on "+docNo)...)
 	journalID, err := acct.Post(ctx, tx, acct.Journal{
 		CompanyID: in.CompanyID, Date: date, SourceType: SrcReturn, SourceID: returnID, Memo: "Sales return " + docNo + " for " + invDocNo, Lines: jl,
 	})
 	if err != nil {
+		return out, err
+	}
+	if err := writeCommissions(ctx, tx, who.TenantID, in.CompanyID, in.InvoiceID, invDate, date, SrcReturn, returnID, docNo, journalID, commissions); err != nil {
 		return out, err
 	}
 	if partyID != uuid.Nil && total.Sub(refund).IsPositive() {
@@ -396,8 +411,8 @@ func (s *Service) createReturnTx(ctx context.Context, tx pgx.Tx, in ReturnInput)
 		returnID, total, costTotal, refundMethod, nullUUID(journalID)); err != nil {
 		return out, err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE sales.invoices SET credit_amount = greatest(credit_amount - $2, 0), updated_at = now(), version = version + 1 WHERE id = $1`,
-		in.InvoiceID, invoiceLess); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE sales.invoices SET credit_amount = greatest(credit_amount - $2, 0), updated_at = now(), version = version + 1 WHERE id = $1 AND doc_date = $3`,
+		in.InvoiceID, invoiceLess, invDate); err != nil {
 		return out, err
 	}
 

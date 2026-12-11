@@ -637,7 +637,11 @@ func (s *Service) createPlanTx(ctx context.Context, tx pgx.Tx, in InstallmentInp
 	var docNo, status string
 	var invDate time.Time
 	var customerID *uuid.UUID
-	err = tx.QueryRow(ctx, `SELECT doc_no, doc_date, status, customer_id FROM sales.invoices WHERE id = $1 AND company_id = $2 FOR UPDATE`, in.InvoiceID, in.CompanyID).
+	if invDate, err = invoiceDate(ctx, tx, in.InvoiceID); err != nil {
+		return out, err
+	}
+	err = tx.QueryRow(ctx, `SELECT doc_no, doc_date, status, customer_id FROM sales.invoices WHERE id = $1 AND company_id = $2 AND doc_date = $3 FOR UPDATE`,
+		in.InvoiceID, in.CompanyID, invDate).
 		Scan(&docNo, &invDate, &status, &customerID)
 	if err == pgx.ErrNoRows {
 		return out, apperr.NotFound("invoice")
@@ -763,7 +767,7 @@ func (s *Service) createPlanTx(ctx context.Context, tx pgx.Tx, in InstallmentInp
 		}
 		out.Installments = append(out.Installments, Installment{ID: instID, No: i + 1, DueDate: sc.due, Amount: sc.amount, Open: sc.amount, OpenItemID: itemID, Status: "pending"})
 	}
-	if _, err := tx.Exec(ctx, `UPDATE sales.invoices SET due_date = $2, updated_at = now() WHERE id = $1`, in.InvoiceID, sched[len(sched)-1].due); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE sales.invoices SET due_date = $2, updated_at = now() WHERE id = $1 AND doc_date = $3`, in.InvoiceID, sched[len(sched)-1].due, invDate); err != nil {
 		return out, err
 	}
 	err = s.emit(ctx, tx, "sales.installments.planned", map[string]any{

@@ -49,15 +49,36 @@ const profitLineExpr = `
 	(l.cost_total - l.returned_cost - coalesce(pa.amount, 0)) AS cost,
 	l.returned_amount AS returned`
 
+// The invoice tables are partitioned by month on doc_date (ADR-0010). Lines join their invoice on
+// (id, doc_date) and both sides carry the date bounds as plain comparisons, so only the partitions
+// of the period are read.
 const profitFrom = `
 	FROM sales.invoice_lines l
-	JOIN sales.invoices v ON v.id = l.invoice_id
+	JOIN sales.invoices v ON v.id = l.invoice_id AND v.doc_date = l.doc_date
 	JOIN inventory.items i ON i.id = l.item_id
 	LEFT JOIN core.parties p ON p.id = v.customer_id
-	LEFT JOIN (SELECT invoice_line_id, sum(amount) AS amount FROM sales.profit_adjustments GROUP BY invoice_line_id) pa ON pa.invoice_line_id = l.id
-	WHERE v.company_id = $1 AND v.status = 'posted'
-	  AND ($2::date IS NULL OR v.doc_date >= $2) AND ($3::date IS NULL OR v.doc_date <= $3)
+	LEFT JOIN (
+		SELECT invoice_line_id, sum(amount) AS amount FROM sales.profit_adjustments
+		WHERE company_id = $1 AND invoice_doc_date >= coalesce($2::date, '-infinity'::date) AND invoice_doc_date <= coalesce($3::date, 'infinity'::date)
+		GROUP BY invoice_line_id) pa ON pa.invoice_line_id = l.id
+	WHERE v.company_id = $1 AND l.company_id = $1 AND v.status = 'posted'
+	  AND v.doc_date >= coalesce($2::date, '-infinity'::date) AND v.doc_date <= coalesce($3::date, 'infinity'::date)
+	  AND l.doc_date >= coalesce($2::date, '-infinity'::date) AND l.doc_date <= coalesce($3::date, 'infinity'::date)
 	  AND ($4::uuid IS NULL OR v.customer_id = $4) AND ($5::uuid IS NULL OR l.item_id = $5) AND ($6::uuid IS NULL OR v.id = $6)`
+
+// Returns without an invoice (valued at the item's cost on the day) count as negative sales on the
+// day of the return in the product and customer reports. They never match an invoice filter.
+const noInvoiceReturnCols = `
+	(-rl.qty) AS qty, (-rl.line_total) AS revenue, (-rl.cost_total) AS cost, rl.line_total AS returned`
+
+const noInvoiceReturnFrom = `
+	FROM sales.sales_return_lines rl
+	JOIN sales.sales_returns r ON r.id = rl.sales_return_id
+	JOIN inventory.items i ON i.id = rl.item_id
+	LEFT JOIN core.parties p ON p.id = r.customer_id
+	WHERE r.company_id = $1 AND r.invoice_id IS NULL AND r.status = 'posted'
+	  AND r.doc_date >= coalesce($2::date, '-infinity'::date) AND r.doc_date <= coalesce($3::date, 'infinity'::date)
+	  AND ($4::uuid IS NULL OR r.customer_id = $4) AND ($5::uuid IS NULL OR rl.item_id = $5) AND $6::uuid IS NULL`
 
 func (s *Service) profitQuery(ctx context.Context, f ProfitFilter, sql string, scan func(pgx.Rows) (ProfitRow, error)) ([]ProfitRow, error) {
 	f.CompanyID = s.company(ctx, f.CompanyID)
@@ -111,11 +132,13 @@ func (s *Service) ProfitByInvoice(ctx context.Context, f ProfitFilter) ([]Profit
 		})
 }
 
-// ProfitByProduct returns the profit of every item sold.
+// ProfitByProduct returns the profit of every item sold. Returns without an invoice count on the
+// day of the return.
 func (s *Service) ProfitByProduct(ctx context.Context, f ProfitFilter) ([]ProfitRow, error) {
 	return s.profitQuery(ctx, f, `
 		SELECT x.item_id, x.item_name, sum(x.qty), sum(x.revenue), sum(x.cost), sum(x.returned)
-		FROM (SELECT l.item_id, i.name AS item_name,`+profitLineExpr+profitFrom+`) x
+		FROM (SELECT l.item_id, i.name AS item_name,`+profitLineExpr+profitFrom+`
+			UNION ALL SELECT rl.item_id, i.name,`+noInvoiceReturnCols+noInvoiceReturnFrom+`) x
 		GROUP BY x.item_id, x.item_name
 		ORDER BY sum(x.revenue) - sum(x.cost) DESC, x.item_name`,
 		func(rows pgx.Rows) (ProfitRow, error) {
@@ -125,11 +148,13 @@ func (s *Service) ProfitByProduct(ctx context.Context, f ProfitFilter) ([]Profit
 		})
 }
 
-// ProfitByCustomer returns the profit made on every customer (walk-in sales are one row without a customer).
+// ProfitByCustomer returns the profit made on every customer (walk-in sales are one row without a
+// customer). Returns without an invoice count on the day of the return.
 func (s *Service) ProfitByCustomer(ctx context.Context, f ProfitFilter) ([]ProfitRow, error) {
 	return s.profitQuery(ctx, f, `
 		SELECT x.customer_id, x.customer_name, sum(x.qty), sum(x.revenue), sum(x.cost), sum(x.returned)
-		FROM (SELECT coalesce(v.customer_id, `+zeroUUID+`) AS customer_id, coalesce(p.name, 'Walk-in') AS customer_name,`+profitLineExpr+profitFrom+`) x
+		FROM (SELECT coalesce(v.customer_id, `+zeroUUID+`) AS customer_id, coalesce(p.name, 'Walk-in') AS customer_name,`+profitLineExpr+profitFrom+`
+			UNION ALL SELECT coalesce(r.customer_id, `+zeroUUID+`), coalesce(p.name, 'Walk-in'),`+noInvoiceReturnCols+noInvoiceReturnFrom+`) x
 		GROUP BY x.customer_id, x.customer_name
 		ORDER BY sum(x.revenue) - sum(x.cost) DESC, x.customer_name`,
 		func(rows pgx.Rows) (ProfitRow, error) {

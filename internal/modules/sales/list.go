@@ -47,6 +47,8 @@ type InvoiceRow struct {
 
 // ListInvoices returns one page of invoices, newest first, and the cursor of the next page (nil on
 // the last page). It uses the (tenant_id, company_id, doc_date, id) index; there is no OFFSET.
+// The date bounds (from, to and the cursor) are plain comparisons on doc_date, so only the monthly
+// partitions in range are read (ADR-0010).
 func (s *Service) ListInvoices(ctx context.Context, f InvoiceFilter) ([]InvoiceRow, *InvoiceCursor, error) {
 	f.CompanyID = s.company(ctx, f.CompanyID)
 	if f.Limit <= 0 || f.Limit > 200 {
@@ -65,7 +67,9 @@ func (s *Service) ListInvoices(ctx context.Context, f InvoiceFilter) ([]InvoiceR
 			FROM sales.invoices v LEFT JOIN core.parties p ON p.id = v.customer_id
 			WHERE v.company_id = $1
 			  AND ($2::uuid IS NULL OR v.customer_id = $2) AND ($3::text IS NULL OR v.kind = $3)
-			  AND ($4::date IS NULL OR v.doc_date >= $4) AND ($5::date IS NULL OR v.doc_date <= $5)
+			  AND v.doc_date >= coalesce($4::date, '-infinity'::date)
+			  AND v.doc_date <= coalesce($5::date, 'infinity'::date)
+			  AND v.doc_date <= coalesce($6::date, 'infinity'::date)
 			  AND ($6::date IS NULL OR (v.doc_date, v.id) < ($6::date, $7::uuid))
 			ORDER BY v.doc_date DESC, v.id DESC
 			LIMIT $8`,

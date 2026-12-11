@@ -730,9 +730,13 @@ func (s *Service) CancelInvoice(ctx context.Context, in CancelInput) error {
 		var customerID, journalID, branchID, salespersonID, orderID *uuid.UUID
 		var warehouseID uuid.UUID
 		var total dec.Decimal
-		err := tx.QueryRow(ctx, `
+		invDate, err := invoiceDate(ctx, tx, in.InvoiceID)
+		if err != nil {
+			return err
+		}
+		err = tx.QueryRow(ctx, `
 			SELECT doc_no, doc_date, status, customer_id, journal_id, warehouse_id, total, branch_id, salesperson_id, sales_order_id
-			FROM sales.invoices WHERE id = $1 AND company_id = $2 FOR UPDATE`, in.InvoiceID, in.CompanyID).
+			FROM sales.invoices WHERE id = $1 AND company_id = $2 AND doc_date = $3 FOR UPDATE`, in.InvoiceID, in.CompanyID, invDate).
 			Scan(&docNo, &invDate, &status, &customerID, &journalID, &warehouseID, &total, &branchID, &salespersonID, &orderID)
 		if err == pgx.ErrNoRows {
 			return apperr.NotFound("invoice")
@@ -754,7 +758,7 @@ func (s *Service) CancelInvoice(ctx context.Context, in CancelInput) error {
 		}
 		var returned dec.Decimal
 		var plans int
-		if err := tx.QueryRow(ctx, `SELECT coalesce(sum(returned_qty), 0) FROM sales.invoice_lines WHERE invoice_id = $1`, in.InvoiceID).Scan(&returned); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT coalesce(sum(returned_qty), 0) FROM sales.invoice_lines WHERE invoice_id = $1 AND doc_date = $2`, in.InvoiceID, invDate).Scan(&returned); err != nil {
 			return err
 		}
 		if err := tx.QueryRow(ctx, `SELECT count(*) FROM sales.installment_plans WHERE invoice_id = $1`, in.InvoiceID).Scan(&plans); err != nil {
@@ -865,6 +869,14 @@ func (s *Service) CancelInvoice(ctx context.Context, in CancelInput) error {
 				return err
 			}
 		}
+		// The commission accrued in the invoice journal is reversed with it; the commission rows follow.
+		commissions, err := reverseInvoiceCommissions(ctx, tx, in.InvoiceID, invDate)
+		if err != nil {
+			return err
+		}
+		if err := writeCommissions(ctx, tx, who.TenantID, in.CompanyID, in.InvoiceID, invDate, date, SrcInvoiceCancel, in.InvoiceID, docNo, reversalID, commissions); err != nil {
+			return err
+		}
 
 		// Daily summary and the order the invoice came from.
 		type ln struct {
@@ -872,7 +884,7 @@ func (s *Service) CancelInvoice(ctx context.Context, in CancelInput) error {
 			qty, total, cost, prof dec.Decimal
 			deliveryLine           *uuid.UUID
 		}
-		lr, err := tx.Query(ctx, `SELECT item_id, qty, line_total, cost_total, profit, delivery_line_id FROM sales.invoice_lines WHERE invoice_id = $1`, in.InvoiceID)
+		lr, err := tx.Query(ctx, `SELECT item_id, qty, line_total, cost_total, profit, delivery_line_id FROM sales.invoice_lines WHERE invoice_id = $1 AND doc_date = $2`, in.InvoiceID, invDate)
 		if err != nil {
 			return err
 		}
@@ -920,7 +932,7 @@ func (s *Service) CancelInvoice(ctx context.Context, in CancelInput) error {
 		if _, err := tx.Exec(ctx, `
 			UPDATE sales.invoices SET status = 'cancelled', cancelled_at = now(), cancelled_by = $2, cancel_reason = $3, credit_amount = 0,
 				updated_at = now(), updated_by = $2, version = version + 1
-			WHERE id = $1`, in.InvoiceID, userID(ctx), nullStr(in.Reason)); err != nil {
+			WHERE id = $1 AND doc_date = $4`, in.InvoiceID, userID(ctx), nullStr(in.Reason), invDate); err != nil {
 			return err
 		}
 		return s.emit(ctx, tx, "sales.invoice.cancelled", map[string]any{"invoice_id": in.InvoiceID, "company_id": in.CompanyID, "doc_no": docNo})

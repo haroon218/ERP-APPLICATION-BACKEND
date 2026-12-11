@@ -129,6 +129,83 @@ func (s *Service) Routes() chi.Router {
 		}
 		return out, err
 	}))
+	r.With(auth.Require("sales.return.post"), auth.Require(PermReturnWithoutInvoice)).Post("/returns/without-invoice", post(http.StatusCreated, func(r *http.Request, in NoInvoiceReturnInput) (any, error) {
+		in.CompanyID = companyOf(r)
+		out, err := s.CreateReturnWithoutInvoice(r.Context(), in)
+		if !canSeeCost(r.Context()) {
+			out.CostTotal = dec.Zero
+			for i := range out.Lines {
+				out.Lines[i].UnitCost, out.Lines[i].CostTotal = dec.Zero, dec.Zero
+			}
+		}
+		return out, err
+	}))
+
+	// Commissions.
+	r.With(auth.Require(PermCommissionView)).Get("/commissions", get(func(r *http.Request) (any, error) {
+		f := CommissionFilter{CompanyID: companyOf(r)}
+		var err error
+		if f.SalespersonID, err = httpx.QueryUUID(r, "salesperson_id"); err != nil {
+			return nil, err
+		}
+		if f.From, err = queryDate(r, "from"); err != nil {
+			return nil, err
+		}
+		if f.To, err = queryDate(r, "to"); err != nil {
+			return nil, err
+		}
+		if f.Limit, err = httpx.Limit(r, 100, 500); err != nil {
+			return nil, err
+		}
+		var cur CommissionCursor
+		if ok, err := httpx.DecodeCursor(r, &cur); err != nil {
+			return nil, err
+		} else if ok {
+			f.After = &cur
+		}
+		rep, err := s.Commissions(r.Context(), f)
+		if err != nil {
+			return nil, err
+		}
+		if !canSeeCost(r.Context()) {
+			// A profit-based base shows the profit.
+			for i := range rep.Salespeople {
+				rep.Salespeople[i].ProfitBase = dec.Zero
+			}
+			for i := range rep.Items {
+				if rep.Items[i].Basis == "profit" {
+					rep.Items[i].Base = dec.Zero
+				}
+			}
+		}
+		resp := struct {
+			CommissionReport
+			NextCursor string `json:"next_cursor,omitempty"`
+		}{CommissionReport: rep}
+		if rep.NextCursor != nil {
+			resp.NextCursor = httpx.EncodeCursor(rep.NextCursor)
+		}
+		return resp, nil
+	}))
+	r.With(auth.Require(PermCommissionView)).Get("/commission-rules", get(func(r *http.Request) (any, error) {
+		rows, err := s.ListCommissionRules(r.Context(), companyOf(r), r.URL.Query().Get("all") == "true")
+		return httpx.Page[CommissionRule]{Items: rows}, err
+	}))
+	r.With(auth.Require(PermCommissionCreate)).Post("/commission-rules", post(http.StatusCreated, func(r *http.Request, in CommissionRuleInput) (any, error) {
+		in.CompanyID = companyOf(r)
+		return s.CreateCommissionRule(r.Context(), in)
+	}))
+	// No body needed.
+	r.With(auth.Require(PermCommissionEdit)).Post("/commission-rules/{id}/deactivate", get(func(r *http.Request) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		if err := s.DeactivateCommissionRule(r.Context(), companyOf(r), id); err != nil {
+			return nil, err
+		}
+		return map[string]any{"id": id, "is_active": false}, nil
+	}))
 
 	// Customer credit.
 	r.With(auth.Require("acct.receipt.post")).Post("/receipts", post(http.StatusCreated, func(r *http.Request, in ReceiptInput) (any, error) {
