@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/erp/erp/internal/modules/sales"
+	"github.com/erp/erp/internal/platform/cache"
 	"github.com/erp/erp/internal/platform/tenancy"
 	"github.com/erp/erp/internal/shared/apperr"
 	"github.com/erp/erp/internal/shared/dec"
@@ -55,6 +56,9 @@ const (
 type Service struct {
 	Pool  *pgxpool.Pool
 	Sales *sales.Service
+	// Cache is the permission cache the consolidated reports resolve each company's permissions
+	// through (the API's shared cache, so role changes invalidate it). Nil uses a private one.
+	Cache cache.Cache
 }
 
 func (s *Service) sales() *sales.Service {

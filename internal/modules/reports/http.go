@@ -27,7 +27,7 @@ func companyOf(r *http.Request) uuid.UUID {
 // List reports answer JSON pages ({items, next_cursor, totals}) with ?cursor=&limit=, or the whole
 // report as CSV (?format=csv) or XLSX (?format=xlsx); exports need reports.export as well.
 func Mount(r chi.Router, d httpx.Deps) {
-	s := &Service{Pool: d.Pool}
+	s := &Service{Pool: d.Pool, Cache: d.Cache}
 	r.Mount("/reports", s.Routes())
 	alias := chi.NewRouter()
 	alias.Use(auth.RequireCompany)
@@ -74,6 +74,10 @@ func (s *Service) Routes() chi.Router {
 		r.Get("/{id}/runs", s.handleListRuns)
 	})
 	r.With(auth.Require(PermSchedule)).Get("/runs/{id}/output", s.handleRunOutput)
+
+	// Saved views and consolidated (multi-company) reports.
+	s.mountViews(r)
+	s.mountConsolidated(r)
 	return r
 }
 

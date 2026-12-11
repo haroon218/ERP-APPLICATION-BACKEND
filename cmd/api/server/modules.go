@@ -6,6 +6,7 @@ import (
 	"github.com/erp/erp/internal/modules/hr"
 	"github.com/erp/erp/internal/modules/inventory"
 	"github.com/erp/erp/internal/modules/mfg"
+	"github.com/erp/erp/internal/modules/notify"
 	"github.com/erp/erp/internal/modules/parties"
 	"github.com/erp/erp/internal/modules/payroll"
 	"github.com/erp/erp/internal/modules/pos"
@@ -38,6 +39,7 @@ var businessModules = []httpx.Module{
 	payroll.Mount,
 	templates.Mount,
 	reports.Mount,
+	notify.Mount,
 }
 
 // Every new company gets the default chart of accounts and the default units, reason codes and

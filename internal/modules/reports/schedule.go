@@ -15,9 +15,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/erp/erp/internal/modules/notify"
 	"github.com/erp/erp/internal/platform/audit"
 	"github.com/erp/erp/internal/platform/auth"
 	"github.com/erp/erp/internal/platform/cache"
+	"github.com/erp/erp/internal/platform/events"
 	"github.com/erp/erp/internal/platform/tenancy"
 	"github.com/erp/erp/internal/shared/apperr"
 	"github.com/erp/erp/internal/shared/ids"
@@ -27,8 +29,9 @@ import (
 // expression, a time zone, a format and recipients. RunDue runs the schedules that are due as their
 // owner (with the owner's current permissions), renders CSV and records a run with the output.
 //
-// Delivery is a mock: no e-mail is sent. The run records the recipients it would have gone to and
-// the worker logs it (KNOWN-ISSUES). The rendered CSV is kept in core.report_runs.output.
+// Delivery: the run queues one e-mail per recipient (core.mail_queue, the CSV attached from
+// core.report_runs.output) and emits reports.schedule.done for notification rules, in the
+// transaction that records the result; the worker's mail job sends the queue (notify.SendPending).
 
 // maxRunOutput caps the CSV kept per run; a larger result fails the run with a clear error.
 const maxRunOutput = 20 << 20
@@ -496,8 +499,7 @@ func (s *Service) runOne(ctx context.Context, authz *auth.Service, tenantID uuid
 		status, output, errText, delivered = "failed", nil, err.Error(), []string{}
 		slog.Warn("scheduled report failed", "tenant", tenantID, "schedule", sc.ID, "report", sc.ReportID, "error", err)
 	} else {
-		// Mock delivery: e-mail is not implemented. The run keeps the file and the recipients.
-		slog.Info("scheduled report rendered; e-mail not sent (mock delivery)", "tenant", tenantID, "schedule", sc.ID,
+		slog.Info("scheduled report rendered; e-mail queued", "tenant", tenantID, "schedule", sc.ID,
 			"report", sc.ReportID, "rows", rowsN, "bytes", buf.Len(), "recipients", len(delivered))
 	}
 	if delivered == nil {
@@ -506,9 +508,33 @@ func (s *Service) runOne(ctx context.Context, authz *auth.Service, tenantID uuid
 	tctx := tenancy.WithIdentity(ctx, tenancy.Identity{TenantID: tenantID, CompanyID: sc.CompanyID})
 	return tenancy.WithTx(tctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		dj, _ := json.Marshal(delivered)
-		_, err := tx.Exec(ctx, `
+		if _, err := tx.Exec(ctx, `
 			UPDATE core.report_runs SET status = $2, finished_at = $3, row_count = $4, bytes = $5, output = $6, error = $7, delivered_to = $8
-			WHERE id = $1`, j.runID, status, time.Now(), rowsN, buf.Len(), output, errText, dj)
-		return err
+			WHERE id = $1`, j.runID, status, time.Now(), rowsN, buf.Len(), output, errText, dj); err != nil {
+			return err
+		}
+		// E-mail delivery: one queued message per recipient with the CSV attached from the run; the
+		// worker's mail job sends them (notify.SendPending). delivered_to lists the queued addresses.
+		for _, to := range delivered {
+			if err := notify.QueueMail(ctx, tx, notify.Mail{CompanyID: sc.CompanyID, To: to, ReportRunID: j.runID,
+				Subject: "Scheduled report: " + sc.Name,
+				Body: fmt.Sprintf("The scheduled report %q (%s) ran at %s with %d rows. The file is attached.",
+					sc.Name, sc.ReportID, j.startedAt.UTC().Format("2006-01-02 15:04 UTC"), rowsN)}); err != nil {
+				var ae *apperr.Error
+				if errors.As(err, &ae) { // an address the mailer can never use: skip it, keep the run
+					slog.Warn("scheduled report recipient skipped", "schedule", sc.ID, "to", to, "error", err)
+					continue
+				}
+				return err
+			}
+		}
+		// Notification rules on reports.schedule.done (for example: tell the owner when a run fails).
+		e := ""
+		if errText != nil {
+			e = errText.(string)
+		}
+		return events.Emit(ctx, tx, notify.EventScheduleDone, "core.report_schedule", sc.ID, map[string]any{
+			"company_id": sc.CompanyID, "schedule_id": sc.ID, "run_id": j.runID, "name": sc.Name, "report_id": sc.ReportID,
+			"status": status, "rows": rowsN, "error": e, "owner_id": sc.OwnerID, "recipients": len(delivered)})
 	})
 }

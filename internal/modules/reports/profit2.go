@@ -102,7 +102,7 @@ const bundleCTE = `
 		JOIN sales.invoice_line_components c ON c.invoice_line_id = l.id AND c.invoice_doc_date = l.doc_date
 		CROSS JOIN LATERAL (SELECT EXISTS (
 			SELECT 1 FROM mfg.boms b JOIN mfg.bom_lines bl ON bl.bom_id = b.id
-			WHERE b.item_id = l.item_id AND b.kind = 'virtual' AND b.is_default AND bl.component_item_id = c.item_id AND bl.is_packing) AS packing) pk
+			WHERE b.item_id = l.item_id AND b.kind = 'virtual' AND b.is_default AND bl.component_item_id = c.item_id AND bl.is_packing AND NOT bl.is_byproduct) AS packing) pk
 		GROUP BY l.item_id),
 	mix AS (
 		SELECT mo.item_id, sum(inp.comp) AS comp, sum(inp.pack + ch.pack) AS pack, sum(ch.labor + ch.other) AS labor

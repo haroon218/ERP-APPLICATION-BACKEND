@@ -24,11 +24,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/erp/erp/internal/modules/notify"
 	"github.com/erp/erp/internal/platform/config"
 	"github.com/erp/erp/internal/platform/db"
 	"github.com/erp/erp/internal/platform/events"
 	"github.com/erp/erp/internal/platform/jobs"
 	"github.com/erp/erp/internal/platform/jobs/registry"
+	"github.com/erp/erp/internal/platform/mailer"
 	"github.com/erp/erp/internal/wiring"
 )
 
@@ -80,7 +82,7 @@ func run(log *slog.Logger) error {
 	if os.Getenv("ERP_JOBS") != "off" {
 		sched = jobs.New(pool, log)
 		sched.Concurrency = envInt("ERP_JOBS_CONCURRENCY", 4)
-		if err := sched.Register(registry.Standard(pool)...); err != nil {
+		if err := sched.Register(append(registry.Standard(pool), notify.MailJob(pool, mailer.FromEnv(log)))...); err != nil {
 			return err
 		}
 	}

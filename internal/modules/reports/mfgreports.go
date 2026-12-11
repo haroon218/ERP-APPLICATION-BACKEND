@@ -498,7 +498,7 @@ const costBuildUp = `
 		       coalesce(sum(ti.cost_total) FILTER (WHERE pk.packing), 0) AS pack
 		FROM mfg.transformation_inputs ti
 		CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM mfg.bom_lines bl
-		                                   WHERE bl.bom_id = t.bom_id AND bl.component_item_id = ti.item_id AND bl.is_packing) AS packing) pk
+		                                   WHERE bl.bom_id = t.bom_id AND bl.component_item_id = ti.item_id AND bl.is_packing AND NOT bl.is_byproduct) AS packing) pk
 		WHERE ti.transformation_id = t.id) inp
 	CROSS JOIN LATERAL (
 		SELECT coalesce(sum(c.amount) FILTER (WHERE c.charge_type = 'packing' AND NOT c.to_loss), 0) AS pack,

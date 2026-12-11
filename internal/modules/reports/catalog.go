@@ -134,6 +134,7 @@ func (s *Service) export(ctx context.Context, sink exportSink, flush func(), id,
 		return 0, apperr.Forbidden("forbidden", "You do not have permission %s.", PermExport)
 	}
 	ctx = withTimeout(ctx, exportTimeout)
+	sink = projectFrom(ctx, sink) // a saved view's column choice
 	// The first page is read before anything is written, so a bad filter is still a clean 4xx.
 	recs, next, err := r.csv(ctx, s, p, PageReq{Limit: exportPage})
 	if err != nil {
