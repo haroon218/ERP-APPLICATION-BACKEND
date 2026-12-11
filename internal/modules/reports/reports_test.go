@@ -515,9 +515,11 @@ func TestSalesAndPurchaseReports(t *testing.T) {
 	}
 	eq(t, "return day", days.Items[3].Revenue, "-3500")
 
+	// Profit by category and by branch (doc 13 §3.12) are these rows: the totals carry the same profit.
 	for _, dim := range []string{DimCategory, DimSalesperson, DimBranch} {
 		r := must(s.SalesBy(f.Ctx, dim, sf, PageReq{}))
 		eq(t, dim+" total", r.Totals.(SalesTotals).Revenue, "27600")
+		eq(t, dim+" profit", *r.Totals.(SalesTotals).Profit, "8000")
 	}
 
 	pm := must(s.SalesBy(f.Ctx, DimPaymentMethod, sf, PageReq{}))

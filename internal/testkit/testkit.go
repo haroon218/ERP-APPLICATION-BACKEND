@@ -194,6 +194,12 @@ func Eq(t testing.TB, what string, got dec.Decimal, want string) {
 //	I5 GL period balances agree with journal lines
 //	I16 every transformation (assembly, unpack, break bulk, work-order output, ...) adds up:
 //	    input + charges = output + waste + loss + variance, and agrees with its lines
+//	FIFO layers: a pool with FIFO/FEFO layers holds exactly what its layers have left
+//
+// The labels above are this package's own. In the numbering of docs/20 §"Invariants" they are:
+// I1 here = docs I6; I2 = docs I1 + I2; I3 = docs I3 + I5 + I7; I4 = docs I8 + I9 + I10;
+// I5 = docs I11; I16 = docs I16; FIFO layers = docs I4. Not checked here yet: docs I12, I13, I14,
+// I15, I17, I18 (see NEXT.md).
 func (f *Fixture) AssertInvariants() {
 	t := f.T
 	t.Helper()
@@ -221,6 +227,14 @@ func (f *Fixture) AssertInvariants() {
 	}
 	if n := f.scalar(`SELECT count(*) FROM inventory.cost_pools WHERE company_id = $1 AND (value < 0 OR (qty = 0 AND value <> 0))`, c); !n.IsZero() {
 		t.Errorf("I3: %s cost pools with negative or stranded value", n)
+	}
+	// FIFO layers (docs/20 I4): only FIFO/FEFO postings write layers; where a pool has them, what
+	// they have left is the pool.
+	if n := f.scalar(`
+		SELECT count(*) FROM inventory.cost_pools p
+		JOIN LATERAL (SELECT sum(l.qty_left) q, sum(l.value_left) v FROM inventory.cost_layers l WHERE l.cost_pool_id = p.id) l ON l.q IS NOT NULL
+		WHERE p.company_id = $1 AND (p.qty <> l.q OR p.value <> l.v)`, c); !n.IsZero() {
+		t.Errorf("FIFO layers: %s cost pools whose layers do not add up to the pool's quantity and value", n)
 	}
 	// I4
 	ledger := func(side string) dec.Decimal {

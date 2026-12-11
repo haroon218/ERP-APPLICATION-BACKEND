@@ -325,7 +325,10 @@ func TestMailRetriesAndFailures(t *testing.T) {
 		}
 		return nil
 	})
-	now := time.Now()
+	// One second ahead: on Windows Go's wall clock can trail PostgreSQL's now() (which stamped
+	// next_attempt_at) by a timer tick, and the mail would not be due yet. The retry back-off is
+	// at least a minute from the time passed in, so the checks below still hold.
+	now := time.Now().Add(time.Second)
 	failing := failMailer{}
 	if n, _ := SendPending(context.Background(), f.Pool, failing, now); n != 0 {
 		t.Fatalf("sent %d", n)
