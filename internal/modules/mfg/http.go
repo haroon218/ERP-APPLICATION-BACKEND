@@ -381,6 +381,10 @@ func (s *Service) Routes() chi.Router {
 		in.CompanyID = companyOf(r)
 		return s.RunMRP(r.Context(), in)
 	}))
+	r.With(auth.Require("mfg.mrp.convert")).Post("/mrp-suggestions/convert", post(http.StatusCreated, func(r *http.Request, in ConvertInput) (any, error) {
+		in.CompanyID = companyOf(r)
+		return s.ConvertSuggestions(r.Context(), in)
+	}))
 	r.With(auth.Require("mfg.subcontract.create")).Post("/subcontract-orders", post(http.StatusCreated, func(r *http.Request, in SubcontractInput) (any, error) {
 		in.CompanyID = companyOf(r)
 		return s.SendSubcontract(r.Context(), in)

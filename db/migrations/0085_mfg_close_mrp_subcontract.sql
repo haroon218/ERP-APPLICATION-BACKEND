@@ -34,7 +34,6 @@ ALTER TABLE mfg.mrp_suggestions
   ADD COLUMN IF NOT EXISTS converted_at timestamptz;
 ALTER TABLE mfg.mrp_runs
   ADD COLUMN IF NOT EXISTS source text NOT NULL DEFAULT 'manual' CHECK (source IN ('manual', 'job'));
-CREATE INDEX IF NOT EXISTS mrp_runs_company_ix ON mfg.mrp_runs (tenant_id, company_id, run_date DESC, id DESC);
 
 -- Subcontracting. On the final receipt, material sent that the goods did not use is returned to
 -- stock (qty_returned) or is a shortage at the vendor (qty_short): absorbed into the cost of the
@@ -52,7 +51,6 @@ ALTER TABLE mfg.subcontract_order_lines
 -- +goose Down
 ALTER TABLE mfg.subcontract_order_lines DROP COLUMN IF EXISTS qty_short, DROP COLUMN IF EXISTS qty_returned;
 ALTER TABLE mfg.subcontract_orders DROP COLUMN IF EXISTS debit_note_no, DROP COLUMN IF EXISTS shortage_value, DROP COLUMN IF EXISTS shortage_action;
-DROP INDEX IF EXISTS mfg.mrp_runs_company_ix;
 ALTER TABLE mfg.mrp_runs DROP COLUMN IF EXISTS source;
 ALTER TABLE mfg.mrp_suggestions DROP COLUMN IF EXISTS converted_at, DROP COLUMN IF EXISTS work_order_id, DROP COLUMN IF EXISTS purchase_order_id,
   DROP COLUMN IF EXISTS vendor_id, DROP COLUMN IF EXISTS low_level_code;
