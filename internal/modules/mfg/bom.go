@@ -40,6 +40,15 @@ type BomLineInput struct {
 	IsPacking      bool        `json:"is_packing"`
 	NotInNetWeight bool        `json:"not_in_net_weight"`
 	Qty2           dec.Decimal `json:"qty2"`
+	// SubstituteOfLine makes this line a substitute of another line of the same recipe (1-based
+	// line number in Lines). A substitute is used only when the primary is short, at its own cost;
+	// its Qty is what replaces the primary line's full quantity (ADR-0015).
+	SubstituteOfLine int `json:"substitute_of_line"`
+	// IsByproduct marks an output of a disassembly recipe as a by-product: it is valued by the
+	// recipe's byproduct_method and the main outputs share what is left.
+	IsByproduct bool `json:"is_byproduct"`
+	// ByproductValue is the fixed value per unit of a by-product (byproduct_method "manual").
+	ByproductValue dec.Decimal `json:"byproduct_value"`
 }
 
 // BomChargeInput is a cost added per unit made (labor, packing fee, overhead, other).
@@ -60,7 +69,23 @@ type BomInput struct {
 	Notes     string           `json:"notes"`
 	Lines     []BomLineInput   `json:"lines"`
 	Charges   []BomChargeInput `json:"charges"`
+	// ValidFrom and ValidTo bound the document dates this version is used for (inclusive; nil =
+	// open). When a new version starts on a date, the previous default version ends the day before.
+	ValidFrom *time.Time `json:"valid_from"`
+	ValidTo   *time.Time `json:"valid_to"`
+	// ByproductMethod is how a disassembly recipe values its by-products: none (they take no
+	// cost; default), net_realisable (their sale price) or manual (the fixed value on the line).
+	ByproductMethod string `json:"byproduct_method"`
+	// QCRequired receives the output of work orders made from this recipe into stock state "qc".
+	QCRequired bool `json:"qc_required"`
 }
+
+// By-product costing methods of a disassembly recipe (ADR-0015).
+const (
+	ByproductNone   = "none"
+	ByproductNRV    = "net_realisable"
+	ByproductManual = "manual"
+)
 
 // Bom is a stored recipe.
 type Bom struct {
@@ -74,14 +99,32 @@ type Bom struct {
 	OutputQty dec.Decimal `json:"output_qty"`
 	RoutingID uuid.UUID   `json:"routing_id"`
 	// IsDefault marks the current version, the one Quick Assembly uses.
-	IsDefault bool        `json:"is_default"`
-	IsActive  bool        `json:"is_active"`
-	Lines     []BomLine   `json:"lines"`
-	Charges   []BomCharge `json:"charges"`
+	IsDefault bool `json:"is_default"`
+	IsActive  bool `json:"is_active"`
+	// Lines are the primary lines. Substitutes are used only when their primary is short.
+	Lines           []BomLine   `json:"lines"`
+	Substitutes     []BomLine   `json:"substitutes"`
+	Charges         []BomCharge `json:"charges"`
+	ValidFrom       *time.Time  `json:"valid_from"`
+	ValidTo         *time.Time  `json:"valid_to"`
+	ByproductMethod string      `json:"byproduct_method"`
+	QCRequired      bool        `json:"qc_required"`
+}
+
+// substitutesOf returns the substitute lines of a primary line, in line order.
+func (b Bom) substitutesOf(lineID uuid.UUID) []BomLine {
+	var out []BomLine
+	for _, l := range b.Substitutes {
+		if l.SubstituteOf == lineID {
+			out = append(out, l)
+		}
+	}
+	return out
 }
 
 // BomLine is a stored recipe line.
 type BomLine struct {
+	ID             uuid.UUID   `json:"id"`
 	ItemID         uuid.UUID   `json:"item_id"`
 	ItemCode       string      `json:"item_code"`
 	ItemName       string      `json:"item_name"`
@@ -92,6 +135,9 @@ type BomLine struct {
 	IsPacking      bool        `json:"is_packing"`
 	InNetWeight    bool        `json:"count_in_net_weight"`
 	StandardSecond dec.Decimal `json:"qty2"`
+	SubstituteOf   uuid.UUID   `json:"substitute_of"`
+	IsByproduct    bool        `json:"is_byproduct"`
+	ByproductValue dec.Decimal `json:"byproduct_value"`
 }
 
 // BomCharge is a stored recipe charge.
@@ -104,8 +150,9 @@ type BomCharge struct {
 
 var chargeTypes = map[string]bool{"labor": true, "packing": true, "overhead": true, "other": true}
 
-// CreateBom stores a new recipe version for an item. The previous default version is kept for
-// history and stops being the default.
+// CreateBom stores a new recipe version for an item. The previous default version of the same
+// class (making recipes, or disassembly recipes) is kept for history and stops being the default;
+// when the new version has a start date, the previous one ends the day before.
 func (s *Service) CreateBom(ctx context.Context, in BomInput) (Bom, error) {
 	var out Bom
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -124,30 +171,90 @@ func (s *Service) CreateBom(ctx context.Context, in BomInput) (Bom, error) {
 		if !in.OutputQty.IsPositive() {
 			in.OutputQty = dec.I(1)
 		}
+		if in.ByproductMethod == "" {
+			in.ByproductMethod = ByproductNone
+		}
+		switch in.ByproductMethod {
+		case ByproductNone, ByproductNRV, ByproductManual:
+		default:
+			return apperr.Validation("bad_byproduct_method", "unknown by-product method %q", in.ByproductMethod)
+		}
+		if in.ValidFrom != nil && in.ValidTo != nil && in.ValidTo.Before(*in.ValidFrom) {
+			return apperr.Validation("bad_validity", "a recipe cannot end before it starts")
+		}
 		item, err := inventory.GetItem(ctx, tx, in.ItemID)
 		if err != nil {
 			return err
 		}
-		if in.Kind == "virtual" && item.Stocked() {
+		switch {
+		case in.Kind == "virtual" && item.Stocked():
 			return apperr.Validation("virtual_needs_combo", "a virtual recipe belongs to a combo item that holds no stock of its own; %s holds stock", item.Name)
-		}
-		if in.Kind != "virtual" && !item.Stocked() {
+		case in.Kind == "recipe" && !item.Stocked() && item.ItemType != "combo":
+			// A menu item sold in recipe mode goes through the sales combo path (ADR-0015).
+			return apperr.Validation("recipe_needs_combo", "a menu item made to order must be a combo item; %s is a %s", item.Name, item.ItemType)
+		case in.Kind != "virtual" && in.Kind != "recipe" && !item.Stocked():
 			return apperr.Validation("not_stocked", "item %s does not hold stock, so it cannot be assembled", item.Name)
+		}
+		// Validate substitutes and by-products before anything is written.
+		mains := 0
+		for i, l := range in.Lines {
+			if l.SubstituteOfLine != 0 {
+				if in.Kind == "virtual" || in.Kind == "disassembly" {
+					return apperr.Validation("substitute_not_supported", "a %s recipe cannot have substitutes", in.Kind)
+				}
+				p := l.SubstituteOfLine - 1
+				if p < 0 || p >= len(in.Lines) || p == i || in.Lines[p].SubstituteOfLine != 0 {
+					return apperr.Validation("bad_substitute", "line %d: a substitute must point at a primary line of the same recipe", i+1)
+				}
+				if in.Lines[p].ItemID == l.ItemID {
+					return apperr.Validation("bad_substitute", "line %d: a substitute must be another item", i+1)
+				}
+			}
+			if l.IsByproduct {
+				if in.Kind != "disassembly" {
+					return apperr.Validation("byproduct_not_supported", "only a disassembly recipe has by-products")
+				}
+				if l.ByproductValue.IsNegative() {
+					return apperr.Validation("bad_amount", "a by-product value cannot be negative")
+				}
+			} else if l.SubstituteOfLine == 0 {
+				mains++
+			}
+		}
+		if mains == 0 {
+			return apperr.Validation("no_lines", "a recipe needs at least one main line")
 		}
 		var version int
 		if err := tx.QueryRow(ctx, `SELECT coalesce(max(version), 0) + 1 FROM mfg.boms WHERE company_id = $1 AND item_id = $2`, in.CompanyID, in.ItemID).Scan(&version); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `UPDATE mfg.boms SET is_default = false, updated_at = now() WHERE company_id = $1 AND item_id = $2 AND is_default`, in.CompanyID, in.ItemID); err != nil {
+		disassembly := in.Kind == "disassembly"
+		if in.ValidFrom != nil {
+			if _, err := tx.Exec(ctx, `
+				UPDATE mfg.boms SET valid_to = $4::date - 1, updated_at = now()
+				WHERE company_id = $1 AND item_id = $2 AND is_default AND is_active AND (kind = 'disassembly') = $3
+				  AND valid_to IS NULL AND (valid_from IS NULL OR valid_from < $4::date)`,
+				in.CompanyID, in.ItemID, disassembly, *in.ValidFrom); err != nil {
+				return err
+			}
+		}
+		if _, err := tx.Exec(ctx, `UPDATE mfg.boms SET is_default = false, updated_at = now() WHERE company_id = $1 AND item_id = $2 AND is_default AND (kind = 'disassembly') = $3`,
+			in.CompanyID, in.ItemID, disassembly); err != nil {
 			return err
 		}
 		bomID := ids.New()
 		code := fmt.Sprintf("BOM-%s-v%d", item.Code, version)
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO mfg.boms (id, tenant_id, company_id, item_id, code, version, kind, output_qty, output_uom_id, routing_id, notes, created_by, updated_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12)`,
-			bomID, id.TenantID, in.CompanyID, in.ItemID, code, version, in.Kind, in.OutputQty, item.BaseUomID, nullUUID(in.RoutingID), nullStr(in.Notes), nullUUID(id.UserID)); err != nil {
+			INSERT INTO mfg.boms (id, tenant_id, company_id, item_id, code, version, kind, output_qty, output_uom_id, routing_id, notes, created_by, updated_by,
+				valid_from, valid_to, byproduct_method, qc_required)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $12, $13, $14, $15, $16)`,
+			bomID, id.TenantID, in.CompanyID, in.ItemID, code, version, in.Kind, in.OutputQty, item.BaseUomID, nullUUID(in.RoutingID), nullStr(in.Notes), nullUUID(id.UserID),
+			in.ValidFrom, in.ValidTo, in.ByproductMethod, in.QCRequired); err != nil {
 			return fmt.Errorf("mfg: insert bom: %w", err)
+		}
+		lineIDs := make([]uuid.UUID, len(in.Lines))
+		for i := range lineIDs {
+			lineIDs[i] = ids.New()
 		}
 		for i, l := range in.Lines {
 			if l.ItemID == in.ItemID {
@@ -181,10 +288,21 @@ func (s *Service) CreateBom(ctx context.Context, in BomInput) (Bom, error) {
 			if l.Qty2.IsPositive() {
 				q2 = &l.Qty2
 			}
+			var subOf *uuid.UUID
+			if l.SubstituteOfLine != 0 {
+				subOf = &lineIDs[l.SubstituteOfLine-1]
+			}
+			var bpValue *dec.Decimal
+			if l.IsByproduct && in.ByproductMethod == ByproductManual {
+				v := dec.Money(l.ByproductValue)
+				bpValue = &v
+			}
 			if _, err := tx.Exec(ctx, `
-				INSERT INTO mfg.bom_lines (id, tenant_id, bom_id, line_no, component_item_id, qty, uom_id, qty2, scrap_pct, is_packing, count_in_net_weight)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-				ids.New(), id.TenantID, bomID, i+1, l.ItemID, l.Qty, uomID, q2, l.ScrapPct, l.IsPacking, !l.NotInNetWeight && !l.IsPacking); err != nil {
+				INSERT INTO mfg.bom_lines (id, tenant_id, bom_id, line_no, component_item_id, qty, uom_id, qty2, scrap_pct, is_packing, count_in_net_weight,
+					substitute_of, is_byproduct, byproduct_value)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+				lineIDs[i], id.TenantID, bomID, i+1, l.ItemID, l.Qty, uomID, q2, l.ScrapPct, l.IsPacking, !l.NotInNetWeight && !l.IsPacking,
+				subOf, l.IsByproduct, bpValue); err != nil {
 				return fmt.Errorf("mfg: insert bom line: %w", err)
 			}
 		}
@@ -208,7 +326,8 @@ func (s *Service) CreateBom(ctx context.Context, in BomInput) (Bom, error) {
 				return err
 			}
 		}
-		if in.Kind != "virtual" {
+		// A disassembly recipe takes the item apart; only a recipe that makes stock marks it made.
+		if item.Stocked() && in.Kind != "disassembly" {
 			if _, err := tx.Exec(ctx, `UPDATE inventory.items SET is_manufactured = true, updated_at = now() WHERE id = $1 AND NOT is_manufactured`, in.ItemID); err != nil {
 				return err
 			}
@@ -255,9 +374,21 @@ func (s *Service) DefaultBom(ctx context.Context, companyID, itemID uuid.UUID) (
 	return out, err
 }
 
+// BomOn returns the making recipe of an item valid on a date (see bomOn).
+func (s *Service) BomOn(ctx context.Context, companyID, itemID uuid.UUID, date time.Time) (Bom, error) {
+	var out Bom
+	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		out, err = bomOn(ctx, tx, companyID, itemID, dateOrToday(date), false)
+		return err
+	})
+	return out, err
+}
+
+// defaultBom returns the default making recipe (not a disassembly recipe) of an item.
 func defaultBom(ctx context.Context, tx pgx.Tx, companyID, itemID uuid.UUID) (Bom, error) {
 	var bomID uuid.UUID
-	err := tx.QueryRow(ctx, `SELECT id FROM mfg.boms WHERE company_id = $1 AND item_id = $2 AND is_default AND is_active`, companyID, itemID).Scan(&bomID)
+	err := tx.QueryRow(ctx, `SELECT id FROM mfg.boms WHERE company_id = $1 AND item_id = $2 AND is_default AND is_active AND kind <> 'disassembly'`, companyID, itemID).Scan(&bomID)
 	if err == pgx.ErrNoRows {
 		return Bom{}, apperr.Validation("no_recipe", "this product has no recipe yet")
 	}
@@ -267,13 +398,45 @@ func defaultBom(ctx context.Context, tx pgx.Tx, companyID, itemID uuid.UUID) (Bo
 	return loadBom(ctx, tx, bomID)
 }
 
+// bomOn returns the recipe of an item that is valid on a document date: the default version when
+// its dates cover the date, otherwise the newest active version whose dates do (ADR-0015).
+// disassembly selects the disassembly recipes instead of the making ones.
+func bomOn(ctx context.Context, tx pgx.Tx, companyID, itemID uuid.UUID, date time.Time, disassembly bool) (Bom, error) {
+	var bomID uuid.UUID
+	err := tx.QueryRow(ctx, `
+		SELECT id FROM mfg.boms
+		WHERE company_id = $1 AND item_id = $2 AND is_active AND (kind = 'disassembly') = $3
+		  AND (valid_from IS NULL OR valid_from <= $4::date) AND (valid_to IS NULL OR valid_to >= $4::date)
+		ORDER BY is_default DESC, version DESC LIMIT 1`, companyID, itemID, disassembly, date).Scan(&bomID)
+	if err == pgx.ErrNoRows {
+		var exists bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM mfg.boms WHERE company_id = $1 AND item_id = $2 AND is_active AND (kind = 'disassembly') = $3)`,
+			companyID, itemID, disassembly).Scan(&exists); err != nil {
+			return Bom{}, err
+		}
+		if exists {
+			return Bom{}, apperr.Validation("no_recipe_on_date", "no version of this recipe is valid on %s", date.Format("2006-01-02"))
+		}
+		if disassembly {
+			return Bom{}, apperr.Validation("no_recipe", "this item has no disassembly recipe yet")
+		}
+		return Bom{}, apperr.Validation("no_recipe", "this product has no recipe yet")
+	}
+	if err != nil {
+		return Bom{}, err
+	}
+	return loadBom(ctx, tx, bomID)
+}
+
 // bomCols are the header columns scanned by scanBom; the query must join inventory.items i.
-const bomCols = `b.id, b.item_id, i.code, i.name, b.code, b.version, b.kind, b.output_qty, b.routing_id, b.is_default, b.is_active`
+const bomCols = `b.id, b.item_id, i.code, i.name, b.code, b.version, b.kind, b.output_qty, b.routing_id, b.is_default, b.is_active,
+	b.valid_from, b.valid_to, b.byproduct_method, b.qc_required`
 
 func scanBom(row pgx.Row) (Bom, error) {
 	var b Bom
 	var routing *uuid.UUID
-	err := row.Scan(&b.ID, &b.ItemID, &b.ItemCode, &b.ItemName, &b.Code, &b.Version, &b.Kind, &b.OutputQty, &routing, &b.IsDefault, &b.IsActive)
+	err := row.Scan(&b.ID, &b.ItemID, &b.ItemCode, &b.ItemName, &b.Code, &b.Version, &b.Kind, &b.OutputQty, &routing, &b.IsDefault, &b.IsActive,
+		&b.ValidFrom, &b.ValidTo, &b.ByproductMethod, &b.QCRequired)
 	if routing != nil {
 		b.RoutingID = *routing
 	}
@@ -304,10 +467,11 @@ func fillBoms(ctx context.Context, tx pgx.Tx, boms []Bom) error {
 	at := make(map[uuid.UUID]int, len(boms))
 	for i, b := range boms {
 		ids[i], at[b.ID] = b.ID, i
-		boms[i].Lines, boms[i].Charges = []BomLine{}, []BomCharge{}
+		boms[i].Lines, boms[i].Substitutes, boms[i].Charges = []BomLine{}, []BomLine{}, []BomCharge{}
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT l.bom_id, l.component_item_id, i.code, i.name, l.qty, l.uom_id, u.code, l.scrap_pct, l.is_packing, l.count_in_net_weight, coalesce(l.qty2, 0)
+		SELECT l.bom_id, l.id, l.component_item_id, i.code, i.name, l.qty, l.uom_id, u.code, l.scrap_pct, l.is_packing, l.count_in_net_weight, coalesce(l.qty2, 0),
+			coalesce(l.substitute_of, '00000000-0000-0000-0000-000000000000'::uuid), l.is_byproduct, coalesce(l.byproduct_value, 0)
 		FROM mfg.bom_lines l JOIN inventory.uoms u ON u.id = l.uom_id JOIN inventory.items i ON i.id = l.component_item_id
 		WHERE l.bom_id = ANY($1) ORDER BY l.bom_id, l.line_no`, ids)
 	if err != nil {
@@ -316,11 +480,17 @@ func fillBoms(ctx context.Context, tx pgx.Tx, boms []Bom) error {
 	for rows.Next() {
 		var bomID uuid.UUID
 		var l BomLine
-		if err := rows.Scan(&bomID, &l.ItemID, &l.ItemCode, &l.ItemName, &l.Qty, &l.UomID, &l.UomCode, &l.ScrapPct, &l.IsPacking, &l.InNetWeight, &l.StandardSecond); err != nil {
+		if err := rows.Scan(&bomID, &l.ID, &l.ItemID, &l.ItemCode, &l.ItemName, &l.Qty, &l.UomID, &l.UomCode, &l.ScrapPct, &l.IsPacking, &l.InNetWeight, &l.StandardSecond,
+			&l.SubstituteOf, &l.IsByproduct, &l.ByproductValue); err != nil {
 			rows.Close()
 			return err
 		}
-		boms[at[bomID]].Lines = append(boms[at[bomID]].Lines, l)
+		b := &boms[at[bomID]]
+		if l.SubstituteOf != uuid.Nil {
+			b.Substitutes = append(b.Substitutes, l)
+		} else {
+			b.Lines = append(b.Lines, l)
+		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
@@ -350,12 +520,25 @@ type Component struct {
 	Qty    dec.Decimal
 }
 
-// ComboComponents returns what one unit of a virtual combo is made of. The second result is false
-// when the item has no virtual recipe. The sales module calls this through a function value.
+// ComboComponents returns what one unit of a combo sold today is made of. The second result is
+// false when the item has no virtual or recipe-mode recipe. The sales module calls this through a
+// function value.
 func ComboComponents(ctx context.Context, tx pgx.Tx, itemID uuid.UUID) ([]Component, bool, error) {
+	return ComboComponentsOn(ctx, tx, itemID, dateOrToday(time.Time{}))
+}
+
+// ComboComponentsOn returns what one unit of a combo sold on a date is made of: the components of
+// its virtual recipe, or the ingredients of its recipe-mode recipe (a menu item made to order, whose
+// sale deducts its ingredients, scrap included). The version used is the one valid on the date.
+func ComboComponentsOn(ctx context.Context, tx pgx.Tx, itemID uuid.UUID, date time.Time) ([]Component, bool, error) {
 	var bomID uuid.UUID
 	var outQty dec.Decimal
-	err := tx.QueryRow(ctx, `SELECT id, output_qty FROM mfg.boms WHERE item_id = $1 AND kind = 'virtual' AND is_default AND is_active`, itemID).Scan(&bomID, &outQty)
+	var kind string
+	err := tx.QueryRow(ctx, `
+		SELECT b.id, b.output_qty, b.kind FROM mfg.boms b JOIN inventory.items i ON i.id = b.item_id
+		WHERE b.item_id = $1 AND b.is_active AND (b.kind = 'virtual' OR (b.kind = 'recipe' AND i.item_type = 'combo'))
+		  AND (b.valid_from IS NULL OR b.valid_from <= $2::date) AND (b.valid_to IS NULL OR b.valid_to >= $2::date)
+		ORDER BY b.is_default DESC, b.version DESC LIMIT 1`, itemID, date).Scan(&bomID, &outQty, &kind)
 	if err == pgx.ErrNoRows {
 		return nil, false, nil
 	}
@@ -372,7 +555,11 @@ func ComboComponents(ctx context.Context, tx pgx.Tx, itemID uuid.UUID) ([]Compon
 		if err != nil {
 			return nil, false, err
 		}
-		c, err := inventory.ToBase(ctx, tx, comp, comp.StdQty2PerQty, l.Qty, l.UomID)
+		q := l.Qty
+		if kind == "recipe" && l.ScrapPct.IsPositive() {
+			q = q.Mul(hundred.Add(l.ScrapPct)).Div(hundred)
+		}
+		c, err := inventory.ToBase(ctx, tx, comp, comp.StdQty2PerQty, q, l.UomID)
 		if err != nil {
 			return nil, false, err
 		}

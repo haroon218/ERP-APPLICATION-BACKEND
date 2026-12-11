@@ -192,6 +192,8 @@ func Eq(t testing.TB, what string, got dec.Decimal, want string) {
 //	I4 sub-ledgers agree with their control accounts (AR net of customer advances, AP net of vendor
 //	   advances, loans), and open items agree with the ledgers
 //	I5 GL period balances agree with journal lines
+//	I16 every transformation (assembly, unpack, break bulk, work-order output, ...) adds up:
+//	    input + charges = output + waste + loss + variance, and agrees with its lines
 func (f *Fixture) AssertInvariants() {
 	t := f.T
 	t.Helper()
@@ -244,6 +246,21 @@ func (f *Fixture) AssertInvariants() {
 		     g AS (SELECT account_id, period_start p, sum(debit) d, sum(credit) c FROM acct.gl_period_balances WHERE company_id = $1 GROUP BY 1, 2)
 		SELECT count(*) FROM j FULL JOIN g USING (account_id, p) WHERE coalesce(j.d, 0) <> coalesce(g.d, 0) OR coalesce(j.c, 0) <> coalesce(g.c, 0)`, c); !n.IsZero() {
 		t.Errorf("I5: %s account periods where gl_period_balances disagree with journal lines", n)
+	}
+	// I16 (docs/20): every transformation adds up — input cost + charges = output cost + waste cost
+	// + loss cost + variance (the variance of a work order valued at standard, migration 0052) —
+	// and its header agrees with its input and output lines.
+	if n := f.scalar(`
+		SELECT count(*) FROM mfg.transformations
+		WHERE company_id = $1 AND input_cost + charge_cost <> output_cost + waste_cost + loss_cost + variance`, c); !n.IsZero() {
+		t.Errorf("I16: %s transformations where input + charges <> output + waste + loss + variance", n)
+	}
+	if n := f.scalar(`
+		SELECT count(*) FROM mfg.transformations t
+		WHERE t.company_id = $1
+		  AND (t.input_cost <> (SELECT coalesce(sum(i.cost_total), 0) FROM mfg.transformation_inputs i WHERE i.transformation_id = t.id)
+		    OR t.output_cost + t.waste_cost <> (SELECT coalesce(sum(o.cost_total), 0) FROM mfg.transformation_outputs o WHERE o.transformation_id = t.id))`, c); !n.IsZero() {
+		t.Errorf("I16: %s transformations whose costs disagree with their input or output lines", n)
 	}
 }
 

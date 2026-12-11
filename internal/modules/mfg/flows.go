@@ -73,7 +73,8 @@ func assembleTx(ctx context.Context, tx pgx.Tx, in AssembleInput, depth int) (Re
 	if in.BomID != uuid.Nil {
 		bom, err = loadBom(ctx, tx, in.BomID)
 	} else {
-		bom, err = defaultBom(ctx, tx, in.CompanyID, in.ItemID)
+		// The recipe version valid on the document date (ADR-0015).
+		bom, err = bomOn(ctx, tx, in.CompanyID, in.ItemID, dateOrToday(in.Date), false)
 	}
 	if err != nil {
 		return Result{}, err
@@ -86,6 +87,9 @@ func assembleTx(ctx context.Context, tx pgx.Tx, in AssembleInput, depth int) (Re
 	}
 	if bom.Kind == "virtual" {
 		return Result{}, apperr.Validation("virtual_combo", "a virtual combo holds no stock: its components are deducted when it is sold")
+	}
+	if bom.Kind == "disassembly" {
+		return Result{}, apperr.Validation("bom_mismatch", "a disassembly recipe takes the item apart; it cannot assemble it")
 	}
 	ratio := dec.Div(in.Qty, bom.OutputQty)
 	lots := map[uuid.UUID][]ComponentLot{}
@@ -101,6 +105,19 @@ func assembleTx(ctx context.Context, tx pgx.Tx, in AssembleInput, depth int) (Re
 		if in.AutoSubAssemble && depth < 5 {
 			if err := subAssemble(ctx, tx, in, l, need, depth); err != nil {
 				return Result{}, err
+			}
+		}
+		// A short component with substitutes is completed from them, unless lots were picked for it.
+		if len(lots[l.ItemID]) == 0 {
+			takes, substituted, err := withSubstitutes(ctx, tx, in.CompanyID, in.WarehouseID, bom, l, need)
+			if err != nil {
+				return Result{}, err
+			}
+			if substituted {
+				for _, t := range takes {
+					inputs = append(inputs, InputLine{ItemID: t.line.ItemID, Qty: t.qty})
+				}
+				continue
 			}
 		}
 		lines, err := componentInputs(ctx, tx, l, need, lots[l.ItemID])
@@ -169,7 +186,7 @@ func componentInputs(ctx context.Context, tx pgx.Tx, l BomLine, need dec.Decimal
 // subAssemble makes the missing quantity of a component that has a recipe of its own.
 func subAssemble(ctx context.Context, tx pgx.Tx, in AssembleInput, l BomLine, need dec.Decimal, depth int) error {
 	var has bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM mfg.boms WHERE company_id = $1 AND item_id = $2 AND is_default AND is_active AND kind <> 'virtual')`,
+	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM mfg.boms WHERE company_id = $1 AND item_id = $2 AND is_default AND is_active AND kind NOT IN ('virtual', 'disassembly'))`,
 		in.CompanyID, l.ItemID).Scan(&has); err != nil || !has {
 		return err
 	}

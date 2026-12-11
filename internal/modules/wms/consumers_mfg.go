@@ -121,7 +121,8 @@ func (s *Service) OnWorkOrderCompleted(ctx context.Context, e events.Event) erro
 			return err
 		}
 		for _, o := range p.Outputs {
-			if !o.Qty.IsPositive() {
+			// Output held for inspection (state "qc") is not put away until it is accepted.
+			if !o.Qty.IsPositive() || o.State == "qc" {
 				continue
 			}
 			if err := queuePutaway(ctx, tx, c, p.WarehouseID, nil, SourceWorkOrder, p.WorkOrderID,

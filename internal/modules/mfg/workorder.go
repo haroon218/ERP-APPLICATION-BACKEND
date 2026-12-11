@@ -152,6 +152,8 @@ type WorkOrderInput struct {
 	// Costing is actual or standard. Empty: standard when the product is valued at standard
 	// (its valuation method, or the company's), actual otherwise.
 	Costing string `json:"costing"`
+	// QCRequired receives the output into stock state "qc" until it is inspected. Nil: as the recipe says.
+	QCRequired *bool `json:"qc_required"`
 }
 
 // WorkOrderMaterial is a component requirement of a work order, in the recipe's unit.
@@ -195,9 +197,14 @@ type WorkOrder struct {
 	Costing      string      `json:"costing"`
 	// VariancePosted is what the work order has posted to Production Variance: completion
 	// variances under standard costing, and unused work in progress on close.
-	VariancePosted dec.Decimal          `json:"variance_posted"`
-	Materials      []WorkOrderMaterial  `json:"materials"`
-	Operations     []WorkOrderOperation `json:"operations"`
+	VariancePosted dec.Decimal `json:"variance_posted"`
+	// QCRequired: output is received into stock state "qc" and waits for InspectOutput.
+	QCRequired    bool                 `json:"qc_required"`
+	QtyQCPending  dec.Decimal          `json:"qty_qc_pending"`
+	QtyQCAccepted dec.Decimal          `json:"qty_qc_accepted"`
+	QtyQCRejected dec.Decimal          `json:"qty_qc_rejected"`
+	Materials     []WorkOrderMaterial  `json:"materials"`
+	Operations    []WorkOrderOperation `json:"operations"`
 }
 
 // CreateWorkOrder plans a work order: it explodes the recipe into material requirements, copies the
@@ -209,12 +216,14 @@ func (s *Service) CreateWorkOrder(ctx context.Context, in WorkOrderInput) (WorkO
 		if !in.Qty.IsPositive() {
 			return apperr.Validation("bad_qty", "the quantity to make must be greater than zero")
 		}
+		date := dateOrToday(in.Date)
 		var bom Bom
 		var err error
 		if in.BomID != uuid.Nil {
 			bom, err = loadBom(ctx, tx, in.BomID)
 		} else {
-			bom, err = defaultBom(ctx, tx, in.CompanyID, in.ItemID)
+			// The recipe version valid on the order date (ADR-0015).
+			bom, err = bomOn(ctx, tx, in.CompanyID, in.ItemID, date, false)
 		}
 		if err != nil {
 			return err
@@ -222,17 +231,20 @@ func (s *Service) CreateWorkOrder(ctx context.Context, in WorkOrderInput) (WorkO
 		if in.ItemID == uuid.Nil {
 			in.ItemID = bom.ItemID
 		}
-		if bom.ItemID != in.ItemID || bom.Kind == "virtual" {
+		if bom.ItemID != in.ItemID || bom.Kind == "virtual" || bom.Kind == "disassembly" {
 			return apperr.Validation("bom_mismatch", "the recipe cannot be used to make this product")
 		}
 		if in.RoutingID == uuid.Nil {
 			in.RoutingID = bom.RoutingID
 		}
+		qc := bom.QCRequired
+		if in.QCRequired != nil {
+			qc = *in.QCRequired
+		}
 		costing, itemStd, err := workOrderCosting(ctx, tx, in.CompanyID, in.ItemID, in.Costing)
 		if err != nil {
 			return err
 		}
-		date := dateOrToday(in.Date)
 		woID := ids.New()
 		docNo, err := numbering.Next(ctx, tx, in.CompanyID, WorkOrderSource, "WO")
 		if err != nil {
@@ -240,10 +252,10 @@ func (s *Service) CreateWorkOrder(ctx context.Context, in WorkOrderInput) (WorkO
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO mfg.work_orders (id, tenant_id, company_id, doc_no, doc_date, item_id, bom_id, routing_id, warehouse_id, qty_planned,
-				planned_start, planned_end, sales_order_line_id, backflush, notes, created_by, updated_by, costing)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16, $17)`,
+				planned_start, planned_end, sales_order_line_id, backflush, notes, created_by, updated_by, costing, qc_required)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16, $17, $18)`,
 			woID, id.TenantID, in.CompanyID, docNo, date, in.ItemID, bom.ID, nullUUID(in.RoutingID), in.WarehouseID, in.Qty,
-			in.PlannedStart, in.PlannedEnd, nullUUID(in.SalesOrderLineID), !in.ManualIssue, nullStr(in.Notes), nullUUID(id.UserID), costing); err != nil {
+			in.PlannedStart, in.PlannedEnd, nullUUID(in.SalesOrderLineID), !in.ManualIssue, nullStr(in.Notes), nullUUID(id.UserID), costing, qc); err != nil {
 			return fmt.Errorf("mfg: insert work order: %w", err)
 		}
 		ratio := dec.Div(in.Qty, bom.OutputQty)
@@ -330,12 +342,14 @@ func loadWorkOrder(ctx context.Context, tx pgx.Tx, woID uuid.UUID, lock bool) (W
 	var w WorkOrder
 	var routing *uuid.UUID
 	q := `SELECT id, company_id, doc_no, doc_date, item_id, bom_id, routing_id, warehouse_id, qty_planned, qty_done, qty_scrap, status, backflush,
-		wip_issued, wip_relieved, standard_cost, actual_cost, variance, costing, variance_posted FROM mfg.work_orders WHERE id = $1`
+		wip_issued, wip_relieved, standard_cost, actual_cost, variance, costing, variance_posted, qc_required, qty_qc_pending, qty_qc_accepted, qty_qc_rejected
+		FROM mfg.work_orders WHERE id = $1`
 	if lock {
 		q += ` FOR UPDATE`
 	}
 	err := tx.QueryRow(ctx, q, woID).Scan(&w.ID, &w.CompanyID, &w.DocNo, &w.Date, &w.ItemID, &w.BomID, &routing, &w.WarehouseID, &w.QtyPlanned, &w.QtyDone, &w.QtyScrap,
-		&w.Status, &w.Backflush, &w.WipIssued, &w.WipRelieved, &w.StandardCost, &w.ActualCost, &w.Variance, &w.Costing, &w.VariancePosted)
+		&w.Status, &w.Backflush, &w.WipIssued, &w.WipRelieved, &w.StandardCost, &w.ActualCost, &w.Variance, &w.Costing, &w.VariancePosted,
+		&w.QCRequired, &w.QtyQCPending, &w.QtyQCAccepted, &w.QtyQCRejected)
 	if err == pgx.ErrNoRows {
 		return w, apperr.NotFound("work order")
 	}
@@ -625,13 +639,28 @@ func (s *Service) CompleteWorkOrder(ctx context.Context, in CompleteInput) (Resu
 
 		t := TransformInput{CompanyID: w.CompanyID, WarehouseID: w.WarehouseID, Date: in.Date, Kind: KindWorkOrder, BomID: w.BomID,
 			WorkOrderID: w.ID, AllocMethod: in.AllocMethod, Notes: w.DocNo, Standard: standardFor(w)}
+		if w.QCRequired {
+			t.QCItemID = w.ItemID
+		}
+		bom, err := loadBom(ctx, tx, w.BomID)
+		if err != nil {
+			return err
+		}
 		if w.Backflush {
 			for _, m := range w.Materials {
 				take := dec.Qty(m.QtyRequired.Mul(share))
 				if !take.IsPositive() {
 					continue
 				}
-				t.Inputs = append(t.Inputs, InputLine{ItemID: m.ItemID, Qty: take, Uom: m.Uom})
+				// A short material with substitutes in the recipe is completed from them (ADR-0015).
+				// The requirement counts as issued; each substitute gets a material row of its own.
+				substituted, err := backflushSubstitutes(ctx, tx, w, bom, m, take, &t)
+				if err != nil {
+					return err
+				}
+				if !substituted {
+					t.Inputs = append(t.Inputs, InputLine{ItemID: m.ItemID, Qty: take, Uom: m.Uom})
+				}
 				if _, err := tx.Exec(ctx, `UPDATE mfg.work_order_materials SET qty_issued = qty_issued + $3 WHERE work_order_id = $1 AND item_id = $2`, w.ID, m.ItemID, take); err != nil {
 					return err
 				}
@@ -700,10 +729,6 @@ func (s *Service) CompleteWorkOrder(ctx context.Context, in CompleteInput) (Resu
 				return err
 			}
 		}
-		bom, err := loadBom(ctx, tx, w.BomID)
-		if err != nil {
-			return err
-		}
 		for _, c := range bom.Charges {
 			t.Charges = append(t.Charges, ChargeLine{Type: c.Type, Description: c.Description, Amount: dec.Money(c.AmountPerUnit.Mul(n)), CreditRole: c.CreditRole})
 		}
@@ -741,6 +766,12 @@ func (s *Service) CompleteWorkOrder(ctx context.Context, in CompleteInput) (Resu
 				status = $7, updated_at = now(), updated_by = $8, version = version + 1, variance_posted = variance_posted + $9 WHERE id = $1`,
 			w.ID, done, in.ScrapQty, relief, actual, variance, status, nullUUID(id.UserID), res.Variance); err != nil {
 			return err
+		}
+		if w.QCRequired && in.Qty.IsPositive() {
+			// The good output waits in stock state "qc" for InspectOutput.
+			if _, err = tx.Exec(ctx, `UPDATE mfg.work_orders SET qty_qc_pending = qty_qc_pending + $2 WHERE id = $1`, w.ID, in.Qty); err != nil {
+				return err
+			}
 		}
 		// Backflushed materials are consumed; a finished order holds nothing any more.
 		if _, err := syncReservations(ctx, tx, w.ID, status); err != nil {

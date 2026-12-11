@@ -212,6 +212,14 @@ func (s *Service) Routes() chi.Router {
 		if err != nil {
 			return nil, err
 		}
+		// ?date=YYYY-MM-DD returns the version valid on that date (ADR-0015).
+		on, err := queryDate(r, "date")
+		if err != nil {
+			return nil, err
+		}
+		if on != nil {
+			return s.BomOn(r.Context(), companyOf(r), id, *on)
+		}
 		return s.DefaultBom(r.Context(), companyOf(r), id)
 	}))
 	r.With(auth.Require("mfg.costing.view")).Get("/items/{id}/costing-card", get(func(r *http.Request) (any, error) {
@@ -242,6 +250,10 @@ func (s *Service) Routes() chi.Router {
 	r.With(auth.Require("mfg.assembly.create")).Post("/repacks", post(http.StatusCreated, func(r *http.Request, in RepackInput) (any, error) {
 		in.CompanyID = companyOf(r)
 		return s.Repack(r.Context(), in)
+	}))
+	r.With(auth.Require("mfg.assembly.create")).Post("/disassemblies", post(http.StatusCreated, func(r *http.Request, in DisassembleInput) (any, error) {
+		in.CompanyID = companyOf(r)
+		return s.Disassemble(r.Context(), in)
 	}))
 
 	// Costing and traceability.
@@ -330,6 +342,13 @@ func (s *Service) Routes() chi.Router {
 			return nil, err
 		}
 		return s.CompleteWorkOrder(r.Context(), in)
+	}))
+	r.With(auth.Require("mfg.work_order.post")).Post("/work-orders/{id}/inspections", post(http.StatusOK, func(r *http.Request, in InspectInput) (any, error) {
+		var err error
+		if in.WorkOrderID, err = httpx.PathUUID(r, "id"); err != nil {
+			return nil, err
+		}
+		return s.InspectOutput(r.Context(), in)
 	}))
 	r.With(auth.Require("mfg.work_order.close")).Post("/work-orders/{id}/close", get(func(r *http.Request) (any, error) {
 		id, err := httpx.PathUUID(r, "id")

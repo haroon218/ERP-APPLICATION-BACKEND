@@ -41,6 +41,8 @@ type CompletedOutput struct {
 	Uom         string      `json:"uom"`
 	UnitCost    dec.Decimal `json:"unit_cost"`
 	IsByProduct bool        `json:"is_by_product"`
+	// State is the stock state the line came into: "qc" when the work order needs inspection.
+	State string `json:"state"`
 }
 
 // WorkOrderCompleted is the payload of mfg.work_order.completed, sent on every output report (a
@@ -119,7 +121,15 @@ func completedOutputs(ctx context.Context, tx pgx.Tx, w WorkOrder, res Result) (
 			return nil, err
 		}
 		out = append(out, CompletedOutput{ItemID: o.ItemID, LotID: o.LotID, Qty: o.Qty, Qty2: o.Qty2, Uom: it.BaseUomCode,
-			UnitCost: o.UnitCost, IsByProduct: o.ItemID != w.ItemID})
+			UnitCost: o.UnitCost, IsByProduct: o.ItemID != w.ItemID, State: outputState(w, o.ItemID)})
 	}
 	return out, nil
+}
+
+// outputState is the stock state a work order's output of an item comes into.
+func outputState(w WorkOrder, itemID uuid.UUID) string {
+	if w.QCRequired && itemID == w.ItemID {
+		return inventory.StateQC
+	}
+	return inventory.StateAvailable
 }

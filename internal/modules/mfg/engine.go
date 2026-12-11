@@ -71,6 +71,9 @@ type OutputLine struct {
 	AllocBasis dec.Decimal `json:"alloc_basis"`
 	ReasonCode string      `json:"reason_code"`
 	ExpiryDate *time.Time  `json:"expiry_date"`
+	// FixedCost gives a stock output a fixed value (a by-product of a disassembly recipe). It is
+	// taken from the total first, never more than what is left; the other outputs share the rest.
+	FixedCost *dec.Decimal `json:"-"`
 }
 
 // ChargeLine is a cost added by the transformation: labor, packing fee, overhead.
@@ -105,6 +108,9 @@ type TransformInput struct {
 	// (the labor of a kit that is unpacked).
 	LossBasis dec.Decimal `json:"-"`
 	LossRole  string      `json:"-"`
+	// QCItemID receives the stock outputs of this item into stock state "qc" instead of available
+	// (work-order output that needs inspection). uuid.Nil: every output is available.
+	QCItemID uuid.UUID `json:"-"`
 	// Standard values the stock outputs of one item at a standard cost instead of their share of
 	// the actual cost (standard costing of a work order). Nil: actual costing.
 	Standard *StandardCosting `json:"-"`
@@ -525,7 +531,7 @@ func TransformTx(ctx context.Context, tx pgx.Tx, in TransformInput) (Result, err
 	outs := make([]resolvedOutput, len(in.Outputs))
 	wasteWeight := dec.Zero
 	var weights []dec.Decimal
-	var bearing []int
+	var bearing, fixed []int
 	for i, l := range in.Outputs {
 		o := resolvedOutput{rowID: ids.New(), line: l, lossRole: acct.RoleLossWaste}
 		if !l.Qty.IsPositive() {
@@ -597,7 +603,13 @@ func TransformTx(ctx context.Context, tx pgx.Tx, in TransformInput) (Result, err
 			wasteWeight = wasteWeight.Add(o.weight)
 		}
 		o.bears = !l.IsWaste || l.WasteAbsorbsCost
-		if o.bears {
+		if o.bears && l.FixedCost != nil && !l.IsWaste {
+			if l.FixedCost.IsNegative() {
+				return Result{}, apperr.Validation("bad_amount", "a fixed output value cannot be negative")
+			}
+			o.basis = dec.Money(*l.FixedCost)
+			fixed = append(fixed, i)
+		} else if o.bears {
 			switch in.AllocMethod {
 			case AllocQty:
 				o.basis = o.qty
@@ -637,15 +649,25 @@ func TransformTx(ctx context.Context, tx pgx.Tx, in TransformInput) (Result, err
 	if lossRole == "" {
 		lossRole = acct.RoleLossWaste
 	}
+	// Outputs with a fixed value (by-products) take it first, never more than what is left.
+	rest := total
+	for _, i := range fixed {
+		v := outs[i].basis
+		if v.GreaterThan(rest) {
+			v = rest
+		}
+		outs[i].share = v
+		rest = rest.Sub(v)
+	}
 	switch {
 	case len(bearing) == 0:
-		lossShare = total // only waste came out: the whole cost is a loss
+		lossShare = rest // only waste (and fixed-value outputs) came out: the rest is a loss
 	default:
 		w := weights
 		if in.LossBasis.IsPositive() {
 			w = append(append([]dec.Decimal{}, weights...), in.LossBasis)
 		}
-		shares := dec.Allocate(total, w)
+		shares := dec.Allocate(rest, w)
 		for k, i := range bearing {
 			outs[i].share = shares[k]
 		}
@@ -694,7 +716,11 @@ func TransformTx(ctx context.Context, tx pgx.Tx, in TransformInput) (Result, err
 			}
 		}
 		v := o.share
-		prodMoves = append(prodMoves, inventory.Move{Date: date, ItemID: o.item.ID, LotID: o.lotID, WarehouseID: in.WarehouseID,
+		state := inventory.StateAvailable
+		if in.QCItemID != uuid.Nil && o.item.ID == in.QCItemID {
+			state = inventory.StateQC
+		}
+		prodMoves = append(prodMoves, inventory.Move{Date: date, ItemID: o.item.ID, LotID: o.lotID, WarehouseID: in.WarehouseID, State: state,
 			Qty: o.qty, Qty2: o.qty2, Value: &v, MoveType: "produce", SourceType: SourceType, SourceID: tid, SourceLineID: o.rowID})
 	}
 	if _, err := inventory.Post(ctx, tx, in.CompanyID, prodMoves); err != nil {

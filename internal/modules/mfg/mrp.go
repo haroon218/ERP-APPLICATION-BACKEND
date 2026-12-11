@@ -252,7 +252,7 @@ func (s *Service) RunMRP(ctx context.Context, in MRPInput) (MRPResult, error) {
 				return nil, err
 			}
 			var bomID uuid.UUID
-			err = tx.QueryRow(ctx, `SELECT id FROM mfg.boms WHERE company_id = $1 AND item_id = $2 AND is_default AND is_active`, in.CompanyID, itemID).Scan(&bomID)
+			err = tx.QueryRow(ctx, `SELECT id FROM mfg.boms WHERE company_id = $1 AND item_id = $2 AND is_default AND is_active AND kind <> 'disassembly'`, in.CompanyID, itemID).Scan(&bomID)
 			if err != nil && err != pgx.ErrNoRows {
 				return nil, err
 			}
