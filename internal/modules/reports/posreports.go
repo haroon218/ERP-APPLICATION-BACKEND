@@ -359,7 +359,7 @@ func (s *Service) CashierPerformance(ctx context.Context, f POSFilter, pg PageRe
 // VoidAuditRow is one void, discounted line or supervisor override.
 type VoidAuditRow struct {
 	At         time.Time    `json:"at"`
-	Action     string       `json:"action"` // void, discount, discount_override, variance_override
+	Action     string       `json:"action"` // void, discount, discount_override, variance_override, return_no_receipt
 	Receipt    string       `json:"receipt"`
 	DocID      uuid.UUID    `json:"doc_id"`
 	LineNo     *int         `json:"line_no"`
@@ -374,7 +374,8 @@ type VoidAuditRow struct {
 // Discounts above the register's limit are recorded as overrides on the invoice (audit_log action
 // 'override'): per line when the seller could approve them, or once for the receipt when a
 // supervisor's override token was used (approver = the supervisor). An approved cash variance is an
-// override on the shift.
+// override on the shift. A return taken at the register without a receipt (pos.return.no_receipt)
+// is listed as return_no_receipt.
 const voidAuditSQL = `
 	WITH e AS (
 		SELECT v.voided_at AS at, 'void' AS action, i.doc_no AS receipt, i.id AS doc_id, NULL::int AS line_no, i.total AS amount,
@@ -407,6 +408,14 @@ const voidAuditSQL = `
 		JOIN pos.terminals t ON t.id = sh.terminal_id
 		JOIN audit.audit_log a ON a.entity = 'pos.shift' AND a.entity_id = sh.id AND a.action = 'override'
 		WHERE sh.company_id = $1 AND sh.business_date >= $2 AND sh.business_date <= $3
+		  AND ($4::uuid IS NULL OR t.id = $4) AND ($5::uuid[] IS NULL OR t.warehouse_id = ANY($5))
+		UNION ALL
+		SELECT x.created_at, 'return_no_receipt', sr.doc_no, sr.id, NULL, x.total, sr.created_by, x.approved_by, sr.reason, 'n' || sr.id::text
+		FROM pos.shift_returns x
+		JOIN sales.sales_returns sr ON sr.id = x.return_id
+		JOIN pos.shifts sh ON sh.id = x.shift_id
+		JOIN pos.terminals t ON t.id = sh.terminal_id
+		WHERE x.company_id = $1 AND x.no_receipt AND sr.doc_date >= $2 AND sr.doc_date <= $3
 		  AND ($4::uuid IS NULL OR t.id = $4) AND ($5::uuid[] IS NULL OR t.warehouse_id = ANY($5)))
 	SELECT e.at, e.action, e.receipt, e.doc_id, e.line_no, e.amount, ub.full_name, ua.full_name, e.reason, e.k
 	FROM e

@@ -186,12 +186,49 @@ func (s *Service) Routes() chi.Router {
 		return map[string]any{"invoice_id": id, "status": "cancelled"}, nil
 	}))
 	// A cashier without pos.return.create returns with a supervisor's override token.
-	r.With(auth.RequireAny(PermReturnCreate, PermSaleCreate)).Post("/returns", post(http.StatusCreated, func(r *http.Request, in ReturnInput) (any, error) {
+	r.With(auth.RequireAny(PermReturnCreate, PermSaleCreate, PermReturnNoReceipt)).Post("/returns", post(http.StatusCreated, func(r *http.Request, in ReturnInput) (any, error) {
 		out, err := s.Return(r.Context(), in)
 		if !canSeeCost(r.Context()) {
 			out.CostTotal = dec.Zero
 		}
 		return out, err
+	}))
+	// Exchange: a return and a new sale in one cart (ADR-0020).
+	r.With(auth.Require(PermSaleCreate)).Post("/exchanges", post(http.StatusCreated, func(r *http.Request, in ExchangeInput) (any, error) {
+		out, err := s.Exchange(r.Context(), in)
+		if !canSeeCost(r.Context()) {
+			out.Return.CostTotal = dec.Zero
+			if out.Sale != nil {
+				sale := hideCost(r.Context(), *out.Sale)
+				out.Sale = &sale
+			}
+		}
+		return out, err
+	}))
+
+	// Stored value: gift cards, store-credit vouchers, loyalty points (ADR-0020).
+	r.With(auth.Require(PermSaleCreate)).Post("/gift-cards", post(http.StatusCreated, func(r *http.Request, in GiftCardSaleInput) (any, error) {
+		return s.SellGiftCard(r.Context(), in)
+	}))
+	r.With(anyPOS).Get("/gift-cards/{code}", get(func(r *http.Request) (any, error) {
+		return s.GetCard(r.Context(), chi.URLParam(r, "code"))
+	}))
+	r.With(auth.Require(PermStoredValueManage)).Post("/gift-cards/{code}/status", post(http.StatusOK, func(r *http.Request, in CardStatusInput) (any, error) {
+		in.Code = chi.URLParam(r, "code")
+		return s.SetCardStatus(r.Context(), in)
+	}))
+	r.With(anyPOS).Get("/loyalty/program", get(func(r *http.Request) (any, error) {
+		return s.GetLoyaltyProgram(r.Context())
+	}))
+	r.With(auth.Require(PermStoredValueManage)).Put("/loyalty/program", post(http.StatusOK, func(r *http.Request, in LoyaltyProgram) (any, error) {
+		return s.SaveLoyaltyProgram(r.Context(), in)
+	}))
+	r.With(anyPOS).Get("/loyalty/accounts/{customer_id}", get(func(r *http.Request) (any, error) {
+		id, err := httpx.PathUUID(r, "customer_id")
+		if err != nil {
+			return nil, err
+		}
+		return s.GetLoyaltyAccount(r.Context(), id)
 	}))
 
 	// Held carts.

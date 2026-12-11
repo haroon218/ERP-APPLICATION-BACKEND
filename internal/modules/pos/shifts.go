@@ -203,6 +203,14 @@ type Report struct {
 	ReturnsTotal dec.Decimal `json:"returns_total"`
 	CashRefunds  dec.Decimal `json:"cash_refunds"`
 	OtherRefunds dec.Decimal `json:"other_refunds"`
+	// NoReceiptReturns counts returns taken without a receipt (in Returns too).
+	NoReceiptReturns int `json:"no_receipt_returns"`
+	// Exchanges: returns settled against a new sale in the same cart; the credit beyond the new sale
+	// is paid out in cash (in CashRefunds) or as store credit (in OtherRefunds).
+	Exchanges int `json:"exchanges"`
+	// GiftCardsSold is the value of gift cards sold; GiftCardCash the part paid in cash (in the drawer).
+	GiftCardsSold dec.Decimal `json:"gift_cards_sold"`
+	GiftCardCash  dec.Decimal `json:"gift_card_cash"`
 
 	Tenders    []TenderTotal   `json:"tenders"`
 	Categories []CategoryTotal `json:"categories"`
@@ -227,7 +235,7 @@ type Report struct {
 // report builds the figures of a shift from the sales ledger. Receipts are sales.invoices rows with
 // the shift's id; cancelled ones count as voids and bring in no money.
 //
-//	expected cash = opening float + cash sales − cash refunds + cash in − cash out − drops
+//	expected cash = opening float + cash sales + gift cards sold for cash − cash refunds + cash in − cash out − drops
 func report(ctx context.Context, tx pgx.Tx, sh Shift, kind string) (Report, error) {
 	r := Report{Kind: kind, ShiftID: sh.ID, ShiftNo: sh.ShiftNo, TerminalID: sh.TerminalID, Status: sh.Status, BusinessDate: sh.BusinessDate,
 		OpenedAt: sh.OpenedAt, ClosedAt: sh.ClosedAt, GeneratedAt: time.Now().UTC(), OpeningFloat: sh.OpeningFloat,
@@ -312,9 +320,18 @@ func report(ctx context.Context, tx pgx.Tx, sh Shift, kind string) (Report, erro
 
 	if err := tx.QueryRow(ctx, `
 		SELECT count(*), coalesce(sum(total), 0),
-			coalesce(sum(refunded) FILTER (WHERE refund_method = 'cash'), 0),
-			coalesce(sum(refunded) FILTER (WHERE refund_method <> 'cash'), 0)
-		FROM pos.shift_returns WHERE shift_id = $1`, sh.ID).Scan(&r.Returns, &r.ReturnsTotal, &r.CashRefunds, &r.OtherRefunds); err != nil {
+			coalesce(sum(refunded) FILTER (WHERE refund_method = 'cash'), 0)
+				+ coalesce((SELECT sum(x.refunded) FROM pos.exchanges x WHERE x.shift_id = $1 AND x.refund_method = 'cash'), 0),
+			coalesce(sum(refunded) FILTER (WHERE refund_method NOT IN ('cash', 'exchange')), 0)
+				+ coalesce((SELECT sum(x.refunded) FROM pos.exchanges x WHERE x.shift_id = $1 AND x.refund_method <> 'cash'), 0),
+			count(*) FILTER (WHERE no_receipt),
+			(SELECT count(*) FROM pos.exchanges x WHERE x.shift_id = $1)
+		FROM pos.shift_returns WHERE shift_id = $1`, sh.ID).Scan(&r.Returns, &r.ReturnsTotal, &r.CashRefunds, &r.OtherRefunds, &r.NoReceiptReturns, &r.Exchanges); err != nil {
+		return r, err
+	}
+	if err := tx.QueryRow(ctx, `
+		SELECT coalesce(sum(amount), 0), coalesce(sum(amount) FILTER (WHERE method = 'cash'), 0)
+		FROM pos.gift_card_txns WHERE shift_id = $1 AND kind = 'issue' AND method IS NOT NULL`, sh.ID).Scan(&r.GiftCardsSold, &r.GiftCardCash); err != nil {
 		return r, err
 	}
 	if err := tx.QueryRow(ctx, `
@@ -329,7 +346,7 @@ func report(ctx context.Context, tx pgx.Tx, sh Shift, kind string) (Report, erro
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM pos.drawer_opens WHERE shift_id = $1`, sh.ID).Scan(&r.DrawerOpens); err != nil {
 		return r, err
 	}
-	r.ExpectedCash = r.OpeningFloat.Add(r.CashSales).Sub(r.CashRefunds).Add(r.CashIn).Sub(r.CashOut).Sub(r.Drops)
+	r.ExpectedCash = r.OpeningFloat.Add(r.CashSales).Add(r.GiftCardCash).Sub(r.CashRefunds).Add(r.CashIn).Sub(r.CashOut).Sub(r.Drops)
 	return r, nil
 }
 

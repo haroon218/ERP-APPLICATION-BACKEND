@@ -72,6 +72,9 @@ CREATE TABLE pos.gift_card_txns (
   source_type text NOT NULL,
   source_id uuid NOT NULL,
   shift_id uuid REFERENCES pos.shifts(id),
+  -- how a sold card was paid for (cash, card, wallet, bank, cheque); null for other movements
+  method text,
+  reference text,
   journal_id uuid,
   created_at timestamptz NOT NULL DEFAULT now(),
   created_by uuid
