@@ -707,8 +707,16 @@ const storageBin = `b.level = 'bin' AND b.bin_type IN ('pick','bulk','reserve') 
 func candidates(ctx context.Context, tx pgx.Tx, strategy string, warehouseID, ruleBin uuid.UUID, item inventory.Item, lotID uuid.UUID) ([]Bin, error) {
 	cols := `b.id, b.warehouse_id, coalesce(b.parent_id, ` + zeroUUID + `), b.level, b.code, b.path, b.bin_type, b.capacity_qty, b.capacity_weight, b.pick_sequence, b.frozen`
 	holding := `SELECT ` + cols + ` FROM wms.bins b
-		JOIN (SELECT bin_id, sum(qty) AS qty, bool_or(lot_id = $3) AS same_lot FROM wms.bin_stock
-		      WHERE item_id = $2 AND state = 'available' AND qty > 0 GROUP BY bin_id) s ON s.bin_id = b.id
+		JOIN (SELECT bin_id, sum(qty) AS qty, bool_or(same_lot) AS same_lot FROM (
+		        SELECT bin_id, qty, lot_id = $3 AS same_lot FROM wms.bin_stock
+		        WHERE item_id = $2 AND state = 'available' AND qty > 0
+		        UNION ALL
+		        -- Stock of the item already on its way to a bin counts too: otherwise a second batch
+		        -- finds neither a holding bin nor an empty one (empty bins exclude pending putaways).
+		        SELECT to_bin_id, qty - qty_done, lot_id = $3 FROM wms.tasks
+		        WHERE item_id = $2 AND state = 'available' AND task_type IN ('putaway','replenish')
+		          AND status IN ('open','assigned','in_progress') AND to_bin_id IS NOT NULL AND qty > qty_done) x
+		      GROUP BY bin_id) s ON s.bin_id = b.id
 		WHERE b.warehouse_id = $1 AND ` + storageBin
 	empty := `SELECT ` + cols + ` FROM wms.bins b
 		WHERE b.warehouse_id = $1 AND ` + storageBin + `
