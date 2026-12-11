@@ -1,0 +1,52 @@
+# Render Blueprint for the ERP API: a free Docker web service (see DEPLOY.md).
+# The database is NOT on Render: Render's Postgres login cannot bypass Row-Level Security, which the
+# migrations need (ADR-0031). Use a free Neon database and paste its connection strings below.
+services:
+  - type: web
+    name: erp-application-backend
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: ERP_ENV
+        value: production
+      # Render routes traffic to port 10000 by default.
+      - key: ERP_HTTP_ADDR
+        value: ":10000"
+      # Neon's admin login (CREATEROLE + BYPASSRLS) runs the migrations as itself.
+      - key: ERP_DB_OWNER_ROLE
+        value: none
+      # postgresql://neondb_owner:<password>@<host>/neondb?sslmode=require   (Neon "direct" string)
+      - key: ERP_DB_OWNER_URL
+        sync: false
+      # postgresql://erp_app:<a new password you choose>@<same host>/neondb?sslmode=require
+      # The API creates erp_app and gives it this password on the first start.
+      - key: ERP_DB_URL
+        sync: false
+      - key: ERP_JWT_SECRET
+        generateValue: true
+      # k1:<32 random bytes, base64>  (DEPLOY.md shows how to make one)
+      - key: ERP_MFA_KEYS
+        sync: false
+      # First sign-in (ADR-0031): made once, on the first start, if it does not exist.
+      - key: ERP_ADMIN_EMAIL
+        sync: false
+      - key: ERP_ADMIN_PASSWORD
+        sync: false
+      - key: ERP_ADMIN_TENANT
+        value: main
+      - key: ERP_ADMIN_COMPANY
+        value: My Company
+      - key: ERP_ADMIN_CURRENCY
+        value: PKR
+      - key: ERP_ADMIN_TIMEZONE
+        value: Asia/Karachi
+      # The free plan has no persistent disk: attachments live in /tmp until the next restart.
+      - key: ERP_FILES_DIR
+        value: /tmp/erp-files
+      # ERP_TRUST_PROXY stays off: the API would trust the first X-Forwarded-For entry, which callers
+      # can forge (KNOWN-ISSUES #25). Without it, limits count per account and per Render proxy address.

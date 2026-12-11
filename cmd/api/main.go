@@ -53,6 +53,12 @@ func run(log *slog.Logger) error {
 	if err := db.Migrate(ownerURL); err != nil {
 		return err
 	}
+	if !cfg.Embedded() {
+		// Replaces erp_app's development password with the one in ERP_DB_URL (ADR-0031).
+		if err := db.EnsureAppLoginEnv(ctx, ownerURL, appURL); err != nil {
+			return err
+		}
+	}
 	pool, err := db.Connect(ctx, appURL)
 	if err != nil {
 		return err
@@ -97,6 +103,17 @@ func run(log *slog.Logger) error {
 	authSvc, err := auth.NewService(pool, cfg.JWTSecret, cfg.AccessTTL, cfg.RefreshTTL, c)
 	if err != nil {
 		return err
+	}
+	if cfg.SeedAdmin() {
+		res, err := server.SeedAdmin(ctx, pool, authSvc, server.AdminSeed{
+			Tenant: cfg.AdminTenant, Email: cfg.AdminEmail, Password: cfg.AdminPassword, Name: cfg.AdminName,
+			Company: cfg.AdminCompany, Currency: cfg.AdminCurrency, Timezone: cfg.AdminTimezone,
+		})
+		if err != nil {
+			return err
+		}
+		log.Info("first sign-in checked", "company_account", cfg.AdminTenant, "email", cfg.AdminEmail,
+			"company_created", res.TenantCreated, "operator_created", res.OperatorCreated)
 	}
 	deps := httpx.Deps{Pool: pool, Log: log, Cache: c, Bus: bus}
 	files, err := storage.NewLocal(cfg.FilesDir)

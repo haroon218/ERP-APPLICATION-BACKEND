@@ -12,7 +12,8 @@ var vars = []string{
 	"ERP_ACCESS_TTL", "ERP_REFRESH_TTL", "ERP_PLATFORM_TOKEN", "ERP_ENV", "ERP_OUTBOX_INTERVAL", "ERP_FILES_DIR",
 	"ERP_UPLOAD_MAX_MB", "ERP_ALLOWED_ORIGINS", "ERP_METRICS", "ERP_METRICS_ADDR", "ERP_METRICS_TOKEN",
 	"ERP_CACHE", "ERP_REDIS_URL", "ERP_BUS", "ERP_NATS_URL", "ERP_NATS_STREAM", "ERP_RATE_LIMITS", "ERP_RATE_LIMIT_IP",
-	"ERP_RATE_LIMIT_USER",
+	"ERP_RATE_LIMIT_USER", "ERP_ADMIN_EMAIL", "ERP_ADMIN_PASSWORD", "ERP_ADMIN_TENANT", "ERP_ADMIN_NAME",
+	"ERP_ADMIN_COMPANY", "ERP_ADMIN_CURRENCY", "ERP_ADMIN_TIMEZONE",
 }
 
 func clean(t *testing.T) {
@@ -159,5 +160,30 @@ func TestLoadInvalid(t *testing.T) {
 	c, err := Load()
 	if err != nil || c.PlatformToken != "" {
 		t.Fatalf("production without platform token: %v %q", err, c.PlatformToken)
+	}
+}
+
+// ADR-0031: the first sign-in is seeded only when both ERP_ADMIN_EMAIL and ERP_ADMIN_PASSWORD are set.
+func TestLoadAdminSeed(t *testing.T) {
+	clean(t)
+	c, err := Load()
+	if err != nil || c.SeedAdmin() {
+		t.Fatalf("no admin variables: seed=%v err=%v", c.SeedAdmin(), err)
+	}
+	t.Setenv("ERP_ADMIN_EMAIL", "admin@example.com")
+	if _, err := Load(); err == nil || !strings.Contains(err.Error(), "ERP_ADMIN_PASSWORD") {
+		t.Fatalf("email without password: %v", err)
+	}
+	t.Setenv("ERP_ADMIN_PASSWORD", "a-long-password-1")
+	c, err = Load()
+	if err != nil || !c.SeedAdmin() {
+		t.Fatalf("both set: seed=%v err=%v", c.SeedAdmin(), err)
+	}
+	if c.AdminTenant != "main" || c.AdminName != "Super Admin" || c.AdminCompany != "My Company" || c.AdminCurrency != "" {
+		t.Fatalf("defaults: %+v", c)
+	}
+	t.Setenv("ERP_ADMIN_TENANT", "acme")
+	if c, _ = Load(); c.AdminTenant != "acme" {
+		t.Fatalf("tenant override: %q", c.AdminTenant)
 	}
 }

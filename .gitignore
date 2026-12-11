@@ -1,0 +1,11 @@
+# Used when this folder is its own repository (ERP-APPLICATION-BACKEND).
+.data/
+bin/
+tmp/
+*.test
+*.out
+*.exe
+coverage.*
+.env
+.env.*
+!.env.example

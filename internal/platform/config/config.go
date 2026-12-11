@@ -57,7 +57,23 @@ type Config struct {
 	RateLimits     bool
 	RateIPPerMin   int
 	RateUserPerMin int
+
+	// First sign-in of a new deployment (ADR-0031). When ERP_ADMIN_EMAIL and ERP_ADMIN_PASSWORD are
+	// set, the API creates, right after the migrations and only if missing: the company account
+	// ERP_ADMIN_TENANT (default "main") with an owner user, and a platform operator, both with that
+	// email and password. ERP_ADMIN_NAME, ERP_ADMIN_COMPANY, ERP_ADMIN_CURRENCY and
+	// ERP_ADMIN_TIMEZONE are optional.
+	AdminEmail    string
+	AdminPassword string
+	AdminTenant   string
+	AdminName     string
+	AdminCompany  string
+	AdminCurrency string
+	AdminTimezone string
 }
+
+// SeedAdmin reports whether the first sign-in should be seeded.
+func (c Config) SeedAdmin() bool { return c.AdminEmail != "" }
 
 // Embedded reports whether the process should start its own PostgreSQL.
 func (c Config) Embedded() bool { return c.DBAppURL == "" }
@@ -95,6 +111,16 @@ func Load() (Config, error) {
 		RateLimits:     p.boolean("ERP_RATE_LIMITS", true),
 		RateIPPerMin:   p.integer("ERP_RATE_LIMIT_IP", 1200),
 		RateUserPerMin: p.integer("ERP_RATE_LIMIT_USER", 600),
+		AdminEmail:     strings.TrimSpace(os.Getenv("ERP_ADMIN_EMAIL")),
+		AdminPassword:  os.Getenv("ERP_ADMIN_PASSWORD"),
+		AdminTenant:    env("ERP_ADMIN_TENANT", "main"),
+		AdminName:      env("ERP_ADMIN_NAME", "Super Admin"),
+		AdminCompany:   env("ERP_ADMIN_COMPANY", "My Company"),
+		AdminCurrency:  os.Getenv("ERP_ADMIN_CURRENCY"),
+		AdminTimezone:  os.Getenv("ERP_ADMIN_TIMEZONE"),
+	}
+	if (c.AdminEmail == "") != (c.AdminPassword == "") {
+		errs = append(errs, errors.New("ERP_ADMIN_EMAIL and ERP_ADMIN_PASSWORD must be set together"))
 	}
 	switch {
 	case c.Cache != "memory" && c.Cache != "redis":

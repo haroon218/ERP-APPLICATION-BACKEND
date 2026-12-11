@@ -348,7 +348,8 @@ func TestWebhooksOverHTTP(t *testing.T) {
 	dispatch()
 	dispatch() // at-least-once: a second dispatch (or a redelivered event) queues nothing new
 	sender := &core.WebhookSender{Pool: a.db.App, Keys: a.authSvc.Keys, Client: webhook.NewClient(5*time.Second, srv.Client().Transport.(*http.Transport).TLSClientConfig)}
-	now := time.Now()
+	// A second ahead: on Windows time.Now() can trail PostgreSQL's now(), which stamped the delivery due.
+	now := time.Now().Add(time.Second)
 	n, err := sender.SendPending(context.Background(), now)
 	if err != nil || n != 1 || rc.count() != 1 {
 		t.Fatalf("sent %d (%v), receiver got %d", n, err, rc.count())
@@ -380,7 +381,7 @@ func TestWebhooksOverHTTP(t *testing.T) {
 	want(t, r, http.StatusAccepted)
 	var ping core.WebhookDelivery
 	r.json(t, &ping)
-	now = time.Now()
+	now = time.Now().Add(time.Second)
 	if n, _ := sender.SendPending(context.Background(), now); n != 0 {
 		t.Fatalf("a failing delivery counted as sent")
 	}
@@ -423,7 +424,7 @@ func TestWebhooksOverHTTP(t *testing.T) {
 		t.Fatalf("rotated: %s", r.body)
 	}
 	want(t, owner.do(http.MethodPost, "/api/v1/core/webhooks/"+hook.ID.String()+"/test", nil), http.StatusAccepted)
-	if n, _ := sender.SendPending(context.Background(), time.Now()); n != 1 {
+	if n, _ := sender.SendPending(context.Background(), time.Now().Add(time.Second)); n != 1 {
 		t.Fatal("ping after rotation not sent")
 	}
 	last := rc.count() - 1
@@ -471,7 +472,12 @@ func TestWebhookGivesUpAndSwitchesOff(t *testing.T) {
 	r.json(t, &d)
 	sender := &core.WebhookSender{Pool: a.db.App, Keys: a.authSvc.Keys, Client: webhook.NewClient(5*time.Second, srv.Client().Transport.(*http.Transport).TLSClientConfig)}
 	// Each attempt runs when the back-off says (1m, 5m, 30m, 2h, 6h, 12h, 24h, about 45 hours in all).
-	at := time.Now()
+	// The first is due at the delivery's own next_attempt_at (PostgreSQL's now()): time.Now() can trail
+	// the database clock by a few milliseconds on Windows, and then the first attempt is not yet due.
+	if d.NextAttemptAt == nil {
+		t.Fatalf("test delivery without next_attempt_at: %+v", d)
+	}
+	at := *d.NextAttemptAt
 	var log core.WebhookDeliveryLog
 	for i := 1; i <= core.WebhookMaxAttempts; i++ {
 		if _, err := sender.SendPending(context.Background(), at.Add(-time.Second)); err != nil {
