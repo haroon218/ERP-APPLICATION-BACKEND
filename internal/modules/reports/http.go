@@ -25,7 +25,7 @@ func companyOf(r *http.Request) uuid.UUID {
 // dashboard calls). It satisfies httpx.Module. Every route needs an active company.
 //
 // List reports answer JSON pages ({items, next_cursor, totals}) with ?cursor=&limit=, or the whole
-// report as CSV with ?format=csv (needs reports.export as well).
+// report as CSV (?format=csv) or XLSX (?format=xlsx); exports need reports.export as well.
 func Mount(r chi.Router, d httpx.Deps) {
 	s := &Service{Pool: d.Pool}
 	r.Mount("/reports", s.Routes())
@@ -132,7 +132,8 @@ func (s *Service) handleHeatmap(w http.ResponseWriter, r *http.Request) {
 // pagingKeys are query parameters that are not report filters.
 var pagingKeys = []string{"cursor", "limit", "format"}
 
-// listHandler serves one catalog report as a JSON page or, with ?format=csv, as a streamed CSV file.
+// listHandler serves one catalog report as a JSON page or, with ?format=csv or ?format=xlsx, as a
+// streamed file.
 func (s *Service) listHandler(reportID func(*http.Request) string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		id := reportID(r)
@@ -143,11 +144,11 @@ func (s *Service) listHandler(reportID func(*http.Request) string) http.HandlerF
 		}
 		switch format {
 		case "", "json":
-		case "csv":
-			s.serveCSV(w, r, id, p)
+		case "csv", "xlsx":
+			s.serveExport(w, r, id, p, format)
 			return
 		default:
-			httpx.Error(w, r, apperr.Validation("invalid_format", "Format must be json or csv."))
+			httpx.Error(w, r, apperr.Validation("invalid_format", "Format must be json, csv or xlsx."))
 			return
 		}
 		limit, err := httpx.Limit(r, defaultLimit, maxLimit)
@@ -164,19 +165,24 @@ func (s *Service) listHandler(reportID func(*http.Request) string) http.HandlerF
 	}
 }
 
-// lazyWriter sends the CSV headers on the first write, so an error before any output is still a
+// lazyWriter sends the file headers on the first write, so an error before any output is still a
 // normal problem response.
 type lazyWriter struct {
-	w       http.ResponseWriter
-	name    string
-	started bool
+	w           http.ResponseWriter
+	name        string
+	contentType string // default text/csv
+	started     bool
 }
 
 func (l *lazyWriter) Write(b []byte) (int, error) {
 	if !l.started {
 		l.started = true
 		h := l.w.Header()
-		h.Set("Content-Type", "text/csv; charset=utf-8")
+		ct := l.contentType
+		if ct == "" {
+			ct = "text/csv; charset=utf-8"
+		}
+		h.Set("Content-Type", ct)
 		h.Set("Content-Disposition", `attachment; filename="`+l.name+`"`)
 		h.Set("Cache-Control", "no-store")
 		h.Set("X-Content-Type-Options", "nosniff")
@@ -185,22 +191,26 @@ func (l *lazyWriter) Write(b []byte) (int, error) {
 	return l.w.Write(b)
 }
 
-func (s *Service) serveCSV(w http.ResponseWriter, r *http.Request, id string, p Params) {
-	name := strings.ReplaceAll(id, ".", "-") + "-" + time.Now().UTC().Format("20060102") + ".csv"
+func (s *Service) serveExport(w http.ResponseWriter, r *http.Request, id string, p Params, format string) {
+	name := strings.ReplaceAll(id, ".", "-") + "-" + time.Now().UTC().Format("20060102") + "." + format
 	lw := &lazyWriter{w: w, name: name}
 	flush := func() {
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}
 	}
-	n, err := s.WriteCSV(r.Context(), lw, flush, id, p)
+	write := s.WriteCSV
+	if format == "xlsx" {
+		lw.contentType, write = XLSXContentType, s.WriteXLSX
+	}
+	n, err := write(r.Context(), lw, flush, id, p)
 	if err != nil {
 		if !lw.started {
 			httpx.Error(w, r, err)
 			return
 		}
 		// Headers are gone: the file is cut short. Log it; the client sees a truncated download.
-		slog.ErrorContext(r.Context(), "csv export failed mid-stream", "report", id, "rows", n, "error", err)
+		slog.ErrorContext(r.Context(), "export failed mid-stream", "report", id, "format", format, "rows", n, "error", err)
 	}
 	if !lw.started { // an empty report still sends its header row
 		_, _ = lw.Write(nil)

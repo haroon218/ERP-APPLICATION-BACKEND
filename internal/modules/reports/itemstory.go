@@ -93,7 +93,7 @@ const docJoins = `
 	LEFT JOIN purchase.grns gr ON m.source_type = 'purchase.grn' AND gr.id = m.source_id
 	LEFT JOIN purchase.purchase_returns pr ON m.source_type = 'purchase.purchase_return' AND pr.id = m.source_id
 	LEFT JOIN inventory.landed_costs lc ON m.source_type = 'inventory.landed_cost' AND lc.id = m.source_id
-	LEFT JOIN sales.invoices iv ON m.source_type = 'sales.invoice' AND iv.id = m.source_id
+	LEFT JOIN sales.invoice_keys iv ON m.source_type = 'sales.invoice' AND iv.id = m.source_id
 	LEFT JOIN sales.sales_returns sr ON m.source_type = 'sales.sales_return' AND sr.id = m.source_id
 	LEFT JOIN sales.deliveries dl ON m.source_type = 'sales.delivery' AND dl.id = m.source_id
 	LEFT JOIN mfg.transformations tf ON m.source_type = 'mfg.transformation' AND tf.id = m.source_id
@@ -173,58 +173,32 @@ func (s *Service) ItemStory(ctx context.Context, f StoryFilter) (ItemStory, erro
 		}
 		uom := st.Item.BaseUomCode
 
-		// 2. Moves: bought, made, used in, adjusted.
-		rows, err := tx.Query(ctx, storyMovesSQL, co, f.ItemID, lot, from, to)
+		// The item's first move bounds the move queries below, so the planner prunes the monthly
+		// partitions from before the item existed instead of probing every one (KNOWN-ISSUES #7).
+		// An item without moves skips them.
+		first, err := firstMoveDate(ctx, tx, co, f.ItemID, f.LotID)
 		if err != nil {
 			return err
 		}
-		for rows.Next() {
-			var (
-				d                     time.Time
-				moveType, srcType, no string
-				srcID                 uuid.UUID
-				party, lotNo          *string
-				qty, value, unit      dec.Decimal
-				desc                  string
-			)
-			if err := rows.Scan(&d, &moveType, &srcType, &srcID, &no, &party, &lotNo, &qty, &value, &unit, &desc); err != nil {
-				rows.Close()
+		lower := first
+		if from != nil && first != nil && from.After(*first) {
+			lower = from
+		}
+
+		// 2. Moves: bought, made, used in, adjusted.
+		if first != nil {
+			if err := storyMoves(ctx, tx, &st, uom, co, f.ItemID, lot, lower, to); err != nil {
 				return err
 			}
-			line := StoryLine{Date: d.Format("2006-01-02"), DocType: srcType, DocID: srcID, DocNo: no, PartyName: party,
-				Description: desc, LotNo: lotNo, Qty: qty, Uom: uom, Amount: value}
-			if !qty.IsZero() {
-				u := unit
-				line.UnitPrice = &u
-			}
-			switch moveType {
-			case "purchase", "purchase_return", "revalue":
-				st.Bought = append(st.Bought, line)
-				st.Totals.BoughtQty = st.Totals.BoughtQty.Add(qty)
-				st.Totals.BoughtValue = st.Totals.BoughtValue.Add(value)
-			case "produce":
-				st.Made = append(st.Made, line)
-				st.Totals.MadeQty = st.Totals.MadeQty.Add(qty)
-				st.Totals.MadeValue = st.Totals.MadeValue.Add(value)
-			case "consume":
-				line.Qty, line.Amount = qty.Neg(), value.Neg()
-				st.UsedIn = append(st.UsedIn, line)
-			default:
-				st.Adjusted = append(st.Adjusted, line)
-			}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
 		}
 
 		// 3. Sold: the item's own invoice lines (revenue and profit live there, not on moves).
-		rows, err = tx.Query(ctx, `
+		rows, err := tx.Query(ctx, `
 			SELECT v.doc_date, v.id, v.doc_no, p.name, l.qty, l.line_total, l.cost_total + coalesce(pa.amount, 0),
 			       CASE WHEN l.lot_id IS NOT NULL AND l.lot_id <> '00000000-0000-0000-0000-000000000000' THEN lt.lot_no END,
 			       v.kind
 			FROM sales.invoice_lines l
-			JOIN sales.invoices v ON v.id = l.invoice_id
+			JOIN sales.invoices v ON v.id = l.invoice_id AND v.doc_date = l.doc_date
 			LEFT JOIN core.parties p ON p.id = v.customer_id
 			LEFT JOIN inventory.lots lt ON lt.id = l.lot_id
 			LEFT JOIN (SELECT invoice_line_id, sum(amount) AS amount FROM sales.profit_adjustments GROUP BY invoice_line_id) pa ON pa.invoice_line_id = l.id
@@ -276,11 +250,12 @@ func (s *Service) ItemStory(ctx context.Context, f StoryFilter) (ItemStory, erro
 		rows, err = tx.Query(ctx, `
 			SELECT v.doc_date, v.id, v.doc_no, p.name, ci.name, c.qty, c.cost
 			FROM sales.invoice_line_components c
-			JOIN sales.invoice_lines l ON l.id = c.invoice_line_id
-			JOIN sales.invoices v ON v.id = l.invoice_id
+			JOIN sales.invoice_lines l ON l.id = c.invoice_line_id AND l.doc_date = c.invoice_doc_date
+			JOIN sales.invoices v ON v.id = l.invoice_id AND v.doc_date = l.doc_date
 			JOIN inventory.items ci ON ci.id = l.item_id
 			LEFT JOIN core.parties p ON p.id = v.customer_id
 			WHERE c.item_id = $2 AND l.company_id = $1 AND v.status = 'posted'
+			  AND ($3::date IS NULL OR c.invoice_doc_date >= $3) AND ($4::date IS NULL OR c.invoice_doc_date <= $4)
 			  AND ($3::date IS NULL OR l.doc_date >= $3) AND ($4::date IS NULL OR l.doc_date <= $4)
 			ORDER BY v.doc_date, v.doc_no`, co, f.ItemID, from, to)
 		if err != nil {
@@ -404,7 +379,10 @@ func (s *Service) ItemStory(ctx context.Context, f StoryFilter) (ItemStory, erro
 			return err
 		}
 
-		// 6. Flows in the range and what is left at its end.
+		// 6. Flows in the range and what is left at its end ($6, the first move, bounds the scan).
+		if first == nil {
+			return nil
+		}
 		return tx.QueryRow(ctx, `
 			SELECT
 			  coalesce(sum(qty) FILTER (WHERE qty > 0 AND NOT pool_neutral AND ($4::date IS NULL OR move_date >= $4)), 0),
@@ -413,7 +391,7 @@ func (s *Service) ItemStory(ctx context.Context, f StoryFilter) (ItemStory, erro
 			  coalesce(sum(value) FILTER (WHERE NOT pool_neutral), 0)
 			FROM inventory.stock_moves
 			WHERE company_id = $1 AND item_id = $2 AND ($3::uuid IS NULL OR lot_id = $3)
-			  AND ($5::date IS NULL OR move_date <= $5)`, co, f.ItemID, lot, from, to).
+			  AND move_date >= $6 AND ($5::date IS NULL OR move_date <= $5)`, co, f.ItemID, lot, from, to, *first).
 			Scan(&st.Totals.QtyIn, &st.Totals.QtyOut, &st.Totals.OnHand, &st.Totals.Value)
 	})
 	if err != nil {
@@ -459,4 +437,49 @@ func hideStoryCost(st *ItemStory) {
 	}
 	t := &st.Totals
 	t.BoughtValue, t.MadeValue, t.CostOfSales, t.COGS, t.Value, t.LeftValue, t.AvgCost, t.Profit = dec.Zero, dec.Zero, dec.Zero, dec.Zero, dec.Zero, dec.Zero, dec.Zero, dec.Zero
+}
+
+// storyMoves reads statement 2 of the Item Story: the item's moves that change quantity or value.
+func storyMoves(ctx context.Context, tx pgx.Tx, st *ItemStory, uom string, co, itemID uuid.UUID, lot *uuid.UUID, from, to *time.Time) error {
+	rows, err := tx.Query(ctx, storyMovesSQL, co, itemID, lot, from, to)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var (
+			d                     time.Time
+			moveType, srcType, no string
+			srcID                 uuid.UUID
+			party, lotNo          *string
+			qty, value, unit      dec.Decimal
+			desc                  string
+		)
+		if err := rows.Scan(&d, &moveType, &srcType, &srcID, &no, &party, &lotNo, &qty, &value, &unit, &desc); err != nil {
+			rows.Close()
+			return err
+		}
+		line := StoryLine{Date: d.Format("2006-01-02"), DocType: srcType, DocID: srcID, DocNo: no, PartyName: party,
+			Description: desc, LotNo: lotNo, Qty: qty, Uom: uom, Amount: value}
+		if !qty.IsZero() {
+			u := unit
+			line.UnitPrice = &u
+		}
+		switch moveType {
+		case "purchase", "purchase_return", "revalue":
+			st.Bought = append(st.Bought, line)
+			st.Totals.BoughtQty = st.Totals.BoughtQty.Add(qty)
+			st.Totals.BoughtValue = st.Totals.BoughtValue.Add(value)
+		case "produce":
+			st.Made = append(st.Made, line)
+			st.Totals.MadeQty = st.Totals.MadeQty.Add(qty)
+			st.Totals.MadeValue = st.Totals.MadeValue.Add(value)
+		case "consume":
+			line.Qty, line.Amount = qty.Neg(), value.Neg()
+			st.UsedIn = append(st.UsedIn, line)
+		default:
+			st.Adjusted = append(st.Adjusted, line)
+		}
+	}
+	return rows.Err()
 }

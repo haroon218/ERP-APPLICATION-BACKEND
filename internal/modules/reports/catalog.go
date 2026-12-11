@@ -28,8 +28,18 @@ type listReport struct {
 	Title      string
 	Permission string
 	Header     []string
-	json       func(ctx context.Context, s *Service, p Params, pg PageReq) (any, error)
-	csv        func(ctx context.Context, s *Service, p Params, pg PageReq) ([][]string, string, error)
+	// HeaderFor, when set, names the columns from the parameters (columns that depend on a filter,
+	// such as the age buckets of inventory.stock_aging).
+	HeaderFor func(Params) []string
+	json      func(ctx context.Context, s *Service, p Params, pg PageReq) (any, error)
+	csv       func(ctx context.Context, s *Service, p Params, pg PageReq) ([][]string, string, error)
+}
+
+func (r *listReport) header(p Params) []string {
+	if r.HeaderFor != nil {
+		return r.HeaderFor(p)
+	}
+	return r.Header
 }
 
 var catalog = map[string]*listReport{}
@@ -92,10 +102,23 @@ func (s *Service) RunPage(ctx context.Context, id string, p Params, pg PageReq) 
 
 const exportPage = 1000
 
+// exportSink receives an export: the sheet title and header once, then the rows page by page, then
+// close.
+type exportSink interface {
+	start(title string, header []string) error
+	rows(recs [][]string) error
+	close() error
+}
+
 // WriteCSV writes a whole catalog report as CSV (UTF-8 with BOM, header row first), page by page,
 // calling flush after each page. The caller needs the report's permission and reports.export. The
 // export is recorded in the audit log. It returns the number of data rows written.
 func (s *Service) WriteCSV(ctx context.Context, w io.Writer, flush func(), id string, p Params) (int, error) {
+	return s.export(ctx, &csvSink{w: w}, flush, id, "csv", p)
+}
+
+// export runs a whole catalog report into sink, checking the permissions and auditing the export.
+func (s *Service) export(ctx context.Context, sink exportSink, flush func(), id, format string, p Params) (int, error) {
 	r, err := lookup(id)
 	if err != nil {
 		return 0, err
@@ -113,20 +136,16 @@ func (s *Service) WriteCSV(ctx context.Context, w io.Writer, flush func(), id st
 		return 0, err
 	}
 	if err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
-		return audit.Write(ctx, tx, "report", uuid.Nil, "export", nil, map[string]any{"report": id, "format": "csv", "params": p})
+		return audit.Write(ctx, tx, "report", uuid.Nil, "export", nil, map[string]any{"report": id, "format": format, "params": p})
 	}); err != nil {
 		return 0, err
 	}
-	if _, err := io.WriteString(w, "\xEF\xBB\xBF"); err != nil {
-		return 0, err
-	}
-	cw := csv.NewWriter(w)
-	if err := cw.Write(r.Header); err != nil {
+	if err := sink.start(r.Title, r.header(p)); err != nil {
 		return 0, err
 	}
 	n := 0
 	for {
-		if err := cw.WriteAll(recs); err != nil { // WriteAll flushes the csv writer
+		if err := sink.rows(recs); err != nil {
 			return n, err
 		}
 		n += len(recs)
@@ -134,7 +153,7 @@ func (s *Service) WriteCSV(ctx context.Context, w io.Writer, flush func(), id st
 			flush()
 		}
 		if next == "" {
-			return n, nil
+			return n, sink.close()
 		}
 		if err := ctx.Err(); err != nil {
 			return n, err
@@ -144,6 +163,24 @@ func (s *Service) WriteCSV(ctx context.Context, w io.Writer, flush func(), id st
 		}
 	}
 }
+
+// csvSink writes UTF-8 CSV with a byte order mark, so spreadsheet programs read the text right.
+type csvSink struct {
+	w  io.Writer
+	cw *csv.Writer
+}
+
+func (c *csvSink) start(_ string, header []string) error {
+	if _, err := io.WriteString(c.w, "\xEF\xBB\xBF"); err != nil {
+		return err
+	}
+	c.cw = csv.NewWriter(c.w)
+	return c.cw.Write(header)
+}
+
+func (c *csvSink) rows(recs [][]string) error { return c.cw.WriteAll(recs) } // WriteAll flushes
+
+func (c *csvSink) close() error { return nil }
 
 // ---- cell formatting ----
 

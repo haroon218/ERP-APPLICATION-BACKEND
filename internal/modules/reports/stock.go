@@ -255,6 +255,9 @@ type ValuationTotals struct {
 	Value       *dec.Decimal `json:"value"`
 	GLInventory *dec.Decimal `json:"gl_inventory,omitempty"`
 	Difference  *dec.Decimal `json:"difference,omitempty"`
+	// Checks holds the doc 13 §4 check "stock value = GL inventory" on an unfiltered, company-wide
+	// valuation. A failed check is returned with ok=false, never dropped.
+	Checks []Check `json:"checks,omitempty"`
 }
 
 // The value as of a date is the current pool value minus the value of every move after the date,
@@ -349,7 +352,7 @@ func (s *Service) StockValuation(ctx context.Context, f ValuationFilter, pg Page
 			}
 			return x, nil
 		})
-		if err != nil || after || !showCost || f.WarehouseID != uuid.Nil || f.CategoryID != uuid.Nil || f.Query != "" {
+		if err != nil || after || !showCost || f.WarehouseID != uuid.Nil || f.CategoryID != uuid.Nil || f.Query != "" || scopeWarehouses(ctx) != nil {
 			return err
 		}
 		// Whole-company valuation: compare with the inventory accounts of the ledger.
@@ -377,6 +380,7 @@ func (s *Service) StockValuation(ctx context.Context, f ValuationFilter, pg Page
 			if gl != nil {
 				d := total.Sub(*gl)
 				t.GLInventory, t.Difference = gl, &d
+				t.Checks = []Check{newCheck("stock_value_equals_gl", "Stock value", total, *gl)}
 			}
 		}
 		out.Totals = t
