@@ -35,16 +35,21 @@ type Shift struct {
 	CountedCash       *dec.Decimal `json:"counted_cash"`
 	Variance          *dec.Decimal `json:"variance"`
 	VarianceJournalID *uuid.UUID   `json:"variance_journal_id"`
-	Version           int          `json:"version"`
+	// PostingMode is the company's posting mode when the shift opened: per_sale, or shift_close
+	// (revenue and money summarised in one journal at close, ADR-0020).
+	PostingMode string `json:"posting_mode"`
+	// JournalID is the summary journal posted at close (shift_close).
+	JournalID *uuid.UUID `json:"journal_id"`
+	Version   int        `json:"version"`
 }
 
 const shiftCols = `id, company_id, terminal_id, shift_no, status, business_date, opening_float, opened_at, opened_by, closed_at, closed_by,
-	expected_cash, counted_cash, variance, variance_journal_id, version`
+	expected_cash, counted_cash, variance, variance_journal_id, posting_mode, journal_id, version`
 
 func scanShift(row pgx.Row) (Shift, error) {
 	var s Shift
 	err := row.Scan(&s.ID, &s.CompanyID, &s.TerminalID, &s.ShiftNo, &s.Status, &s.BusinessDate, &s.OpeningFloat, &s.OpenedAt, &s.OpenedBy,
-		&s.ClosedAt, &s.ClosedBy, &s.ExpectedCash, &s.CountedCash, &s.Variance, &s.VarianceJournalID, &s.Version)
+		&s.ClosedAt, &s.ClosedBy, &s.ExpectedCash, &s.CountedCash, &s.Variance, &s.VarianceJournalID, &s.PostingMode, &s.JournalID, &s.Version)
 	return s, err
 }
 
@@ -116,11 +121,15 @@ func (s *Service) OpenShift(ctx context.Context, in OpenShiftInput) (Shift, erro
 		if open > 0 {
 			return apperr.Conflict("shift_already_open", "this terminal already has an open shift; close it first")
 		}
+		mode, err := companyPostingMode(ctx, tx, id.CompanyID)
+		if err != nil {
+			return err
+		}
 		shiftID := ids.New()
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO pos.shifts (id, tenant_id, company_id, terminal_id, shift_no, business_date, opening_float, opened_by, notes)
-			VALUES ($1, $2, $3, $4, (SELECT coalesce(max(shift_no), 0) + 1 FROM pos.shifts WHERE terminal_id = $4), $5, $6, $7, $8)`,
-			shiftID, id.TenantID, id.CompanyID, in.TerminalID, date, dec.Money(in.OpeningFloat), nullUUID(id.UserID), nullStr(in.Notes)); err != nil {
+			INSERT INTO pos.shifts (id, tenant_id, company_id, terminal_id, shift_no, business_date, opening_float, opened_by, notes, posting_mode)
+			VALUES ($1, $2, $3, $4, (SELECT coalesce(max(shift_no), 0) + 1 FROM pos.shifts WHERE terminal_id = $4), $5, $6, $7, $8, $9)`,
+			shiftID, id.TenantID, id.CompanyID, in.TerminalID, date, dec.Money(in.OpeningFloat), nullUUID(id.UserID), nullStr(in.Notes), mode); err != nil {
 			return err
 		}
 		if out, err = lockShift(ctx, tx, id.CompanyID, shiftID, ""); err != nil {
@@ -471,6 +480,13 @@ func (s *Service) CloseShift(ctx context.Context, in CloseShiftInput) (CloseResu
 				return err
 			}
 		}
+		// shift_close: the revenue and counter money of the shift's receipts in one journal.
+		var summaryID uuid.UUID
+		if sh.PostingMode == PostingShiftClose {
+			if summaryID, err = postShiftSummary(ctx, tx, sh, rep.TerminalCode); err != nil {
+				return err
+			}
+		}
 		rep.Status = "closed"
 		now := time.Now().UTC()
 		rep.ClosedAt = &now
@@ -486,9 +502,10 @@ func (s *Service) CloseShift(ctx context.Context, in CloseShiftInput) (CloseResu
 		if _, err := tx.Exec(ctx, `
 			UPDATE pos.shifts SET status = 'closed', closed_at = $2, closed_by = $3, expected_cash = $4, counted_cash = $5, variance = $6,
 				denominations = $7, variance_journal_id = $8, variance_approved_by = $9, z_report = $10,
-				notes = coalesce($11, notes), version = version + 1
+				notes = coalesce($11, notes), journal_id = $12, version = version + 1
 			WHERE id = $1`,
-			sh.ID, now, nullUUID(id.UserID), rep.ExpectedCash, counted, variance, denoms, nullUUID(journalID), approvedBy, zjson, nullStr(in.Notes)); err != nil {
+			sh.ID, now, nullUUID(id.UserID), rep.ExpectedCash, counted, variance, denoms, nullUUID(journalID), approvedBy, zjson, nullStr(in.Notes),
+			nullUUID(summaryID)); err != nil {
 			return err
 		}
 		if out.Shift, err = lockShift(ctx, tx, id.CompanyID, sh.ID, ""); err != nil {

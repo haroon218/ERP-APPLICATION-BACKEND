@@ -414,6 +414,13 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 		OverrideCredit: in.OverrideCredit || (lenient && in.CustomerID != uuid.Nil), Notes: in.Notes,
 		ClientUUID: in.ClientUUID, OfflineAt: in.OfflineAt,
 	}
+	// shift_close: revenue and counter money wait for the shift's summary journal. A receipt posted
+	// on another date (offline, moved out of a closed period) or into a closed shift posts in full.
+	var def *deferral
+	if sh.Status == "open" && sh.PostingMode == PostingShiftClose && postDate.Format(time.DateOnly) == sh.BusinessDate.Format(time.DateOnly) {
+		def = &deferral{}
+		base.Defer = def.fn
+	}
 	post := func(t pgx.Tx, si sales.SaleInput) (sales.SaleResult, error) {
 		r, err := s.Sales.CreateSaleTx(sellCtx, t, si)
 		if err != nil && lenient && apperr.Code(err) == "insufficient_stock" {
@@ -489,6 +496,11 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 			base.Payments = append(append([]sales.Tender{}, nonCash...), sales.Tender{Method: "cash", Amount: cashUsed})
 		}
 		if res, err = post(tx, base); err != nil {
+			return out, err
+		}
+	}
+	if def != nil {
+		if err := writeShiftPostings(ctx, tx, sh, sales.SrcInvoice, res.ID, def.lines, 1); err != nil {
 			return out, err
 		}
 	}
@@ -670,6 +682,12 @@ func (s *Service) Void(ctx context.Context, in VoidInput) error {
 		}
 		if err := s.Sales.CancelInvoice(ctx, sales.CancelInput{CompanyID: id.CompanyID, InvoiceID: in.InvoiceID, Date: sh.BusinessDate, Reason: "POS void: " + in.Reason}); err != nil {
 			return err
+		}
+		// shift_close: the receipt's lines waiting for the summary are taken back out.
+		if sh.PostingMode == PostingShiftClose {
+			if err := reverseShiftPostings(ctx, tx, sh, in.InvoiceID); err != nil {
+				return err
+			}
 		}
 		var approvedBy, overrideID *uuid.UUID
 		if approval != nil {
