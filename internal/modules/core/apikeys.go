@@ -261,12 +261,12 @@ func (s *Service) RevokeAPIKey(ctx context.Context, id uuid.UUID) (APIKey, error
 // mountAPIKeys registers /core/api-keys. Keys are managed by people only: an API key cannot list,
 // mint or revoke keys whatever its scopes.
 func (h *HTTP) mountAPIKeys(r chi.Router) {
-	r.Route("/core/api-keys", func(r chi.Router) {
-		r.Use(auth.RequireCompany, auth.UsersOnly)
-		r.With(auth.Require(PermAPIKeyView)).Get("/", h.listAPIKeys)
-		r.With(auth.Require(PermAPIKeyCreate)).Post("/", h.createAPIKey)
-		r.With(auth.Require(PermAPIKeyView)).Get("/{id}", h.getAPIKeyHTTP)
-		r.With(auth.Require(PermAPIKeyRevoke)).Post("/{id}/revoke", h.revokeAPIKey)
+	r.Group(func(r chi.Router) {
+		r.Use(auth.RequireCompany, auth.UsersOnly) // keys are managed by people, never by another key
+		r.With(auth.Require(PermAPIKeyView)).Get("/core/api-keys", h.listAPIKeys)
+		r.With(auth.Require(PermAPIKeyCreate)).Post("/core/api-keys", h.createAPIKey)
+		r.With(auth.Require(PermAPIKeyView)).Get("/core/api-keys/{id}", h.getAPIKeyHTTP)
+		r.With(auth.Require(PermAPIKeyRevoke)).Post("/core/api-keys/{id}/revoke", h.revokeAPIKey)
 	})
 }
 
