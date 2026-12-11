@@ -12,7 +12,6 @@ import (
 	"github.com/erp/erp/internal/modules/mfg"
 	"github.com/erp/erp/internal/modules/sales"
 	"github.com/erp/erp/internal/platform/audit"
-	"github.com/erp/erp/internal/platform/auth"
 	"github.com/erp/erp/internal/platform/tenancy"
 	"github.com/erp/erp/internal/shared/apperr"
 	"github.com/erp/erp/internal/shared/dec"
@@ -118,13 +117,19 @@ type SaleInput struct {
 	// OfflineAt is when the receipt was rung up with the register offline. Sent through /pos/sync,
 	// such a receipt is posted as it was rung up and its rule breaks go to the review queue.
 	OfflineAt *time.Time `json:"offline_at"`
-	// Overrides are supervisor approvals (docs/15 "POS PIN override") by action, for a cashier who
-	// lacks the permission. Each token is bound to this receipt's client_uuid and to an amount:
+	// OverrideToken is a supervisor's approval (docs/15 "POS PIN override") for a cashier who lacks
+	// a permission the receipt needs. Each token is bound to this receipt's client_uuid, to one
+	// action and to an amount:
 	//
 	//	pos.discount.override   the sum of the line discounts over the register's limit
 	//	                        (every discount, when the cashier may give none)
 	//	sales.price.override    the value, at the entered prices, of the lines whose entered price
 	//	sales.price.below_min   is not the list price (below_min when one is under the item minimum)
+	//
+	// When an approval is missing the sale fails with 403 and the fields override_action,
+	// override_amount and override_document_id say what to ask for.
+	OverrideToken string `json:"override_token"`
+	// Overrides are approvals by action, for a receipt that needs more than one.
 	Overrides map[string]string `json:"overrides"`
 }
 
@@ -181,7 +186,7 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 	// Replay: the same receipt id returns what was posted the first time.
 	if in.ClientUUID != uuid.Nil {
 		var invoiceID uuid.UUID
-		err := tx.QueryRow(ctx, `SELECT id FROM sales.invoices WHERE company_id = $1 AND client_uuid = $2`, id.CompanyID, in.ClientUUID).Scan(&invoiceID)
+		err := tx.QueryRow(ctx, `SELECT id FROM sales.invoice_keys WHERE company_id = $1 AND client_uuid = $2`, id.CompanyID, in.ClientUUID).Scan(&invoiceID)
 		if err == nil {
 			return s.replay(ctx, tx, invoiceID, in)
 		}
@@ -262,7 +267,7 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 	// offline receipt gets the ones it may already have broken, an online one those a supervisor
 	// approved.
 	var grants []string
-	var approvals []auth.Override
+	toks := approvalTokens{byAction: in.Overrides, single: in.OverrideToken}
 	if lenient {
 		grants = append(grants, offlinePerms...)
 		blocked, err := blockedItems(ctx, tx, in.Lines)
@@ -295,17 +300,14 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 			if needBelow {
 				action = sales.PermPriceBelowMin
 			}
-			o, err := useOverride(ctx, tx, in.Overrides, action, in.ClientUUID, value, "price_override_required",
-				"an entered price is not the list price: a supervisor must approve it")
-			if err != nil {
+			if _, err := checkOrOverride(ctx, tx, action, toks.take(ctx, action), in.ClientUUID, value, "price_override_required",
+				"an entered price is not the list price: a supervisor must approve it"); err != nil {
 				return out, err
 			}
-			approvals = append(approvals, o)
 			grants = append(grants, sales.PermPriceOverride, sales.PermPriceBelowMin)
 		}
 	}
 	noDiscountRight := !can(ctx, sales.PermDiscountApply)
-	selfApproved := can(ctx, PermDiscountOverride)
 	if noDiscountRight && !lenient {
 		for i, l := range in.Lines {
 			if l.IsFree {
@@ -433,33 +435,13 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 		if maxDisc != nil && !noDiscountRight {
 			limit = maxDisc.String()
 		}
-		switch {
-		case selfApproved:
-			for _, o := range overs {
-				if err := audit.Write(ctx, tx, sales.SrcInvoice, res.ID, audit.ActionOverride, nil, map[string]any{
-					"line": o.i + 1, "discount": o.discount.String(), "limit_pct": limit, "approved_by": id.UserID,
-				}); err != nil {
-					return out, err
-				}
-			}
-		case lenient:
+		if lenient {
 			for _, o := range overs {
 				conflicts = append(conflicts, newConflict(ConflictDiscountLimit, o.i+1, in.Lines[o.i].ItemID, map[string]any{
 					"discount": o.discount.String(), "pct": dec.Money(o.pct).String(), "limit_pct": limit}))
 			}
-		default:
-			o, err := useOverride(ctx, tx, in.Overrides, PermDiscountOverride, in.ClientUUID, overAmt, "discount_over_limit",
-				"a discount over "+limit+"% needs a supervisor")
-			if err != nil {
-				return out, err
-			}
-			approvals = append(approvals, o)
-		}
-	}
-	for _, o := range approvals {
-		if err := audit.Write(ctx, tx, sales.SrcInvoice, res.ID, audit.ActionOverride, nil, map[string]any{
-			"action": o.Action, "amount": o.Amount.String(), "supervisor_id": o.SupervisorID, "cashier_id": o.RequestedBy, "override_id": o.ID,
-		}); err != nil {
+		} else if _, err := checkOrOverride(ctx, tx, PermDiscountOverride, toks.take(ctx, PermDiscountOverride), in.ClientUUID, overAmt,
+			"discount_over_limit", "a discount over "+limit+"% needs a supervisor"); err != nil {
 			return out, err
 		}
 	}
@@ -559,7 +541,9 @@ func (s *Service) Void(ctx context.Context, in VoidInput) error {
 		var total dec.Decimal
 		err = tx.QueryRow(ctx, `
 			SELECT r.shift_id, i.total FROM pos.receipts r JOIN sales.invoices i ON i.id = r.invoice_id
-			WHERE r.invoice_id = $1 AND r.company_id = $2`, in.InvoiceID, id.CompanyID).Scan(&shiftID, &total)
+			WHERE r.invoice_id = $1 AND r.company_id = $2
+			  AND i.doc_date = (SELECT k.doc_date FROM sales.invoice_keys k WHERE k.id = $1) -- one partition (ADR-0010)`,
+			in.InvoiceID, id.CompanyID).Scan(&shiftID, &total)
 		if err == pgx.ErrNoRows {
 			return apperr.NotFound("POS receipt")
 		}
@@ -573,14 +557,10 @@ func (s *Service) Void(ctx context.Context, in VoidInput) error {
 		if sh.Status != "open" {
 			return apperr.Conflict("shift_closed", "only receipts of the open shift can be voided; take a return instead")
 		}
-		var approval *auth.Override
-		if !can(ctx, PermSaleVoid) {
-			o, err := useOverride(ctx, tx, map[string]string{PermSaleVoid: in.OverrideToken}, PermSaleVoid, in.InvoiceID, total,
-				"override_required", "voiding a receipt needs a supervisor's approval")
-			if err != nil {
-				return err
-			}
-			approval = &o
+		approval, err := checkOrOverride(ctx, tx, PermSaleVoid, in.OverrideToken, in.InvoiceID, total,
+			"override_required", "voiding a receipt needs a supervisor's approval")
+		if err != nil {
+			return err
 		}
 		if err := s.Sales.CancelInvoice(ctx, sales.CancelInput{CompanyID: id.CompanyID, InvoiceID: in.InvoiceID, Date: sh.BusinessDate, Reason: "POS void: " + in.Reason}); err != nil {
 			return err
@@ -623,18 +603,26 @@ type ReturnInput struct {
 	RefundMethod string `json:"refund_method"`
 	ToState      string `json:"to_state"`
 	Reason       string `json:"reason"`
+	// OverrideToken is a supervisor's approval for a cashier without pos.return.create: action
+	// pos.return.create, document the receipt's invoice id, amount the return's total. Without it
+	// the return fails with 403 override_required and fields saying what to ask for.
+	OverrideToken string `json:"override_token"`
 }
 
 // ReturnResult is the posted return and how it was settled.
 type ReturnResult struct {
 	sales.ReturnResult
-	ShiftID      uuid.UUID `json:"shift_id"`
-	InvoiceID    uuid.UUID `json:"invoice_id"`
-	RefundMethod string    `json:"refund_method"`
+	ShiftID      uuid.UUID  `json:"shift_id"`
+	InvoiceID    uuid.UUID  `json:"invoice_id"`
+	RefundMethod string     `json:"refund_method"`
+	ApprovedBy   *uuid.UUID `json:"approved_by,omitempty"`
 }
 
 // Return takes goods back against a receipt in an open shift. Stock comes back at the cost it was
 // sold at; a cash refund comes out of the drawer, so it cannot exceed the cash expected in it.
+// A cashier without pos.return.create needs a supervisor's token for the return's total; the
+// total is only known once the return is computed, so the token is consumed after it, in the same
+// transaction.
 func (s *Service) Return(ctx context.Context, in ReturnInput) (ReturnResult, error) {
 	var out ReturnResult
 	if len(in.Lines) == 0 {
@@ -657,7 +645,7 @@ func (s *Service) Return(ctx context.Context, in ReturnInput) (ReturnResult, err
 			if in.ReceiptNo == "" {
 				return apperr.Validation("receipt_required", "scan the receipt or type its number")
 			}
-			err := tx.QueryRow(ctx, `SELECT id FROM sales.invoices WHERE company_id = $1 AND doc_no = $2`, id.CompanyID, in.ReceiptNo).Scan(&invoiceID)
+			err := tx.QueryRow(ctx, `SELECT id FROM sales.invoice_keys WHERE company_id = $1 AND doc_no = $2`, id.CompanyID, in.ReceiptNo).Scan(&invoiceID)
 			if err == pgx.ErrNoRows {
 				return apperr.NotFound("receipt " + in.ReceiptNo)
 			}
@@ -665,8 +653,13 @@ func (s *Service) Return(ctx context.Context, in ReturnInput) (ReturnResult, err
 				return err
 			}
 		}
+		// The key registry gives the invoice date, so one monthly partition is read (ADR-0010).
+		var docDate time.Time
 		var customerID *uuid.UUID
-		err = tx.QueryRow(ctx, `SELECT customer_id FROM sales.invoices WHERE id = $1 AND company_id = $2`, invoiceID, id.CompanyID).Scan(&customerID)
+		err = tx.QueryRow(ctx, `
+			SELECT i.doc_date, i.customer_id FROM sales.invoices i
+			WHERE i.id = $1 AND i.company_id = $2 AND i.doc_date = (SELECT k.doc_date FROM sales.invoice_keys k WHERE k.id = $1)`,
+			invoiceID, id.CompanyID).Scan(&docDate, &customerID)
 		if err == pgx.ErrNoRows {
 			return apperr.NotFound("receipt")
 		}
@@ -677,7 +670,8 @@ func (s *Service) Return(ctx context.Context, in ReturnInput) (ReturnResult, err
 		for i, l := range in.Lines {
 			lineID := l.InvoiceLineID
 			if lineID == uuid.Nil {
-				err := tx.QueryRow(ctx, `SELECT id FROM sales.invoice_lines WHERE invoice_id = $1 AND line_no = $2`, invoiceID, l.LineNo).Scan(&lineID)
+				err := tx.QueryRow(ctx, `SELECT id FROM sales.invoice_lines WHERE invoice_id = $1 AND doc_date = $2 AND line_no = $3`,
+					invoiceID, docDate, l.LineNo).Scan(&lineID)
 				if err == pgx.ErrNoRows {
 					return apperr.Validation("line_not_found", "line %d is not on this receipt", l.LineNo)
 				}
@@ -701,6 +695,15 @@ func (s *Service) Return(ctx context.Context, in ReturnInput) (ReturnResult, err
 		if err != nil {
 			return err
 		}
+		approval, err := checkOrOverride(ctx, tx, PermReturnCreate, in.OverrideToken, invoiceID, res.Total,
+			"override_required", "a return needs a supervisor's approval")
+		if err != nil {
+			return err
+		}
+		var approvedBy, overrideID *uuid.UUID
+		if approval != nil {
+			approvedBy, overrideID = &approval.SupervisorID, &approval.ID
+		}
 		if !res.Refunded.IsPositive() {
 			method = "credit_account"
 		} else if method == "" || method == "credit_account" {
@@ -710,14 +713,15 @@ func (s *Service) Return(ctx context.Context, in ReturnInput) (ReturnResult, err
 			return apperr.Conflict("insufficient_cash", "the drawer should hold %s; a cash refund of %s is not possible", rep.ExpectedCash.StringFixed(2), res.Refunded.StringFixed(2))
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO pos.shift_returns (return_id, tenant_id, company_id, shift_id, invoice_id, refund_method, total, refunded)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-			res.ID, id.TenantID, id.CompanyID, sh.ID, invoiceID, method, res.Total, res.Refunded); err != nil {
+			INSERT INTO pos.shift_returns (return_id, tenant_id, company_id, shift_id, invoice_id, refund_method, total, refunded, approved_by, override_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			res.ID, id.TenantID, id.CompanyID, sh.ID, invoiceID, method, res.Total, res.Refunded, approvedBy, overrideID); err != nil {
 			return err
 		}
-		out = ReturnResult{ReturnResult: res, ShiftID: sh.ID, InvoiceID: invoiceID, RefundMethod: method}
+		out = ReturnResult{ReturnResult: res, ShiftID: sh.ID, InvoiceID: invoiceID, RefundMethod: method, ApprovedBy: approvedBy}
 		return record(ctx, tx, SrcShift, sh.ID, audit.ActionPost, EventReturnTaken, map[string]any{
 			"return_id": res.ID, "shift_id": sh.ID, "invoice_id": invoiceID, "refund_method": method, "refunded": res.Refunded.String(),
+			"approved_by": approvedBy,
 		})
 	})
 	return out, err

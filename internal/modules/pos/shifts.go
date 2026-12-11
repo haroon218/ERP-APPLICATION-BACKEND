@@ -11,7 +11,6 @@ import (
 
 	"github.com/erp/erp/internal/modules/acct"
 	"github.com/erp/erp/internal/platform/audit"
-	"github.com/erp/erp/internal/platform/auth"
 	"github.com/erp/erp/internal/platform/events"
 	"github.com/erp/erp/internal/platform/tenancy"
 	"github.com/erp/erp/internal/shared/apperr"
@@ -384,6 +383,9 @@ type CloseShiftInput struct {
 	ShiftID       uuid.UUID      `json:"-"`
 	Denominations []Denomination `json:"denominations"`
 	Notes         string         `json:"notes"`
+	// OverrideToken is a supervisor's approval of a cash variance over the threshold: action
+	// pos.shift.approve_variance, document the shift id, amount the absolute variance.
+	OverrideToken string `json:"override_token"`
 }
 
 // CloseResult is the closed shift and its Z report.
@@ -431,13 +433,20 @@ func (s *Service) CloseShift(ctx context.Context, in CloseShiftInput) (CloseResu
 			return err
 		}
 		variance := counted.Sub(rep.ExpectedCash)
+		// A variance over the threshold is approved by the closer's own pos.shift.approve_variance
+		// or by a supervisor's token for this shift and the variance's size; variance_approved_by
+		// names whoever approved it (auth's override audit row names both people).
 		var approvedBy *uuid.UUID
 		if threshold.IsPositive() && variance.Abs().GreaterThan(threshold) {
-			if err := auth.Check(ctx, PermApproveVariance); err != nil {
-				return apperr.Forbidden("variance_needs_approval", "the cash is off by %s, more than the allowed %s: a supervisor must close this shift",
-					variance.StringFixed(2), threshold.StringFixed(2))
+			o, err := checkOrOverride(ctx, tx, PermApproveVariance, in.OverrideToken, sh.ID, variance.Abs(), "variance_needs_approval",
+				"the cash is off by "+variance.StringFixed(2)+", more than the allowed "+threshold.StringFixed(2)+": a supervisor must approve it")
+			if err != nil {
+				return err
 			}
 			approvedBy = nullUUID(id.UserID)
+			if o != nil {
+				approvedBy = &o.SupervisorID
+			}
 		}
 		var journalID uuid.UUID
 		if !variance.IsZero() {
@@ -486,11 +495,6 @@ func (s *Service) CloseShift(ctx context.Context, in CloseShiftInput) (CloseResu
 		}
 		if err := audit.Write(ctx, tx, SrcShift, sh.ID, audit.ActionUpdate, map[string]any{"status": "open"}, payload); err != nil {
 			return err
-		}
-		if approvedBy != nil {
-			if err := audit.Write(ctx, tx, SrcShift, sh.ID, audit.ActionOverride, nil, map[string]any{"approved_variance": variance.String()}); err != nil {
-				return err
-			}
 		}
 		return events.Emit(ctx, tx, EventShiftClosed, SrcShift, sh.ID, payload)
 	})

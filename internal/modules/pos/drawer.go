@@ -9,7 +9,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/erp/erp/internal/platform/audit"
-	"github.com/erp/erp/internal/platform/auth"
 	"github.com/erp/erp/internal/platform/tenancy"
 	"github.com/erp/erp/internal/shared/apperr"
 	"github.com/erp/erp/internal/shared/dec"
@@ -56,14 +55,10 @@ func (s *Service) OpenDrawer(ctx context.Context, in DrawerOpenInput) (DrawerOpe
 		if err := requireOpen(sh); err != nil {
 			return err
 		}
-		var approval *auth.Override
-		if !can(ctx, PermDrawerOpen) {
-			o, err := useOverride(ctx, tx, map[string]string{PermDrawerOpen: in.OverrideToken}, PermDrawerOpen, uuid.Nil, dec.Zero,
-				"override_required", "opening the drawer without a sale needs a supervisor's approval")
-			if err != nil {
-				return err
-			}
-			approval = &o
+		approval, err := checkOrOverride(ctx, tx, PermDrawerOpen, in.OverrideToken, uuid.Nil, dec.Zero,
+			"override_required", "opening the drawer without a sale needs a supervisor's approval")
+		if err != nil {
+			return err
 		}
 		out = DrawerOpen{ID: ids.New(), ShiftID: sh.ID, TerminalID: sh.TerminalID, Reason: in.Reason, OpenedBy: nullUUID(id.UserID)}
 		var overrideID *uuid.UUID

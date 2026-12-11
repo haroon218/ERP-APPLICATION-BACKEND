@@ -101,20 +101,45 @@ func can(ctx context.Context, perm string) bool {
 	return ok && id.Can(perm)
 }
 
-// useOverride consumes a supervisor's override token for action (docs/15 "POS PIN override"). With
-// no token it fails with code, telling the register what to ask the supervisor to approve.
-func useOverride(ctx context.Context, tx pgx.Tx, tokens map[string]string, action string, docID uuid.UUID, amount dec.Decimal, code, detail string) (auth.Override, error) {
+// checkOrOverride lets action through when the caller holds it. Otherwise it consumes a supervisor's
+// override token approved for action, docID and amount (auth.CheckOrOverride, docs/15 "POS PIN
+// override"); auth writes the audit row naming the cashier and the supervisor. override is nil when
+// the caller's own permission was enough.
+//
+// With no token it fails with code and tells the register what to ask the supervisor to approve:
+// fields override_action, override_amount and override_document_id (absent for no document).
+func checkOrOverride(ctx context.Context, tx pgx.Tx, action, token string, docID uuid.UUID, amount dec.Decimal, code, detail string) (*auth.Override, error) {
 	amount = dec.Money(amount)
-	tok := strings.TrimSpace(tokens[action])
-	if tok == "" {
+	if strings.TrimSpace(token) == "" && !can(ctx, action) {
 		e := apperr.Forbidden(code, "%s", detail)
 		e.Fields = map[string]string{"override_action": action, "override_amount": amount.String()}
 		if docID != uuid.Nil {
 			e.Fields["override_document_id"] = docID.String()
 		}
-		return auth.Override{}, e
+		return nil, e
 	}
-	return auth.ConsumeOverride(ctx, tx, tok, action, docID, amount)
+	return auth.CheckOrOverride(ctx, tx, action, token, docID, amount)
+}
+
+// approvalTokens hands out a receipt's supervisor approvals: overrides[action] when the register sent
+// one for that action, else the single override_token, which serves one approval only. A receipt
+// that needs two approvals (a price and a discount) sends them in overrides.
+type approvalTokens struct {
+	byAction map[string]string
+	single   string
+}
+
+// take returns the token for action, or "" when the caller holds action itself.
+func (t *approvalTokens) take(ctx context.Context, action string) string {
+	if can(ctx, action) {
+		return ""
+	}
+	if tok := strings.TrimSpace(t.byAction[action]); tok != "" {
+		return tok
+	}
+	tok := strings.TrimSpace(t.single)
+	t.single = ""
+	return tok
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -329,7 +354,8 @@ func insertConflicts(ctx context.Context, tx pgx.Tx, id tenancy.Identity, syncIt
 const conflictCols = `c.id, c.code, c.line_no, c.item_id, c.details, c.sync_item_id, c.terminal_id, c.shift_id, c.client_uuid, c.invoice_id,
 	coalesce(i.doc_no, ''), c.status, coalesce(c.resolution, ''), coalesce(c.resolution_note, ''), c.resolved_at, c.resolved_by, c.created_at`
 
-const conflictFrom = ` FROM pos.sync_conflicts c LEFT JOIN sales.invoices i ON i.id = c.invoice_id `
+// The receipt number comes from sales.invoice_keys, so no invoice partition is read (ADR-0010).
+const conflictFrom = ` FROM pos.sync_conflicts c LEFT JOIN sales.invoice_keys i ON i.id = c.invoice_id `
 
 func scanConflict(row pgx.Row) (Conflict, error) {
 	var c Conflict

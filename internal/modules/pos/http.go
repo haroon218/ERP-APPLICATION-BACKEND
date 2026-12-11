@@ -134,7 +134,8 @@ func (s *Service) Routes() chi.Router {
 		}
 		return map[string]any{"invoice_id": id, "status": "cancelled"}, nil
 	}))
-	r.With(auth.Require(PermReturnCreate)).Post("/returns", post(http.StatusCreated, func(r *http.Request, in ReturnInput) (any, error) {
+	// A cashier without pos.return.create returns with a supervisor's override token.
+	r.With(auth.RequireAny(PermReturnCreate, PermSaleCreate)).Post("/returns", post(http.StatusCreated, func(r *http.Request, in ReturnInput) (any, error) {
 		out, err := s.Return(r.Context(), in)
 		if !canSeeCost(r.Context()) {
 			out.CostTotal = dec.Zero
