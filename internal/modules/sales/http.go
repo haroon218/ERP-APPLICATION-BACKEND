@@ -3,6 +3,7 @@ package sales
 import (
 	"context"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -417,12 +418,72 @@ func (s *Service) Routes() chi.Router {
 		if err != nil {
 			return nil, err
 		}
-		in.CompanyID, in.OrderID = companyOf(r), id
+		in.CompanyID, in.OrderID, in.BinsHandled = companyOf(r), id, false
 		out, err := s.DeliverOrder(r.Context(), in)
 		if !canSeeCost(r.Context()) {
 			out.CostTotal = dec.Zero
+			for i := range out.Lines {
+				out.Lines[i].UnitCost, out.Lines[i].CostTotal = dec.Zero, dec.Zero
+			}
 		}
 		return out, err
+	}))
+
+	// Document lists (keyset, newest first): ?customer_id, ?status (comma-separated, "open"
+	// for quotations and orders), ?from, ?to, ?limit, ?cursor.
+	r.With(auth.Require("sales.quotation.view")).Get("/quotations", get(func(r *http.Request) (any, error) {
+		f, err := docFilter(r)
+		if err != nil {
+			return nil, err
+		}
+		rows, next, err := s.ListQuotations(r.Context(), f)
+		if err != nil {
+			return nil, err
+		}
+		return docPageOf(rows, next), nil
+	}))
+	r.With(auth.Require("sales.order.view")).Get("/orders", get(func(r *http.Request) (any, error) {
+		f, err := docFilter(r)
+		if err != nil {
+			return nil, err
+		}
+		rows, next, err := s.ListOrders(r.Context(), f)
+		if err != nil {
+			return nil, err
+		}
+		return docPageOf(rows, next), nil
+	}))
+	r.With(auth.Require("sales.delivery.view")).Get("/deliveries", get(func(r *http.Request) (any, error) {
+		f, err := docFilter(r)
+		if err != nil {
+			return nil, err
+		}
+		rows, next, err := s.ListDeliveries(r.Context(), f)
+		if err != nil {
+			return nil, err
+		}
+		if !canSeeCost(r.Context()) {
+			for i := range rows {
+				rows[i].CostTotal = dec.Zero
+			}
+		}
+		return docPageOf(rows, next), nil
+	}))
+	r.With(auth.Require("sales.return.view")).Get("/returns", get(func(r *http.Request) (any, error) {
+		f, err := docFilter(r)
+		if err != nil {
+			return nil, err
+		}
+		rows, next, err := s.ListReturns(r.Context(), f)
+		if err != nil {
+			return nil, err
+		}
+		if !canSeeCost(r.Context()) {
+			for i := range rows {
+				rows[i].CostTotal = dec.Zero
+			}
+		}
+		return docPageOf(rows, next), nil
 	}))
 	r.With(auth.Require("sales.invoice.post")).Post("/orders/{id}/invoice", post(http.StatusCreated, func(r *http.Request, in OrderInvoiceInput) (any, error) {
 		id, err := httpx.PathUUID(r, "id")
@@ -502,6 +563,47 @@ func hideCost(ctx context.Context, out SaleResult) SaleResult {
 	}
 	out.Warnings = w
 	return out
+}
+
+// docFilter reads the query of a document list: customer_id, status (comma-separated), from, to,
+// limit and cursor.
+func docFilter(r *http.Request) (DocFilter, error) {
+	f := DocFilter{CompanyID: companyOf(r)}
+	var err error
+	if f.CustomerID, err = httpx.QueryUUID(r, "customer_id"); err != nil {
+		return f, err
+	}
+	if st := r.URL.Query().Get("status"); st != "" {
+		f.Statuses = strings.Split(st, ",")
+	}
+	if f.From, err = queryDate(r, "from"); err != nil {
+		return f, err
+	}
+	if f.To, err = queryDate(r, "to"); err != nil {
+		return f, err
+	}
+	if f.Limit, err = httpx.Limit(r, 50, 200); err != nil {
+		return f, err
+	}
+	var cur DocCursor
+	if ok, err := httpx.DecodeCursor(r, &cur); err != nil {
+		return f, err
+	} else if ok {
+		f.After = &cur
+	}
+	return f, nil
+}
+
+// docPageOf wraps a page of a document list in the list envelope.
+func docPageOf[T any](rows []T, next *DocCursor) httpx.Page[T] {
+	page := httpx.Page[T]{Items: rows}
+	if page.Items == nil {
+		page.Items = []T{}
+	}
+	if next != nil {
+		page.NextCursor = httpx.EncodeCursor(next)
+	}
+	return page
 }
 
 func queryDate(r *http.Request, key string) (time.Time, error) {

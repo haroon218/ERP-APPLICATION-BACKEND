@@ -10,6 +10,7 @@ import (
 
 	"github.com/erp/erp/internal/modules/acct"
 	"github.com/erp/erp/internal/modules/inventory"
+	"github.com/erp/erp/internal/modules/tax"
 	"github.com/erp/erp/internal/platform/tenancy"
 	"github.com/erp/erp/internal/shared/apperr"
 	"github.com/erp/erp/internal/shared/dec"
@@ -39,10 +40,12 @@ type ReturnInput struct {
 	Reason  string `json:"reason"`
 }
 
-// ReturnResult is a posted sales return.
+// ReturnResult is a posted sales return. Total is what the customer gets back: the goods without
+// tax plus Tax.
 type ReturnResult struct {
 	ID           uuid.UUID   `json:"id"`
 	DocNo        string      `json:"doc_no"`
+	Tax          dec.Decimal `json:"tax_total"`
 	Total        dec.Decimal `json:"total"`
 	CostTotal    dec.Decimal `json:"cost_total"`
 	Refunded     dec.Decimal `json:"refunded"`        // paid back in cash or by bank
@@ -56,6 +59,11 @@ type ReturnResult struct {
 // at (the stored cost of the original stock moves), so profit is reversed exactly.
 //
 //	Dr Sales Returns / Cr AR (or Cash for a refund) · Dr Inventory / Cr COGS
+//	+ Dr Sales Tax Payable for the tax of what comes back
+//
+// The tax of a returned line is its share of the tax the invoice charged on it, taken from the tax
+// register (tax.Reversal): the units that complete the line take back exactly what is left, so a
+// line returned in parts gives back all of its tax.
 //
 // The credit first reduces what is still open on the invoice; the rest is refunded or kept on the
 // customer's account. Returning more than was sold is rejected.
@@ -109,14 +117,14 @@ func (s *Service) createReturnTx(ctx context.Context, tx pgx.Tx, in ReturnInput)
 	var invDocNo, status string
 	var invDate time.Time
 	var customerID, branchID, salespersonID *uuid.UUID
-	var warehouseID uuid.UUID
+	var warehouseID, invJournal uuid.UUID
 	if invDate, err = invoiceDate(ctx, tx, in.InvoiceID); err != nil {
 		return out, err
 	}
 	err = tx.QueryRow(ctx, `
-		SELECT doc_no, doc_date, status, customer_id, warehouse_id, branch_id, salesperson_id
+		SELECT doc_no, doc_date, status, customer_id, warehouse_id, branch_id, salesperson_id, coalesce(journal_id, `+zeroUUID+`)
 		FROM sales.invoices WHERE id = $1 AND company_id = $2 AND doc_date = $3 FOR UPDATE`, in.InvoiceID, in.CompanyID, invDate).
-		Scan(&invDocNo, &invDate, &status, &customerID, &warehouseID, &branchID, &salespersonID)
+		Scan(&invDocNo, &invDate, &status, &customerID, &warehouseID, &branchID, &salespersonID, &invJournal)
 	if err == pgx.ErrNoRows {
 		return out, apperr.NotFound("invoice")
 	}
@@ -145,6 +153,9 @@ func (s *Service) createReturnTx(ctx context.Context, tx pgx.Tx, in ReturnInput)
 		amount, cost, qty2  dec.Decimal
 		lotID               uuid.UUID
 		moves               []inventory.Move
+		retID               uuid.UUID   // the return line
+		tax                 dec.Decimal // given back with it
+		taxes               []tax.Entry
 	}
 	seen := map[uuid.UUID]bool{}
 	rls := make([]*retLine, 0, len(in.Lines))
@@ -154,7 +165,7 @@ func (s *Service) createReturnTx(ctx context.Context, tx pgx.Tx, in ReturnInput)
 			return out, apperr.Validation("duplicate_line", "line %d: the same invoice line is listed twice", i+1)
 		}
 		seen[l.InvoiceLineID] = true
-		r := &retLine{lineID: l.InvoiceLineID, qty: dec.Qty(l.Qty)}
+		r := &retLine{lineID: l.InvoiceLineID, qty: dec.Qty(l.Qty), retID: ids.New()}
 		var deliveryLine *uuid.UUID
 		err := tx.QueryRow(ctx, `
 			SELECT l.item_id, l.qty, l.returned_qty, l.line_total, l.returned_amount, l.cost_total, l.returned_cost, l.delivery_line_id,
@@ -188,13 +199,24 @@ func (s *Service) createReturnTx(ctx context.Context, tx pgx.Tx, in ReturnInput)
 		return out, err
 	}
 
-	// Work out, per line, the stock that comes back and at what cost.
+	// The tax the invoice charged, per invoice line (none for an invoice without tax).
+	invTaxes, err := tax.JournalEntries(ctx, tx, invJournal)
+	if err != nil {
+		return out, err
+	}
+	taxByLine := entriesByLine(invTaxes)
+
+	// Work out, per line, the tax given back, and the stock that comes back and at what cost.
 	for _, r := range rls {
 		full := r.returned.Add(r.qty).Equal(r.sold)
 		if full {
 			r.amount = r.lineTotal.Sub(r.retAmt)
 		} else {
 			r.amount = money2(r.lineTotal.Mul(r.qty).Div(r.sold))
+		}
+		if ts := taxByLine[r.lineID]; len(ts) > 0 {
+			r.taxes = tax.Reversal(ts, r.returned, r.qty, r.sold, map[uuid.UUID]uuid.UUID{r.lineID: r.retID})
+			r.tax = entriesTax(r.taxes).Neg()
 		}
 		groups, err := soldGroups(ctx, tx, in.InvoiceID, r.keySrc, r.key)
 		if err != nil {
@@ -263,9 +285,10 @@ func (s *Service) createReturnTx(ctx context.Context, tx pgx.Tx, in ReturnInput)
 		return out, err
 	}
 
-	total, costTotal := dec.Zero, dec.Zero
+	total, taxTotal, costTotal := dec.Zero, dec.Zero, dec.Zero
 	var jl []acct.Line
 	var commissions []commissionLine
+	var taxes []tax.Entry
 	itemCats := map[uuid.UUID]uuid.UUID{}
 	for i, r := range rls {
 		// The commission of the returned share comes back too (all that is left when the line is
@@ -283,10 +306,10 @@ func (s *Service) createReturnTx(ctx context.Context, tx pgx.Tx, in ReturnInput)
 		unitPrice, unitCost := dec.Cost(dec.Div(r.amount, r.qty)), dec.Cost(dec.Div(r.cost, r.qty))
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO sales.sales_return_lines (id, tenant_id, company_id, sales_return_id, doc_date, line_no, invoice_line_id, invoice_doc_date, item_id, lot_id,
-				qty, qty2, unit_price, line_total, unit_cost, cost_total)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
-			ids.New(), who.TenantID, in.CompanyID, returnID, date, i+1, r.lineID, invDate, r.itemID, nullUUID(r.lotID), r.qty, r.qty2,
-			unitPrice, r.amount, unitCost, r.cost); err != nil {
+				qty, qty2, unit_price, line_total, unit_cost, cost_total, tax_amount)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
+			r.retID, who.TenantID, in.CompanyID, returnID, date, i+1, r.lineID, invDate, r.itemID, nullUUID(r.lotID), r.qty, r.qty2,
+			unitPrice, r.amount, unitCost, r.cost, r.tax); err != nil {
 			return out, err
 		}
 		if _, err := tx.Exec(ctx, `
@@ -294,7 +317,8 @@ func (s *Service) createReturnTx(ctx context.Context, tx pgx.Tx, in ReturnInput)
 			WHERE id = $1 AND doc_date = $5`, r.lineID, r.qty, r.amount, r.cost, invDate); err != nil {
 			return out, err
 		}
-		total, costTotal = total.Add(r.amount), costTotal.Add(r.cost)
+		total, taxTotal, costTotal = total.Add(r.amount).Add(r.tax), taxTotal.Add(r.tax), costTotal.Add(r.cost)
+		taxes = append(taxes, r.taxes...)
 		jl = append(jl, acct.Dr(acct.RoleSalesReturns, r.amount).WithItem(r.itemID, r.categoryID))
 		if r.cost.IsPositive() && len(r.moves) > 0 {
 			jl = append(jl, acct.Cr(acct.RoleCOGS, r.cost).WithItem(r.itemID, r.categoryID))
@@ -312,6 +336,8 @@ func (s *Service) createReturnTx(ctx context.Context, tx pgx.Tx, in ReturnInput)
 			}
 		}
 	}
+	// The tax given back: Dr Sales Tax Payable (negative output entries post on the debit side).
+	jl = append(jl, tax.PostingLines(taxes)...)
 
 	// Settle the credit: the invoice's open amount first, then refund or keep.
 	invoiceLess, refund, kept := dec.Zero, dec.Zero, dec.Zero
@@ -388,6 +414,11 @@ func (s *Service) createReturnTx(ctx context.Context, tx pgx.Tx, in ReturnInput)
 	if err := writeCommissions(ctx, tx, who.TenantID, in.CompanyID, in.InvoiceID, invDate, date, SrcReturn, returnID, docNo, journalID, commissions); err != nil {
 		return out, err
 	}
+	if err := tax.Record(ctx, tx, tax.Doc{
+		CompanyID: in.CompanyID, Date: date, SourceType: SrcReturn, SourceID: returnID, DocNo: docNo, PartyID: partyID, JournalID: journalID,
+	}, taxes); err != nil {
+		return out, err
+	}
 	if partyID != uuid.Nil && total.Sub(refund).IsPositive() {
 		if err := acct.AddPartyEntry(ctx, tx, acct.PartyEntry{
 			CompanyID: in.CompanyID, PartyID: partyID, Side: acct.SideAR, Date: date, SourceType: SrcReturn, SourceID: returnID,
@@ -407,8 +438,8 @@ func (s *Service) createReturnTx(ctx context.Context, tx pgx.Tx, in ReturnInput)
 			return out, err
 		}
 	}
-	if _, err := tx.Exec(ctx, `UPDATE sales.sales_returns SET total = $2, cost_total = $3, refund_method = $4, journal_id = $5 WHERE id = $1`,
-		returnID, total, costTotal, refundMethod, nullUUID(journalID)); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE sales.sales_returns SET total = $2, cost_total = $3, refund_method = $4, journal_id = $5, tax_total = $6 WHERE id = $1`,
+		returnID, total, costTotal, refundMethod, nullUUID(journalID), taxTotal); err != nil {
 		return out, err
 	}
 	if _, err := tx.Exec(ctx, `UPDATE sales.invoices SET credit_amount = greatest(credit_amount - $2, 0), updated_at = now(), version = version + 1 WHERE id = $1 AND doc_date = $3`,
@@ -435,7 +466,8 @@ func (s *Service) createReturnTx(ctx context.Context, tx pgx.Tx, in ReturnInput)
 		return out, err
 	}
 
-	out = ReturnResult{ID: returnID, DocNo: docNo, Total: total, CostTotal: costTotal, Refunded: refund, CreditKept: kept, InvoiceLess: invoiceLess, JournalID: journalID}
+	out = ReturnResult{ID: returnID, DocNo: docNo, Tax: taxTotal, Total: total, CostTotal: costTotal, Refunded: refund, CreditKept: kept, InvoiceLess: invoiceLess,
+		JournalID: journalID}
 	if partyID != uuid.Nil {
 		if out.PartyBalance, err = acct.PartyBalance(ctx, tx, in.CompanyID, partyID, acct.SideAR); err != nil {
 			return out, err

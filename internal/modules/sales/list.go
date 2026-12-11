@@ -38,7 +38,8 @@ type InvoiceRow struct {
 	Status       string      `json:"status"`
 	CustomerID   uuid.UUID   `json:"customer_id"`
 	CustomerName string      `json:"customer_name"`
-	Total        dec.Decimal `json:"total"`
+	Tax          dec.Decimal `json:"tax_total"`
+	Total        dec.Decimal `json:"total"` // with tax
 	Paid         dec.Decimal `json:"paid_amount"`
 	Credit       dec.Decimal `json:"credit_amount"`
 	Profit       dec.Decimal `json:"profit"`
@@ -63,7 +64,7 @@ func (s *Service) ListInvoices(ctx context.Context, f InvoiceFilter) ([]InvoiceR
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			SELECT v.id, v.doc_no, v.doc_date, v.kind, v.status, coalesce(v.customer_id, `+zeroUUID+`), coalesce(p.name, ''),
-				v.total, v.paid_amount, v.credit_amount, v.profit, v.due_date
+				v.tax_total, v.total, v.paid_amount, v.credit_amount, v.profit, v.due_date
 			FROM sales.invoices v LEFT JOIN core.parties p ON p.id = v.customer_id
 			WHERE v.company_id = $1
 			  AND ($2::uuid IS NULL OR v.customer_id = $2) AND ($3::text IS NULL OR v.kind = $3)
@@ -80,7 +81,8 @@ func (s *Service) ListInvoices(ctx context.Context, f InvoiceFilter) ([]InvoiceR
 		defer rows.Close()
 		for rows.Next() {
 			var r InvoiceRow
-			if err := rows.Scan(&r.ID, &r.DocNo, &r.Date, &r.Kind, &r.Status, &r.CustomerID, &r.CustomerName, &r.Total, &r.Paid, &r.Credit, &r.Profit, &r.DueDate); err != nil {
+			if err := rows.Scan(&r.ID, &r.DocNo, &r.Date, &r.Kind, &r.Status, &r.CustomerID, &r.CustomerName, &r.Tax, &r.Total, &r.Paid, &r.Credit, &r.Profit,
+				&r.DueDate); err != nil {
 				return err
 			}
 			out = append(out, r)

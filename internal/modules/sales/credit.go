@@ -82,14 +82,34 @@ func (s *Service) ReceivePayment(ctx context.Context, in ReceiptInput) (acct.Pay
 	return out, err
 }
 
-// syncInstallments marks installments paid or partly paid from their open items.
+func init() {
+	// A receipt taken on the accounting screens (POST /acct/receipts) settles installment open items
+	// too: keep the plans in step whichever screen took the money.
+	acct.RegisterSettlementHook("sales.installments", func(ctx context.Context, tx pgx.Tx, companyID, partyID uuid.UUID, side string) error {
+		if side != acct.SideAR {
+			return nil
+		}
+		return syncInstallments(ctx, tx, companyID, partyID)
+	})
+}
+
+// syncInstallments sets the stored status of a customer's installments from their open items: paid
+// when nothing is open, partly paid when some of it is, and back to pending (overdue once a late
+// fee was charged) when a settlement was undone and the whole amount is open again. Written-off
+// installments are left alone. Only rows whose status changes are written.
 func syncInstallments(ctx context.Context, tx pgx.Tx, companyID, partyID uuid.UUID) error {
 	_, err := tx.Exec(ctx, `
 		UPDATE sales.installments i
-		SET status = CASE WHEN o.open_amount = 0 THEN 'paid' WHEN o.open_amount < o.amount THEN 'partly_paid' ELSE i.status END
+		SET status = CASE WHEN o.open_amount <= 0 THEN 'paid'
+		                  WHEN o.open_amount < o.amount THEN 'partly_paid'
+		                  WHEN i.late_fee_open_item_id IS NOT NULL THEN 'overdue'
+		                  ELSE 'pending' END
 		FROM acct.open_items o, sales.installment_plans p
 		WHERE o.id = i.open_item_id AND p.id = i.plan_id AND p.company_id = $1 AND p.party_id = $2
-		  AND i.status NOT IN ('paid', 'written_off') AND o.open_amount < o.amount`, companyID, partyID)
+		  AND i.status <> 'written_off'
+		  AND (   (o.open_amount <= 0 AND i.status <> 'paid')
+		       OR (o.open_amount > 0 AND o.open_amount < o.amount AND i.status <> 'partly_paid')
+		       OR (o.open_amount >= o.amount AND i.status IN ('paid', 'partly_paid')))`, companyID, partyID)
 	return err
 }
 

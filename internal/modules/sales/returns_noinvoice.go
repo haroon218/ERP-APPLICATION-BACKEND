@@ -10,6 +10,7 @@ import (
 
 	"github.com/erp/erp/internal/modules/acct"
 	"github.com/erp/erp/internal/modules/inventory"
+	"github.com/erp/erp/internal/modules/tax"
 	"github.com/erp/erp/internal/platform/audit"
 	"github.com/erp/erp/internal/platform/tenancy"
 	"github.com/erp/erp/internal/shared/apperr"
@@ -32,6 +33,9 @@ type NoInvoiceReturnLine struct {
 	// UnitPrice is what is refunded per base unit. Nil takes the customer's price list, then the
 	// item's sale price.
 	UnitPrice *dec.Decimal `json:"unit_price"`
+	// TaxGroupID is the output tax given back: nil resolves it as a sale on the return date would,
+	// the zero uuid means none.
+	TaxGroupID *uuid.UUID `json:"tax_group_id"`
 }
 
 // NoInvoiceReturnInput is a sales return without an invoice.
@@ -42,6 +46,8 @@ type NoInvoiceReturnInput struct {
 	Date        time.Time             `json:"-"`
 	DocDate     string                `json:"date"`
 	Lines       []NoInvoiceReturnLine `json:"lines"`
+	// PricesIncludeTax says the unit prices include tax (nil: the company setting).
+	PricesIncludeTax *bool `json:"prices_include_tax"`
 	// RefundMethod is "cash" or "bank" (paid back now), or "credit_note" (kept on the customer's
 	// account and used against the next sale; needs a customer). Default: credit_note with a
 	// customer, cash without.
@@ -54,14 +60,16 @@ type NoInvoiceReturnInput struct {
 
 // NoInvoiceReturnLineResult is a posted line with the cost it came back at.
 type NoInvoiceReturnLineResult struct {
-	ItemID    uuid.UUID   `json:"item_id"`
-	LotID     uuid.UUID   `json:"lot_id"`
-	Qty       dec.Decimal `json:"qty"`
-	Qty2      dec.Decimal `json:"qty2"`
-	UnitPrice dec.Decimal `json:"unit_price"`
-	LineTotal dec.Decimal `json:"line_total"`
-	UnitCost  dec.Decimal `json:"unit_cost"`
-	CostTotal dec.Decimal `json:"cost_total"`
+	ItemID     uuid.UUID   `json:"item_id"`
+	LotID      uuid.UUID   `json:"lot_id"`
+	Qty        dec.Decimal `json:"qty"`
+	Qty2       dec.Decimal `json:"qty2"`
+	UnitPrice  dec.Decimal `json:"unit_price"`
+	LineTotal  dec.Decimal `json:"line_total"` // without tax
+	TaxGroupID uuid.UUID   `json:"tax_group_id"`
+	TaxAmount  dec.Decimal `json:"tax_amount"`
+	UnitCost   dec.Decimal `json:"unit_cost"`
+	CostTotal  dec.Decimal `json:"cost_total"`
 }
 
 // NoInvoiceReturnResult is a posted return without an invoice.
@@ -77,6 +85,7 @@ type NoInvoiceReturnResult struct {
 // cost could be reversed; the customer is refunded at the given price (or the current selling price).
 //
 //	Dr Sales Returns / Cr Cash or Bank (refund) or Cr AR (credit note) · Dr Inventory / Cr COGS
+//	+ Dr Sales Tax Payable for the tax given back (resolved as a sale on the return date would be)
 //
 // A credit note is a negative open item on the customer's account, used against the next sale.
 func (s *Service) CreateReturnWithoutInvoice(ctx context.Context, in NoInvoiceReturnInput) (NoInvoiceReturnResult, error) {
@@ -214,11 +223,17 @@ func (s *Service) createReturnWithoutInvoiceTx(ctx context.Context, tx pgx.Tx, i
 		return out, err
 	}
 
-	total, costTotal := dec.Zero, dec.Zero
-	var jl []acct.Line
-	moves := make([]inventory.Move, 0, len(in.Lines))
-	type summed struct{ qty, amount, cost dec.Decimal }
-	perItem := map[uuid.UUID]*summed{}
+	// Price and cost every line first: the tax is worked out on the whole return.
+	type priced struct {
+		it                         inventory.Item
+		lotID                      uuid.UUID
+		qty, qty2, price, amount   dec.Decimal
+		unitCost, cost, net, taxed dec.Decimal
+		lineID, group              uuid.UUID
+	}
+	ps := make([]priced, len(in.Lines))
+	tls := make([]taxLine, len(in.Lines))
+	lineIDs := make([]uuid.UUID, len(in.Lines))
 	for i, l := range in.Lines {
 		it := items[l.ItemID]
 		qty := dec.Qty(l.Qty)
@@ -227,14 +242,12 @@ func (s *Service) createReturnWithoutInvoiceTx(ctx context.Context, tx pgx.Tx, i
 			return out, err
 		}
 		unitCost = dec.Cost(unitCost)
-		cost := dec.Money(qty.Mul(unitCost))
 		price := dec.Zero
 		if l.UnitPrice != nil {
 			price = dec.Cost(*l.UnitPrice)
 		} else if price, err = defaultPrice(ctx, tx, it, it.BaseUomID, dec.I(1), qty, priceList, date); err != nil {
 			return out, err
 		}
-		amount := money2(qty.Mul(price))
 		qty2 := dec.Zero
 		if it.Dual() {
 			qty2 = dec.Qty(l.Qty2)
@@ -246,33 +259,64 @@ func (s *Service) createReturnWithoutInvoiceTx(ctx context.Context, tx pgx.Tx, i
 				qty2 = dec.Qty(qty.Mul(avg))
 			}
 		}
-		lineID := ids.New()
+		amount := money2(qty.Mul(price))
+		ps[i] = priced{it: it, lotID: l.LotID, qty: qty, qty2: qty2, price: price, amount: amount, unitCost: unitCost,
+			cost: dec.Money(qty.Mul(unitCost)), net: amount, lineID: ids.New()}
+		tls[i] = taxLine{itemID: it.ID, categoryID: it.CategoryID, groupID: l.TaxGroupID, amount: amount}
+		lineIDs[i] = ps[i].lineID
+	}
+	// The tax given back is the tax a sale of these goods would charge on the return date. A price
+	// that includes tax refunds that price; one without tax refunds the price plus its tax.
+	dt, err := calcSalesTax(ctx, tx, in.CompanyID, in.CustomerID, date, in.PricesIncludeTax, tls)
+	if err != nil {
+		return out, err
+	}
+	var taxes []tax.Entry
+	if dt.taxed() {
+		for i := range ps {
+			if dt.groups[i] != uuid.Nil {
+				ps[i].group = dt.groups[i]
+				ps[i].net, ps[i].taxed = dt.line(i)
+			}
+		}
+		taxes = tax.Reversal(dt.entries(lineIDs), dec.Zero, dec.I(1), dec.I(1), nil)
+	}
+
+	total, taxTotal, costTotal := dec.Zero, dec.Zero, dec.Zero
+	var jl []acct.Line
+	moves := make([]inventory.Move, 0, len(in.Lines))
+	type summed struct{ qty, amount, cost dec.Decimal }
+	perItem := map[uuid.UUID]*summed{}
+	for i, p := range ps {
+		it, qty, cost, amount := p.it, p.qty, p.cost, p.net
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO sales.sales_return_lines (id, tenant_id, company_id, sales_return_id, doc_date, line_no, invoice_line_id, invoice_doc_date, item_id, lot_id,
-				qty, qty2, unit_price, line_total, unit_cost, cost_total)
-			VALUES ($1, $2, $3, $4, $5, $6, NULL, NULL, $7, $8, $9, $10, $11, $12, $13, $14)`,
-			lineID, who.TenantID, in.CompanyID, returnID, date, i+1, it.ID, nullUUID(l.LotID), qty, qty2, price, amount, unitCost, cost); err != nil {
+				qty, qty2, unit_price, line_total, unit_cost, cost_total, tax_amount)
+			VALUES ($1, $2, $3, $4, $5, $6, NULL, NULL, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
+			p.lineID, who.TenantID, in.CompanyID, returnID, date, i+1, it.ID, nullUUID(p.lotID), qty, p.qty2, p.price, amount, p.unitCost, cost, p.taxed); err != nil {
 			return out, err
 		}
 		v := cost
 		moves = append(moves, inventory.Move{
-			Date: date, ItemID: it.ID, LotID: l.LotID, WarehouseID: in.WarehouseID, State: toState, Qty: qty, Qty2: qty2, Value: &v,
-			MoveType: "sale_return", SourceType: SrcReturn, SourceID: returnID, SourceLineID: lineID, PartyID: in.CustomerID,
+			Date: date, ItemID: it.ID, LotID: p.lotID, WarehouseID: in.WarehouseID, State: toState, Qty: qty, Qty2: p.qty2, Value: &v,
+			MoveType: "sale_return", SourceType: SrcReturn, SourceID: returnID, SourceLineID: p.lineID, PartyID: in.CustomerID,
 		})
 		jl = append(jl, acct.Dr(acct.RoleSalesReturns, amount).WithItem(it.ID, it.CategoryID))
 		if cost.IsPositive() {
 			jl = append(jl, acct.Dr(acct.RoleInventory, cost).WithItem(it.ID, it.CategoryID), acct.Cr(acct.RoleCOGS, cost).WithItem(it.ID, it.CategoryID))
 		}
-		total, costTotal = total.Add(amount), costTotal.Add(cost)
+		total, taxTotal, costTotal = total.Add(amount).Add(p.taxed), taxTotal.Add(p.taxed), costTotal.Add(cost)
 		sm := perItem[it.ID]
 		if sm == nil {
 			sm = &summed{}
 			perItem[it.ID] = sm
 		}
 		sm.qty, sm.amount, sm.cost = sm.qty.Add(qty), sm.amount.Add(amount), sm.cost.Add(cost)
-		out.Lines = append(out.Lines, NoInvoiceReturnLineResult{ItemID: it.ID, LotID: l.LotID, Qty: qty, Qty2: qty2, UnitPrice: price,
-			LineTotal: amount, UnitCost: unitCost, CostTotal: cost})
+		out.Lines = append(out.Lines, NoInvoiceReturnLineResult{ItemID: it.ID, LotID: p.lotID, Qty: qty, Qty2: p.qty2, UnitPrice: p.price,
+			LineTotal: amount, TaxGroupID: p.group, TaxAmount: p.taxed, UnitCost: p.unitCost, CostTotal: cost})
 	}
+	// The tax given back: Dr Sales Tax Payable.
+	jl = append(jl, tax.PostingLines(taxes)...)
 	if _, err := inventory.Post(ctx, tx, in.CompanyID, moves); err != nil {
 		return out, err
 	}
@@ -297,6 +341,11 @@ func (s *Service) createReturnWithoutInvoiceTx(ctx context.Context, tx pgx.Tx, i
 	if err != nil {
 		return out, err
 	}
+	if err := tax.Record(ctx, tx, tax.Doc{
+		CompanyID: in.CompanyID, Date: date, SourceType: SrcReturn, SourceID: returnID, DocNo: docNo, PartyID: in.CustomerID, JournalID: journalID,
+	}, taxes); err != nil {
+		return out, err
+	}
 	if kept.IsPositive() {
 		if err := acct.AddPartyEntry(ctx, tx, acct.PartyEntry{
 			CompanyID: in.CompanyID, PartyID: in.CustomerID, Side: acct.SideAR, Date: date, SourceType: SrcReturn, SourceID: returnID,
@@ -311,8 +360,8 @@ func (s *Service) createReturnWithoutInvoiceTx(ctx context.Context, tx pgx.Tx, i
 			return out, err
 		}
 	}
-	if _, err := tx.Exec(ctx, `UPDATE sales.sales_returns SET total = $2, cost_total = $3, journal_id = $4 WHERE id = $1`,
-		returnID, total, costTotal, nullUUID(journalID)); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE sales.sales_returns SET total = $2, cost_total = $3, journal_id = $4, tax_total = $5 WHERE id = $1`,
+		returnID, total, costTotal, nullUUID(journalID), taxTotal); err != nil {
 		return out, err
 	}
 
@@ -330,7 +379,8 @@ func (s *Service) createReturnWithoutInvoiceTx(ctx context.Context, tx pgx.Tx, i
 		}
 	}
 
-	out.ReturnResult = ReturnResult{ID: returnID, DocNo: docNo, Total: total, CostTotal: costTotal, Refunded: refund, CreditKept: kept, JournalID: journalID}
+	out.ReturnResult = ReturnResult{ID: returnID, DocNo: docNo, Tax: taxTotal, Total: total, CostTotal: costTotal, Refunded: refund, CreditKept: kept,
+		JournalID: journalID}
 	out.RefundMethod = method
 	if in.CustomerID != uuid.Nil {
 		if out.PartyBalance, err = acct.PartyBalance(ctx, tx, in.CompanyID, in.CustomerID, acct.SideAR); err != nil {

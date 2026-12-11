@@ -10,6 +10,7 @@ import (
 
 	"github.com/erp/erp/internal/modules/acct"
 	"github.com/erp/erp/internal/modules/inventory"
+	"github.com/erp/erp/internal/modules/tax"
 	"github.com/erp/erp/internal/platform/tenancy"
 	"github.com/erp/erp/internal/shared/apperr"
 	"github.com/erp/erp/internal/shared/dec"
@@ -32,6 +33,10 @@ type OrderLine struct {
 	Uom       string       `json:"uom"`
 	UnitPrice *dec.Decimal `json:"unit_price"` // per entered unit; nil = price list / item price
 	Discount  dec.Decimal  `json:"discount"`
+	// TaxGroupID is the output tax of the line: nil resolves it (item, category, customer, company
+	// default), the zero uuid means no tax. The order line keeps the group it resolved to, and the
+	// invoice charges that group (at the rates of the invoice date).
+	TaxGroupID *uuid.UUID `json:"tax_group_id"`
 }
 
 type pricedLine struct {
@@ -40,14 +45,23 @@ type pricedLine struct {
 	entered   dec.Decimal
 	factor    dec.Decimal
 	qty       dec.Decimal
-	price     dec.Decimal
+	price     dec.Decimal // as entered: with tax when the document's prices include it
 	discount  dec.Decimal
-	lineTotal dec.Decimal
+	lineTotal dec.Decimal // without tax
+	group     uuid.UUID   // tax group (uuid.Nil: no tax)
+	tax       dec.Decimal
 }
 
-func priceOrderLines(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, lines []OrderLine, priceListID uuid.UUID, date time.Time) ([]pricedLine, dec.Decimal, error) {
+// orderTotals are the amounts of a quotation or a sales order: total = net + tax.
+type orderTotals struct {
+	net, tax, total dec.Decimal
+	inclusive       bool // the prices include tax
+}
+
+func priceOrderLines(ctx context.Context, tx pgx.Tx, companyID, customerID uuid.UUID, lines []OrderLine, priceListID uuid.UUID, date time.Time, docInclusive *bool) ([]pricedLine, orderTotals, error) {
+	var tot orderTotals
 	if len(lines) == 0 {
-		return nil, dec.Zero, apperr.Validation("no_lines", "add at least one item")
+		return nil, tot, apperr.Validation("no_lines", "add at least one item")
 	}
 	itemIDs := make([]uuid.UUID, 0, len(lines))
 	for _, l := range lines {
@@ -55,48 +69,65 @@ func priceOrderLines(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, lines 
 	}
 	items, err := inventory.GetItems(ctx, tx, itemIDs)
 	if err != nil {
-		return nil, dec.Zero, err
+		return nil, tot, err
 	}
 	out := make([]pricedLine, 0, len(lines))
-	total := dec.Zero
 	for i, l := range lines {
 		it, found := items[l.ItemID]
 		if !found || it.CompanyID != companyID {
-			return nil, dec.Zero, apperr.Validation("item_not_found", "line %d: the item does not exist", i+1)
+			return nil, tot, apperr.Validation("item_not_found", "line %d: the item does not exist", i+1)
 		}
 		if it.ItemType == "combo" {
-			return nil, dec.Zero, apperr.Validation("combo_not_allowed", "line %d: sell the combo %s through a Quick Sale or the POS", i+1, it.Name)
+			return nil, tot, apperr.Validation("combo_not_allowed", "line %d: sell the combo %s through a Quick Sale or the POS", i+1, it.Name)
 		}
 		if !l.Qty.IsPositive() || l.Discount.IsNegative() {
-			return nil, dec.Zero, apperr.Validation("bad_line", "line %d: quantity must be greater than zero and the discount cannot be negative", i+1)
+			return nil, tot, apperr.Validation("bad_line", "line %d: quantity must be greater than zero and the discount cannot be negative", i+1)
 		}
 		uomID, err := resolveUom(ctx, tx, it, l.UomID, l.Uom)
 		if err != nil {
-			return nil, dec.Zero, err
+			return nil, tot, err
 		}
 		conv, err := inventory.ToBase(ctx, tx, it, it.StdQty2PerQty, l.Qty, uomID)
 		if err != nil {
-			return nil, dec.Zero, err
+			return nil, tot, err
 		}
 		var price dec.Decimal
 		if l.UnitPrice != nil {
 			price = *l.UnitPrice
 		} else if price, err = defaultPrice(ctx, tx, it, uomID, conv.Factor, l.Qty, priceListID, date); err != nil {
-			return nil, dec.Zero, err
+			return nil, tot, err
 		}
 		if price.IsNegative() {
-			return nil, dec.Zero, apperr.Validation("bad_price", "line %d: the price cannot be negative", i+1)
+			return nil, tot, apperr.Validation("bad_price", "line %d: the price cannot be negative", i+1)
 		}
 		gross := money2(l.Qty.Mul(price))
 		disc := dec.Money(l.Discount)
 		if disc.GreaterThan(gross) {
-			return nil, dec.Zero, apperr.Validation("bad_discount", "line %d: the discount is more than the line amount", i+1)
+			return nil, tot, apperr.Validation("bad_discount", "line %d: the discount is more than the line amount", i+1)
 		}
-		p := pricedLine{item: it, uomID: uomID, entered: l.Qty, factor: dec.Cost(dec.Div(conv.Qty, l.Qty)), qty: conv.Qty, price: price, discount: disc, lineTotal: gross.Sub(disc)}
-		out = append(out, p)
-		total = total.Add(p.lineTotal)
+		out = append(out, pricedLine{item: it, uomID: uomID, entered: l.Qty, factor: dec.Cost(dec.Div(conv.Qty, l.Qty)), qty: conv.Qty, price: price,
+			discount: disc, lineTotal: gross.Sub(disc)})
 	}
-	return out, total, nil
+
+	// Output tax, as of the document date.
+	tls := make([]taxLine, len(out))
+	for i, p := range out {
+		tls[i] = taxLine{itemID: p.item.ID, categoryID: p.item.CategoryID, groupID: lines[i].TaxGroupID, amount: p.lineTotal}
+	}
+	dt, err := calcSalesTax(ctx, tx, companyID, customerID, date, docInclusive, tls)
+	if err != nil {
+		return nil, tot, err
+	}
+	tot.inclusive = dt.inclusive
+	for i := range out {
+		if dt.groups[i] != uuid.Nil {
+			out[i].group = dt.groups[i]
+			out[i].lineTotal, out[i].tax = dt.line(i)
+		}
+		tot.net, tot.tax = tot.net.Add(out[i].lineTotal), tot.tax.Add(out[i].tax)
+	}
+	tot.total = tot.net.Add(tot.tax)
+	return out, tot, nil
 }
 
 // QuotationInput is a price offer to a customer. Nothing is posted.
@@ -108,14 +139,17 @@ type QuotationInput struct {
 	ValidUntil    time.Time   `json:"-"`
 	ValidUntilStr string      `json:"valid_until"`
 	Lines         []OrderLine `json:"lines"`
-	Notes         string      `json:"notes"`
+	// PricesIncludeTax says the unit prices include output tax (nil: the company setting).
+	PricesIncludeTax *bool  `json:"prices_include_tax"`
+	Notes            string `json:"notes"`
 }
 
-// DocResult identifies a created document.
+// DocResult identifies a created document. Total includes Tax.
 type DocResult struct {
 	ID       uuid.UUID   `json:"id"`
 	DocNo    string      `json:"doc_no"`
 	Status   string      `json:"status"`
+	Tax      dec.Decimal `json:"tax_total"`
 	Total    dec.Decimal `json:"total"`
 	Warnings []string    `json:"warnings"`
 }
@@ -142,29 +176,33 @@ func (s *Service) CreateQuotation(ctx context.Context, in QuotationInput) (DocRe
 		if err != nil {
 			return err
 		}
-		lines, total, err := priceOrderLines(ctx, tx, in.CompanyID, in.Lines, cust.PriceListID, date)
+		lines, tot, err := priceOrderLines(ctx, tx, in.CompanyID, in.CustomerID, in.Lines, cust.PriceListID, date, in.PricesIncludeTax)
 		if err != nil {
 			return err
 		}
-		out = DocResult{ID: ids.New(), Status: "sent", Total: total}
+		out = DocResult{ID: ids.New(), Status: "sent", Tax: tot.tax, Total: tot.total}
 		if out.DocNo, err = numbering.Next(ctx, tx, in.CompanyID, SrcQuotation, "QT"); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO sales.quotations (id, tenant_id, company_id, doc_no, doc_date, valid_until, customer_id, status, total, notes, created_by, updated_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, 'sent', $8, $9, $10, $10)`,
-			out.ID, tid, in.CompanyID, out.DocNo, date, nullDate(in.ValidUntil), in.CustomerID, total, nullStr(in.Notes), userID(ctx)); err != nil {
+			INSERT INTO sales.quotations (id, tenant_id, company_id, doc_no, doc_date, valid_until, customer_id, status, total, notes, created_by, updated_by,
+				prices_include_tax, tax_total)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, 'sent', $8, $9, $10, $10, $11, $12)`,
+			out.ID, tid, in.CompanyID, out.DocNo, date, nullDate(in.ValidUntil), in.CustomerID, tot.total, nullStr(in.Notes), userID(ctx),
+			tot.inclusive, tot.tax); err != nil {
 			return err
 		}
 		for i, l := range lines {
 			if _, err := tx.Exec(ctx, `
-				INSERT INTO sales.quotation_lines (id, tenant_id, quotation_id, line_no, item_id, entered_qty, entered_uom_id, unit_price, discount, line_total)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-				ids.New(), tid, out.ID, i+1, l.item.ID, l.entered, l.uomID, dec.Cost(l.price), l.discount, l.lineTotal); err != nil {
+				INSERT INTO sales.quotation_lines (id, tenant_id, quotation_id, line_no, item_id, entered_qty, entered_uom_id, unit_price, discount, line_total,
+					tax_group_id, tax_amount)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+				ids.New(), tid, out.ID, i+1, l.item.ID, l.entered, l.uomID, dec.Cost(l.price), l.discount, l.lineTotal, nullUUID(l.group), l.tax); err != nil {
 				return err
 			}
 		}
-		return s.emit(ctx, tx, "sales.quotation.created", map[string]any{"quotation_id": out.ID, "company_id": in.CompanyID, "customer_id": in.CustomerID, "total": total.String()})
+		return s.emit(ctx, tx, "sales.quotation.created", map[string]any{"quotation_id": out.ID, "company_id": in.CompanyID, "customer_id": in.CustomerID,
+			"total": tot.total.String(), "tax_total": tot.tax.String()})
 	})
 	return out, err
 }
@@ -179,12 +217,15 @@ type OrderInput struct {
 	ExpectedDate    time.Time   `json:"-"`
 	ExpectedDateStr string      `json:"expected_date"`
 	Lines           []OrderLine `json:"lines"`
-	Notes           string      `json:"notes"`
+	// PricesIncludeTax says the unit prices include output tax (nil: the quotation's choice when its
+	// lines are taken, else the company setting).
+	PricesIncludeTax *bool  `json:"prices_include_tax"`
+	Notes            string `json:"notes"`
 	// OverrideCredit lets an order through that the customer's credit policy would block.
 	OverrideCredit bool `json:"override_credit"`
 	// AllowBackorder accepts the order when stock is short and reserves what there is.
 	AllowBackorder bool `json:"allow_backorder"`
-	// QuotationID converts a quotation: its lines are used when Lines is empty.
+	// QuotationID converts a quotation: its lines (with their tax) are used when Lines is empty.
 	QuotationID uuid.UUID `json:"quotation_id"`
 }
 
@@ -197,17 +238,21 @@ type OrderLineResult struct {
 	QtyInvoiced  dec.Decimal `json:"qty_invoiced"`
 	Reserved     dec.Decimal `json:"reserved"`
 	UnitPrice    dec.Decimal `json:"unit_price"`
-	LineTotal    dec.Decimal `json:"line_total"`
+	LineTotal    dec.Decimal `json:"line_total"` // without tax
+	TaxGroupID   uuid.UUID   `json:"tax_group_id"`
+	TaxAmount    dec.Decimal `json:"tax_amount"`
 }
 
-// OrderResult is a sales order.
+// OrderResult is a sales order. Total includes Tax.
 type OrderResult struct {
-	ID       uuid.UUID         `json:"id"`
-	DocNo    string            `json:"doc_no"`
-	Status   string            `json:"status"`
-	Total    dec.Decimal       `json:"total"`
-	Warnings []string          `json:"warnings"`
-	Lines    []OrderLineResult `json:"lines"`
+	ID               uuid.UUID         `json:"id"`
+	DocNo            string            `json:"doc_no"`
+	Status           string            `json:"status"`
+	Tax              dec.Decimal       `json:"tax_total"`
+	Total            dec.Decimal       `json:"total"`
+	PricesIncludeTax bool              `json:"prices_include_tax"`
+	Warnings         []string          `json:"warnings"`
+	Lines            []OrderLineResult `json:"lines"`
 }
 
 // freeStock is what is on hand and available minus what open orders have reserved.
@@ -247,7 +292,9 @@ func (s *Service) CreateSalesOrder(ctx context.Context, in OrderInput) (OrderRes
 		if in.QuotationID != uuid.Nil {
 			var qStatus string
 			var qCustomer uuid.UUID
-			err := tx.QueryRow(ctx, `SELECT status, customer_id FROM sales.quotations WHERE id = $1 AND company_id = $2 FOR UPDATE`, in.QuotationID, in.CompanyID).Scan(&qStatus, &qCustomer)
+			var qInclusive bool
+			err := tx.QueryRow(ctx, `SELECT status, customer_id, prices_include_tax FROM sales.quotations WHERE id = $1 AND company_id = $2 FOR UPDATE`, in.QuotationID, in.CompanyID).
+				Scan(&qStatus, &qCustomer, &qInclusive)
 			if err == pgx.ErrNoRows {
 				return apperr.NotFound("quotation")
 			}
@@ -261,23 +308,30 @@ func (s *Service) CreateSalesOrder(ctx context.Context, in OrderInput) (OrderRes
 				in.CustomerID = qCustomer
 			}
 			if len(in.Lines) == 0 {
-				rows, err := tx.Query(ctx, `SELECT item_id, entered_qty, entered_uom_id, unit_price, discount FROM sales.quotation_lines WHERE quotation_id = $1 ORDER BY line_no`, in.QuotationID)
+				rows, err := tx.Query(ctx, `
+					SELECT item_id, entered_qty, entered_uom_id, unit_price, discount, coalesce(tax_group_id, `+zeroUUID+`)
+					FROM sales.quotation_lines WHERE quotation_id = $1 ORDER BY line_no`, in.QuotationID)
 				if err != nil {
 					return err
 				}
 				for rows.Next() {
 					var l OrderLine
 					var price dec.Decimal
-					if err := rows.Scan(&l.ItemID, &l.Qty, &l.UomID, &price, &l.Discount); err != nil {
+					var group uuid.UUID
+					if err := rows.Scan(&l.ItemID, &l.Qty, &l.UomID, &price, &l.Discount, &group); err != nil {
 						rows.Close()
 						return err
 					}
-					l.UnitPrice = &price
+					// The customer is ordering what was quoted: the same prices and the same tax.
+					l.UnitPrice, l.TaxGroupID = &price, groupPtr(group)
 					in.Lines = append(in.Lines, l)
 				}
 				rows.Close()
 				if err := rows.Err(); err != nil {
 					return err
+				}
+				if in.PricesIncludeTax == nil {
+					in.PricesIncludeTax = &qInclusive
 				}
 			}
 		}
@@ -289,11 +343,12 @@ func (s *Service) CreateSalesOrder(ctx context.Context, in OrderInput) (OrderRes
 		if err != nil {
 			return err
 		}
-		lines, total, err := priceOrderLines(ctx, tx, in.CompanyID, in.Lines, cust.PriceListID, date)
+		lines, tot, err := priceOrderLines(ctx, tx, in.CompanyID, in.CustomerID, in.Lines, cust.PriceListID, date, in.PricesIncludeTax)
 		if err != nil {
 			return err
 		}
-		warnings, err := checkCredit(ctx, tx, in.CompanyID, cust, date, uuid.Nil, total, in.OverrideCredit)
+		// The customer will owe the order with its tax.
+		warnings, err := checkCredit(ctx, tx, in.CompanyID, cust, date, uuid.Nil, tot.total, in.OverrideCredit)
 		if err != nil {
 			return err
 		}
@@ -304,25 +359,26 @@ func (s *Service) CreateSalesOrder(ctx context.Context, in OrderInput) (OrderRes
 		if err := lockPools(ctx, tx, in.CompanyID, lockIDs); err != nil {
 			return err
 		}
-		out = OrderResult{ID: ids.New(), Status: "confirmed", Total: total, Warnings: warnings}
+		out = OrderResult{ID: ids.New(), Status: "confirmed", Tax: tot.tax, Total: tot.total, PricesIncludeTax: tot.inclusive, Warnings: warnings}
 		if out.DocNo, err = numbering.Next(ctx, tx, in.CompanyID, SrcSalesOrder, "SO"); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO sales.sales_orders (id, tenant_id, company_id, branch_id, doc_no, doc_date, customer_id, warehouse_id, quotation_id, status, total,
-				expected_date, notes, created_by, updated_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'confirmed', $10, $11, $12, $13, $13)`,
-			out.ID, tid, in.CompanyID, nullUUID(branchID), out.DocNo, date, in.CustomerID, in.WarehouseID, nullUUID(in.QuotationID), total,
-			nullDate(in.ExpectedDate), nullStr(in.Notes), userID(ctx)); err != nil {
+				expected_date, notes, created_by, updated_by, prices_include_tax, tax_total)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'confirmed', $10, $11, $12, $13, $13, $14, $15)`,
+			out.ID, tid, in.CompanyID, nullUUID(branchID), out.DocNo, date, in.CustomerID, in.WarehouseID, nullUUID(in.QuotationID), tot.total,
+			nullDate(in.ExpectedDate), nullStr(in.Notes), userID(ctx), tot.inclusive, tot.tax); err != nil {
 			return err
 		}
 		short := false
 		for i, l := range lines {
 			lineID := ids.New()
 			if _, err := tx.Exec(ctx, `
-				INSERT INTO sales.sales_order_lines (id, tenant_id, sales_order_id, line_no, item_id, entered_qty, entered_uom_id, uom_factor, qty, unit_price, discount, line_total)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-				lineID, tid, out.ID, i+1, l.item.ID, l.entered, l.uomID, l.factor, l.qty, dec.Cost(l.price), l.discount, l.lineTotal); err != nil {
+				INSERT INTO sales.sales_order_lines (id, tenant_id, sales_order_id, line_no, item_id, entered_qty, entered_uom_id, uom_factor, qty, unit_price, discount, line_total,
+					tax_group_id, tax_amount)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+				lineID, tid, out.ID, i+1, l.item.ID, l.entered, l.uomID, l.factor, l.qty, dec.Cost(l.price), l.discount, l.lineTotal, nullUUID(l.group), l.tax); err != nil {
 				return err
 			}
 			reserved := dec.Zero
@@ -352,7 +408,8 @@ func (s *Service) CreateSalesOrder(ctx context.Context, in OrderInput) (OrderRes
 					}
 				}
 			}
-			out.Lines = append(out.Lines, OrderLineResult{ID: lineID, ItemID: l.item.ID, Qty: l.qty, Reserved: reserved, UnitPrice: l.price, LineTotal: l.lineTotal})
+			out.Lines = append(out.Lines, OrderLineResult{ID: lineID, ItemID: l.item.ID, Qty: l.qty, Reserved: reserved, UnitPrice: l.price, LineTotal: l.lineTotal,
+				TaxGroupID: l.group, TaxAmount: l.tax})
 		}
 		if short {
 			out.Warnings = append(out.Warnings, "stock_short")
@@ -365,18 +422,26 @@ func (s *Service) CreateSalesOrder(ctx context.Context, in OrderInput) (OrderRes
 				return err
 			}
 		}
-		return s.emit(ctx, tx, "sales.order.confirmed", map[string]any{"sales_order_id": out.ID, "company_id": in.CompanyID, "customer_id": in.CustomerID, "total": total.String()})
+		return s.emit(ctx, tx, "sales.order.confirmed", map[string]any{"sales_order_id": out.ID, "company_id": in.CompanyID, "customer_id": in.CustomerID, "total": tot.total.String(),
+			"tax_total": tot.tax.String()})
 	})
 	return out, err
 }
 
-// DeliveryLine delivers part of an order line (base unit).
+// DeliveryLine delivers part of an order line (base unit). An order line may be listed on several
+// lines, one per lot.
 type DeliveryLine struct {
-	OrderLineID uuid.UUID   `json:"order_line_id"`
-	Qty         dec.Decimal `json:"qty"`
+	OrderLineID uuid.UUID `json:"order_line_id"`
+	// LotID is the lot that leaves. Nil takes the lots first-expiry-first-out. Only for lot-tracked
+	// items.
+	LotID uuid.UUID   `json:"lot_id"`
+	Qty   dec.Decimal `json:"qty"`
+	// Qty2 is the measured second quantity of a dual-unit item; zero takes the lots' average.
+	Qty2 dec.Decimal `json:"qty2"`
 }
 
-// DeliveryInput delivers goods of a sales order. Without Lines everything still open is delivered.
+// DeliveryInput delivers goods of a sales order from the order's warehouse. Without Lines
+// everything still open is delivered, lots first-expiry-first-out.
 type DeliveryInput struct {
 	CompanyID uuid.UUID      `json:"company_id"`
 	OrderID   uuid.UUID      `json:"order_id"`
@@ -385,170 +450,263 @@ type DeliveryInput struct {
 	Lines     []DeliveryLine `json:"lines"`
 	RouteID   uuid.UUID      `json:"route_id"`
 	Notes     string         `json:"notes"`
+	// BinsHandled is set by a caller (WMS) that has already taken the goods out of their bins. It is
+	// passed to every stock move of the delivery (inventory.Move.BinsHandled), so the bin hooks
+	// leave the bins alone.
+	BinsHandled bool `json:"-"`
+}
+
+// DeliveryLineResult is one posted line of a delivery.
+type DeliveryLineResult struct {
+	ID          uuid.UUID `json:"id"`
+	OrderLineID uuid.UUID `json:"order_line_id"`
+	ItemID      uuid.UUID `json:"item_id"`
+	// LotID is the lot the line took; Nil when it took several lots (FEFO) or the item has none.
+	LotID     uuid.UUID   `json:"lot_id"`
+	Qty       dec.Decimal `json:"qty"`
+	Qty2      dec.Decimal `json:"qty2"`
+	UnitCost  dec.Decimal `json:"unit_cost"`
+	CostTotal dec.Decimal `json:"cost_total"`
 }
 
 // DeliveryResult is a posted delivery.
 type DeliveryResult struct {
-	ID          uuid.UUID   `json:"id"`
-	DocNo       string      `json:"doc_no"`
-	CostTotal   dec.Decimal `json:"cost_total"`
-	JournalID   uuid.UUID   `json:"journal_id"`
-	OrderStatus string      `json:"order_status"`
+	ID          uuid.UUID            `json:"id"`
+	DocNo       string               `json:"doc_no"`
+	CostTotal   dec.Decimal          `json:"cost_total"`
+	JournalID   uuid.UUID            `json:"journal_id"`
+	OrderStatus string               `json:"order_status"`
+	Lines       []DeliveryLineResult `json:"lines"`
 }
 
-// DeliverOrder posts a delivery: stock leaves at cost (Dr COGS / Cr Inventory) and the order's
-// reservations are released. Revenue is booked when the delivery is invoiced.
+// DeliverOrder posts a delivery in its own transaction (see DeliverOrderTx).
 func (s *Service) DeliverOrder(ctx context.Context, in DeliveryInput) (DeliveryResult, error) {
+	var out DeliveryResult
+	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		out, err = s.DeliverOrderTx(ctx, tx, in)
+		return err
+	})
+	return out, err
+}
+
+// DeliverOrderTx posts a delivery of a sales order inside the caller's transaction (WMS posts it
+// with the shipment). Stock leaves the order's warehouse at cost (Dr COGS / Cr Inventory) and the
+// order's reservations are released. Revenue is booked when the delivery is invoiced.
+//
+// Each input line becomes one delivery line. An order line may appear on several lines, one per
+// lot; together they may not deliver more than the line has open. A line without a lot takes the
+// item's lots first-expiry-first-out.
+func (s *Service) DeliverOrderTx(ctx context.Context, tx pgx.Tx, in DeliveryInput) (DeliveryResult, error) {
 	var out DeliveryResult
 	in.CompanyID = s.company(ctx, in.CompanyID)
 	date, err := inputDate(in.Date, in.DocDate)
 	if err != nil {
 		return out, err
 	}
-	err = tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
-		tid, err := tenantID(ctx)
-		if err != nil {
-			return err
+	tid, err := tenantID(ctx)
+	if err != nil {
+		return out, err
+	}
+	var orderNo, status string
+	var customerID, warehouseID uuid.UUID
+	var branchID *uuid.UUID
+	err = tx.QueryRow(ctx, `SELECT doc_no, status, customer_id, warehouse_id, branch_id FROM sales.sales_orders WHERE id = $1 AND company_id = $2 FOR UPDATE`, in.OrderID, in.CompanyID).
+		Scan(&orderNo, &status, &customerID, &warehouseID, &branchID)
+	if err == pgx.ErrNoRows {
+		return out, apperr.NotFound("sales order")
+	}
+	if err != nil {
+		return out, err
+	}
+	if status != "confirmed" && status != "picking" && status != "partially_delivered" {
+		return out, apperr.Validation("order_not_open", "sales order %s is %s and cannot be delivered", orderNo, status)
+	}
+	type ol struct {
+		id, itemID              uuid.UUID
+		qty, delivered, deliver dec.Decimal
+	}
+	rows, err := tx.Query(ctx, `SELECT id, item_id, qty, qty_delivered FROM sales.sales_order_lines WHERE sales_order_id = $1 ORDER BY line_no FOR UPDATE`, in.OrderID)
+	if err != nil {
+		return out, err
+	}
+	var ols []*ol
+	byID := map[uuid.UUID]*ol{}
+	for rows.Next() {
+		l := &ol{}
+		if err := rows.Scan(&l.id, &l.itemID, &l.qty, &l.delivered); err != nil {
+			rows.Close()
+			return out, err
 		}
-		var orderNo, status string
-		var customerID, warehouseID uuid.UUID
-		var branchID *uuid.UUID
-		err = tx.QueryRow(ctx, `SELECT doc_no, status, customer_id, warehouse_id, branch_id FROM sales.sales_orders WHERE id = $1 AND company_id = $2 FOR UPDATE`, in.OrderID, in.CompanyID).
-			Scan(&orderNo, &status, &customerID, &warehouseID, &branchID)
-		if err == pgx.ErrNoRows {
-			return apperr.NotFound("sales order")
-		}
-		if err != nil {
-			return err
-		}
-		if status != "confirmed" && status != "picking" && status != "partially_delivered" {
-			return apperr.Validation("order_not_open", "sales order %s is %s and cannot be delivered", orderNo, status)
-		}
-		type ol struct {
-			id, itemID     uuid.UUID
-			qty, delivered dec.Decimal
-			deliver        dec.Decimal
-		}
-		rows, err := tx.Query(ctx, `SELECT id, item_id, qty, qty_delivered FROM sales.sales_order_lines WHERE sales_order_id = $1 ORDER BY line_no FOR UPDATE`, in.OrderID)
-		if err != nil {
-			return err
-		}
-		var ols []*ol
-		byID := map[uuid.UUID]*ol{}
-		for rows.Next() {
-			l := &ol{}
-			if err := rows.Scan(&l.id, &l.itemID, &l.qty, &l.delivered); err != nil {
-				rows.Close()
-				return err
-			}
-			ols = append(ols, l)
-			byID[l.id] = l
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		if len(in.Lines) == 0 {
-			for _, l := range ols {
-				l.deliver = l.qty.Sub(l.delivered)
-			}
-		} else {
-			for i, dl := range in.Lines {
-				l := byID[dl.OrderLineID]
-				if l == nil {
-					return apperr.Validation("line_not_found", "line %d does not belong to sales order %s", i+1, orderNo)
-				}
-				q := dec.Qty(dl.Qty)
-				if !q.IsPositive() || l.delivered.Add(l.deliver).Add(q).GreaterThan(l.qty) {
-					return apperr.Validation("over_delivery", "line %d: only %s is left to deliver", i+1, l.qty.Sub(l.delivered).Sub(l.deliver).String())
-				}
-				l.deliver = l.deliver.Add(q)
-			}
-		}
-		var itemIDs []uuid.UUID
+		ols = append(ols, l)
+		byID[l.id] = l
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return out, err
+	}
+
+	// What leaves, line by line.
+	type dline struct {
+		ol    *ol
+		lotID uuid.UUID
+		qty   dec.Decimal
+		qty2  *dec.Decimal
+	}
+	var dls []dline
+	if len(in.Lines) == 0 {
 		for _, l := range ols {
-			if l.deliver.IsPositive() {
-				itemIDs = append(itemIDs, l.itemID)
+			if open := l.qty.Sub(l.delivered); open.IsPositive() {
+				l.deliver = open
+				dls = append(dls, dline{ol: l, qty: open})
 			}
 		}
-		if len(itemIDs) == 0 {
-			return apperr.Validation("nothing_to_deliver", "sales order %s has nothing left to deliver", orderNo)
+	} else {
+		for i, dl := range in.Lines {
+			l := byID[dl.OrderLineID]
+			if l == nil {
+				return out, apperr.Validation("line_not_found", "line %d does not belong to sales order %s", i+1, orderNo)
+			}
+			q := dec.Qty(dl.Qty)
+			if !q.IsPositive() || dl.Qty2.IsNegative() {
+				return out, apperr.Validation("bad_qty", "line %d: the quantity to deliver must be greater than zero", i+1)
+			}
+			if l.delivered.Add(l.deliver).Add(q).GreaterThan(l.qty) {
+				return out, apperr.Validation("over_delivery", "line %d: only %s is left to deliver", i+1, l.qty.Sub(l.delivered).Sub(l.deliver).String())
+			}
+			l.deliver = l.deliver.Add(q)
+			d := dline{ol: l, lotID: dl.LotID, qty: q}
+			if dl.Qty2.IsPositive() {
+				q2 := dec.Qty(dl.Qty2)
+				d.qty2 = &q2
+			}
+			dls = append(dls, d)
 		}
-		items, err := inventory.GetItems(ctx, tx, itemIDs)
+	}
+	if len(dls) == 0 {
+		return out, apperr.Validation("nothing_to_deliver", "sales order %s has nothing left to deliver", orderNo)
+	}
+	var itemIDs []uuid.UUID
+	seenItem := map[uuid.UUID]bool{}
+	for _, d := range dls {
+		if !seenItem[d.ol.itemID] {
+			seenItem[d.ol.itemID] = true
+			itemIDs = append(itemIDs, d.ol.itemID)
+		}
+	}
+	items, err := inventory.GetItems(ctx, tx, itemIDs)
+	if err != nil {
+		return out, err
+	}
+	// Lots and second quantities are checked before anything is posted.
+	for i, d := range dls {
+		it := items[d.ol.itemID]
+		if d.qty2 != nil && !it.Dual() {
+			return out, apperr.Validation("qty2_not_dual", "line %d: %s is not tracked in two units", i+1, it.Name)
+		}
+		if d.lotID == uuid.Nil {
+			continue
+		}
+		if !it.Stocked() || it.Tracking != "lot" {
+			return out, apperr.Validation("lot_not_tracked", "line %d: %s is not tracked by lot", i+1, it.Name)
+		}
+		// A named lot follows the same rules as an automatic pick: only an ok lot leaves.
+		var lotNo, lotStatus string
+		var expiry *time.Time
+		err := tx.QueryRow(ctx, `SELECT lot_no, status, expiry_date FROM inventory.lots WHERE id = $1 AND item_id = $2 AND company_id = $3`, d.lotID, it.ID, in.CompanyID).
+			Scan(&lotNo, &lotStatus, &expiry)
+		if err == pgx.ErrNoRows {
+			return out, apperr.Validation("lot_not_found", "line %d: the lot does not belong to %s", i+1, it.Name)
+		}
 		if err != nil {
-			return err
+			return out, err
 		}
-		if err := lockPools(ctx, tx, in.CompanyID, itemIDs); err != nil {
-			return err
+		if lotStatus == inventory.LotOK && expiry != nil && expiry.Before(date) {
+			lotStatus = inventory.LotExpired
 		}
-		out.ID = ids.New()
-		if out.DocNo, err = numbering.Next(ctx, tx, in.CompanyID, SrcDelivery, "DN"); err != nil {
-			return err
+		if lotStatus != inventory.LotOK {
+			return out, apperr.Validation("lot_not_pickable", "line %d: lot %s of %s is %s and cannot be delivered", i+1, lotNo, it.Name, lotStatus)
+		}
+	}
+	if err := lockPools(ctx, tx, in.CompanyID, itemIDs); err != nil {
+		return out, err
+	}
+
+	out.ID = ids.New()
+	if out.DocNo, err = numbering.Next(ctx, tx, in.CompanyID, SrcDelivery, "DN"); err != nil {
+		return out, err
+	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO sales.deliveries (id, tenant_id, company_id, branch_id, doc_no, doc_date, sales_order_id, customer_id, warehouse_id, route_id, status, notes, created_by)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'delivered', $11, $12)`,
+		out.ID, tid, in.CompanyID, branchID, out.DocNo, date, in.OrderID, customerID, warehouseID, nullUUID(in.RouteID), nullStr(in.Notes), userID(ctx)); err != nil {
+		return out, err
+	}
+	env := saleEnv{tenantID: tid, companyID: in.CompanyID, warehouseID: warehouseID, partyID: customerID, date: date, srcType: SrcDelivery, srcID: out.ID}
+	var jl []acct.Line
+	for i, d := range dls {
+		it := items[d.ol.itemID]
+		lineID := ids.New()
+		cost, qty2 := dec.Zero, dec.Zero
+		lotID := d.lotID
+		if it.Stocked() {
+			moves, _, err := s.buildMoves(ctx, tx, env, it, d.lotID, inventory.StateAvailable, inventory.Conv{Qty: d.qty, Factor: dec.I(1)}, d.qty2, lineID)
+			if err != nil {
+				return out, err
+			}
+			for k := range moves {
+				moves[k].BinsHandled = in.BinsHandled
+			}
+			posted, err := inventory.Post(ctx, tx, in.CompanyID, moves)
+			if err != nil {
+				return out, err
+			}
+			lots := map[uuid.UUID]bool{}
+			for _, pm := range posted {
+				cost, qty2 = cost.Add(pm.Cost()), qty2.Add(pm.Move.Qty2.Neg())
+				lots[pm.Move.LotID] = true
+			}
+			if lotID == uuid.Nil && len(lots) == 1 {
+				lotID = posted[0].Move.LotID
+			}
+			jl = append(jl, acct.Dr(acct.RoleCOGS, cost).WithItem(it.ID, it.CategoryID), acct.Cr(acct.RoleInventory, cost).WithItem(it.ID, it.CategoryID))
+		}
+		unitCost := dec.Cost(dec.Div(cost, d.qty))
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO sales.delivery_lines (id, tenant_id, delivery_id, line_no, sales_order_line_id, item_id, lot_id, qty, qty2, unit_cost, cost_total)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+			lineID, tid, out.ID, i+1, d.ol.id, d.ol.itemID, nullUUID(lotID), d.qty, qty2, unitCost, cost); err != nil {
+			return out, err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE sales.sales_order_lines SET qty_delivered = qty_delivered + $2 WHERE id = $1`, d.ol.id, d.qty); err != nil {
+			return out, err
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO sales.deliveries (id, tenant_id, company_id, branch_id, doc_no, doc_date, sales_order_id, customer_id, warehouse_id, route_id, status, notes, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'delivered', $11, $12)`,
-			out.ID, tid, in.CompanyID, branchID, out.DocNo, date, in.OrderID, customerID, warehouseID, nullUUID(in.RouteID), nullStr(in.Notes), userID(ctx)); err != nil {
-			return err
+			UPDATE inventory.stock_reservations
+			SET qty = greatest(qty - $2, 0), released_at = CASE WHEN qty - $2 <= 0 THEN now() ELSE released_at END
+			WHERE source_type = $3 AND source_line_id = $1 AND released_at IS NULL`, d.ol.id, d.qty, SrcSalesOrder); err != nil {
+			return out, err
 		}
-		env := saleEnv{tenantID: tid, companyID: in.CompanyID, warehouseID: warehouseID, partyID: customerID, date: date, srcType: SrcDelivery, srcID: out.ID}
-		var jl []acct.Line
-		lineNo := 0
-		for _, l := range ols {
-			if !l.deliver.IsPositive() {
-				continue
-			}
-			lineNo++
-			it := items[l.itemID]
-			lineID := ids.New()
-			cost, qty2 := dec.Zero, dec.Zero
-			if it.Stocked() {
-				moves, _, err := s.buildMoves(ctx, tx, env, it, uuid.Nil, inventory.StateAvailable, inventory.Conv{Qty: l.deliver, Factor: dec.I(1)}, nil, lineID)
-				if err != nil {
-					return err
-				}
-				posted, err := inventory.Post(ctx, tx, in.CompanyID, moves)
-				if err != nil {
-					return err
-				}
-				for _, pm := range posted {
-					cost, qty2 = cost.Add(pm.Cost()), qty2.Add(pm.Move.Qty2.Neg())
-				}
-				jl = append(jl, acct.Dr(acct.RoleCOGS, cost).WithItem(it.ID, it.CategoryID), acct.Cr(acct.RoleInventory, cost).WithItem(it.ID, it.CategoryID))
-			}
-			if _, err := tx.Exec(ctx, `
-				INSERT INTO sales.delivery_lines (id, tenant_id, delivery_id, line_no, sales_order_line_id, item_id, qty, qty2, unit_cost, cost_total)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-				lineID, tid, out.ID, lineNo, l.id, l.itemID, l.deliver, qty2, dec.Cost(dec.Div(cost, l.deliver)), cost); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, `UPDATE sales.sales_order_lines SET qty_delivered = qty_delivered + $2 WHERE id = $1`, l.id, l.deliver); err != nil {
-				return err
-			}
-			if _, err := tx.Exec(ctx, `
-				UPDATE inventory.stock_reservations
-				SET qty = greatest(qty - $2, 0), released_at = CASE WHEN qty - $2 <= 0 THEN now() ELSE released_at END
-				WHERE source_type = $3 AND source_line_id = $1 AND released_at IS NULL`, l.id, l.deliver, SrcSalesOrder); err != nil {
-				return err
-			}
-			out.CostTotal = out.CostTotal.Add(cost)
-		}
-		if out.JournalID, err = acct.Post(ctx, tx, acct.Journal{
-			CompanyID: in.CompanyID, Date: date, SourceType: SrcDelivery, SourceID: out.ID, Memo: "Delivery " + out.DocNo + " for " + orderNo, Lines: jl,
-		}); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `UPDATE sales.deliveries SET cost_total = $2, journal_id = $3 WHERE id = $1`, out.ID, out.CostTotal, nullUUID(out.JournalID)); err != nil {
-			return err
-		}
-		if out.OrderStatus, err = refreshOrderStatus(ctx, tx, in.OrderID); err != nil {
-			return err
-		}
-		if err := link(ctx, tx, in.CompanyID, SrcSalesOrder, in.OrderID, SrcDelivery, out.ID, "delivered"); err != nil {
-			return err
-		}
-		return s.emit(ctx, tx, "sales.delivery.posted", map[string]any{"delivery_id": out.ID, "sales_order_id": in.OrderID, "company_id": in.CompanyID})
-	})
+		out.CostTotal = out.CostTotal.Add(cost)
+		out.Lines = append(out.Lines, DeliveryLineResult{ID: lineID, OrderLineID: d.ol.id, ItemID: d.ol.itemID, LotID: lotID,
+			Qty: d.qty, Qty2: qty2, UnitCost: unitCost, CostTotal: cost})
+	}
+	if out.JournalID, err = acct.Post(ctx, tx, acct.Journal{
+		CompanyID: in.CompanyID, Date: date, SourceType: SrcDelivery, SourceID: out.ID, Memo: "Delivery " + out.DocNo + " for " + orderNo, Lines: jl,
+	}); err != nil {
+		return out, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE sales.deliveries SET cost_total = $2, journal_id = $3 WHERE id = $1`, out.ID, out.CostTotal, nullUUID(out.JournalID)); err != nil {
+		return out, err
+	}
+	if out.OrderStatus, err = refreshOrderStatus(ctx, tx, in.OrderID); err != nil {
+		return out, err
+	}
+	if err := link(ctx, tx, in.CompanyID, SrcSalesOrder, in.OrderID, SrcDelivery, out.ID, "delivered"); err != nil {
+		return out, err
+	}
+	err = s.emit(ctx, tx, "sales.delivery.posted", map[string]any{"delivery_id": out.ID, "sales_order_id": in.OrderID, "company_id": in.CompanyID,
+		"warehouse_id": warehouseID, "bins_handled": in.BinsHandled})
 	return out, err
 }
 
@@ -583,9 +741,11 @@ type OrderInvoiceInput struct {
 	Installments   *InstallmentInput `json:"installments"`
 }
 
-// InvoiceOrder invoices every delivery of the order that has no invoice yet: Dr AR / Cr Sales.
-// The cost of each line is the cost at which the delivery took it from stock, so the invoice shows
-// the true profit.
+// InvoiceOrder invoices every delivery of the order that has no invoice yet: Dr AR / Cr Sales
+// (+ Cr Sales Tax Payable). The cost of each line is the cost at which the delivery took it from
+// stock, so the invoice shows the true profit. Each line is charged the tax group of its order line
+// (none when the order line had none) at the rates of the invoice date, with the order's prices
+// read as the order read them (with or without tax).
 func (s *Service) InvoiceOrder(ctx context.Context, in OrderInvoiceInput) (SaleResult, error) {
 	var out SaleResult
 	in.CompanyID = s.company(ctx, in.CompanyID)
@@ -596,8 +756,9 @@ func (s *Service) InvoiceOrder(ctx context.Context, in OrderInvoiceInput) (SaleR
 	err = tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		var orderNo, status string
 		var customerID, warehouseID uuid.UUID
-		err := tx.QueryRow(ctx, `SELECT doc_no, status, customer_id, warehouse_id FROM sales.sales_orders WHERE id = $1 AND company_id = $2 FOR UPDATE`, in.OrderID, in.CompanyID).
-			Scan(&orderNo, &status, &customerID, &warehouseID)
+		var inclusive bool
+		err := tx.QueryRow(ctx, `SELECT doc_no, status, customer_id, warehouse_id, prices_include_tax FROM sales.sales_orders WHERE id = $1 AND company_id = $2 FOR UPDATE`, in.OrderID, in.CompanyID).
+			Scan(&orderNo, &status, &customerID, &warehouseID, &inclusive)
 		if err == pgx.ErrNoRows {
 			return apperr.NotFound("sales order")
 		}
@@ -608,7 +769,8 @@ func (s *Service) InvoiceOrder(ctx context.Context, in OrderInvoiceInput) (SaleR
 			return apperr.Validation("order_not_open", "sales order %s is cancelled", orderNo)
 		}
 		rows, err := tx.Query(ctx, `
-			SELECT dl.id, dl.delivery_id, dl.sales_order_line_id, dl.item_id, dl.qty, dl.qty2, dl.cost_total, sol.unit_price, sol.uom_factor, sol.discount, sol.qty
+			SELECT dl.id, dl.delivery_id, dl.sales_order_line_id, dl.item_id, dl.qty, dl.qty2, dl.cost_total, sol.unit_price, sol.uom_factor, sol.discount, sol.qty,
+				coalesce(sol.tax_group_id, `+zeroUUID+`)
 			FROM sales.delivery_lines dl
 			JOIN sales.deliveries d ON d.id = dl.delivery_id
 			JOIN sales.sales_order_lines sol ON sol.id = dl.sales_order_line_id
@@ -618,7 +780,8 @@ func (s *Service) InvoiceOrder(ctx context.Context, in OrderInvoiceInput) (SaleR
 			return err
 		}
 		sale := SaleInput{CompanyID: in.CompanyID, Kind: "invoice", CustomerID: customerID, WarehouseID: warehouseID, Date: date, Payments: in.Payments,
-			OverrideCredit: in.OverrideCredit, Installments: in.Installments, salesOrderID: in.OrderID, Notes: "Sales order " + orderNo}
+			OverrideCredit: in.OverrideCredit, Installments: in.Installments, salesOrderID: in.OrderID, Notes: "Sales order " + orderNo,
+			PricesIncludeTax: &inclusive} // the prices are the order's, read as the order read them
 		deliveries := map[uuid.UUID]bool{}
 		type inv struct {
 			orderLine uuid.UUID
@@ -626,16 +789,16 @@ func (s *Service) InvoiceOrder(ctx context.Context, in OrderInvoiceInput) (SaleR
 		}
 		var invoiced []inv
 		for rows.Next() {
-			var dlID, deliveryID, solID, itemID uuid.UUID
+			var dlID, deliveryID, solID, itemID, group uuid.UUID
 			var qty, qty2, cost, price, factor, discount, orderQty dec.Decimal
-			if err := rows.Scan(&dlID, &deliveryID, &solID, &itemID, &qty, &qty2, &cost, &price, &factor, &discount, &orderQty); err != nil {
+			if err := rows.Scan(&dlID, &deliveryID, &solID, &itemID, &qty, &qty2, &cost, &price, &factor, &discount, &orderQty, &group); err != nil {
 				rows.Close()
 				return err
 			}
 			basePrice := dec.Cost(dec.Div(price, factor))
 			c := cost
 			sale.Lines = append(sale.Lines, SaleLine{ItemID: itemID, Qty: qty, UnitPrice: &basePrice, Discount: money2(discount.Mul(qty).Div(orderQty)),
-				preCost: &c, preQty2: qty2, deliveryLineID: dlID, trustedPrice: true})
+				preCost: &c, preQty2: qty2, deliveryLineID: dlID, trustedPrice: true, TaxGroupID: groupPtr(group)})
 			deliveries[deliveryID] = true
 			invoiced = append(invoiced, inv{solID, qty})
 		}
@@ -858,6 +1021,17 @@ func (s *Service) CancelInvoice(ctx context.Context, in CancelInput) error {
 				CompanyID: in.CompanyID, Date: date, Kind: "reversal", SourceType: SrcInvoice, SourceID: in.InvoiceID,
 				Memo: "Cancel sale " + docNo, Reverses: *journalID, Lines: lines,
 			}); err != nil {
+				return err
+			}
+			// The output tax was reversed with the journal (its tax payable lines are mirrored); the
+			// register takes it back in full, under the invoice, dated the cancellation.
+			entries, err := tax.JournalEntries(ctx, tx, *journalID)
+			if err != nil {
+				return err
+			}
+			if err := tax.Record(ctx, tx, tax.Doc{
+				CompanyID: in.CompanyID, Date: date, SourceType: SrcInvoice, SourceID: in.InvoiceID, DocNo: docNo, PartyID: partyID, JournalID: reversalID,
+			}, tax.Reversal(entries, dec.Zero, dec.I(1), dec.I(1), nil)); err != nil {
 				return err
 			}
 		}

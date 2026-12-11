@@ -10,6 +10,7 @@ import (
 
 	"github.com/erp/erp/internal/modules/acct"
 	"github.com/erp/erp/internal/modules/inventory"
+	"github.com/erp/erp/internal/modules/tax"
 	"github.com/erp/erp/internal/platform/tenancy"
 	"github.com/erp/erp/internal/shared/apperr"
 	"github.com/erp/erp/internal/shared/dec"
@@ -44,6 +45,9 @@ type SaleLine struct {
 	Qty2       dec.Decimal `json:"qty2"`
 	PriceUomID uuid.UUID   `json:"price_uom_id"`
 	PriceUom   string      `json:"price_uom"`
+	// TaxGroupID is the output tax of the line. Nil resolves it (item, category, customer, company
+	// default); the zero uuid means no tax.
+	TaxGroupID *uuid.UUID `json:"tax_group_id"`
 
 	// Set by the delivery → invoice flow: stock already left on the delivery at this cost.
 	preCost        *dec.Decimal
@@ -65,7 +69,10 @@ type SaleInput struct {
 	DueDate       time.Time  `json:"-"`
 	DueDateStr    string     `json:"due_date"`
 	Lines         []SaleLine `json:"lines"`
-	// Payments are the tenders taken now. A sale without a customer must be paid in full.
+	// PricesIncludeTax says the unit prices include output tax. Nil takes the company setting.
+	PricesIncludeTax *bool `json:"prices_include_tax"`
+	// Payments are the tenders taken now (the total includes tax). A sale without a customer must
+	// be paid in full.
 	Payments []Tender `json:"payments"`
 	// OverrideCredit lets a sale through that the customer's credit policy would block.
 	OverrideCredit bool `json:"override_credit"`
@@ -90,36 +97,43 @@ type SaleLineResult struct {
 	Qty       dec.Decimal `json:"qty"`
 	Qty2      dec.Decimal `json:"qty2"`
 	UnitPrice dec.Decimal `json:"unit_price"`
-	LineTotal dec.Decimal `json:"line_total"`
-	UnitCost  dec.Decimal `json:"unit_cost"`
-	CostTotal dec.Decimal `json:"cost_total"`
-	Profit    dec.Decimal `json:"profit"`
-	BelowCost bool        `json:"below_cost"`
+	// LineTotal is the line without tax; profit is worked out on it.
+	LineTotal  dec.Decimal `json:"line_total"`
+	TaxGroupID uuid.UUID   `json:"tax_group_id"` // uuid.Nil: no tax
+	TaxAmount  dec.Decimal `json:"tax_amount"`
+	UnitCost   dec.Decimal `json:"unit_cost"`
+	CostTotal  dec.Decimal `json:"cost_total"`
+	Profit     dec.Decimal `json:"profit"`
+	BelowCost  bool        `json:"below_cost"`
 }
 
-// SaleResult is what a posted sale did.
+// SaleResult is what a posted sale did. Total = Subtotal − Discount + Rounding + Tax.
 type SaleResult struct {
-	ID           uuid.UUID        `json:"id"`
-	DocNo        string           `json:"doc_no"`
-	Kind         string           `json:"kind"`
-	Date         time.Time        `json:"doc_date"`
-	CustomerID   uuid.UUID        `json:"customer_id"`
-	Subtotal     dec.Decimal      `json:"subtotal"`
-	Discount     dec.Decimal      `json:"discount_total"`
-	Rounding     dec.Decimal      `json:"rounding"`
-	Total        dec.Decimal      `json:"total"`
-	Paid         dec.Decimal      `json:"paid_amount"`
-	Credit       dec.Decimal      `json:"credit_amount"`
-	CostTotal    dec.Decimal      `json:"cost_total"`
-	Profit       dec.Decimal      `json:"profit"`
-	DueDate      *time.Time       `json:"due_date"`
-	BelowCost    bool             `json:"below_cost"`
-	Warnings     []string         `json:"warnings"`
-	PartyBalance dec.Decimal      `json:"party_balance"`
-	JournalID    uuid.UUID        `json:"journal_id"`
-	PaymentIDs   []uuid.UUID      `json:"payment_ids"`
-	PlanID       uuid.UUID        `json:"installment_plan_id"`
-	Lines        []SaleLineResult `json:"lines"`
+	ID         uuid.UUID   `json:"id"`
+	DocNo      string      `json:"doc_no"`
+	Kind       string      `json:"kind"`
+	Date       time.Time   `json:"doc_date"`
+	CustomerID uuid.UUID   `json:"customer_id"`
+	Subtotal   dec.Decimal `json:"subtotal"`
+	Discount   dec.Decimal `json:"discount_total"`
+	Rounding   dec.Decimal `json:"rounding"`
+	Tax        dec.Decimal `json:"tax_total"`
+	Taxes      []TaxTotal  `json:"taxes,omitempty"` // tax per code
+	Total      dec.Decimal `json:"total"`
+	Paid       dec.Decimal `json:"paid_amount"`
+	Credit     dec.Decimal `json:"credit_amount"`
+	CostTotal  dec.Decimal `json:"cost_total"`
+	Profit     dec.Decimal `json:"profit"`
+	DueDate    *time.Time  `json:"due_date"`
+	BelowCost  bool        `json:"below_cost"`
+	// PricesIncludeTax says how the unit prices read: with tax (true) or without.
+	PricesIncludeTax bool             `json:"prices_include_tax"`
+	Warnings         []string         `json:"warnings"`
+	PartyBalance     dec.Decimal      `json:"party_balance"`
+	JournalID        uuid.UUID        `json:"journal_id"`
+	PaymentIDs       []uuid.UUID      `json:"payment_ids"`
+	PlanID           uuid.UUID        `json:"installment_plan_id"`
+	Lines            []SaleLineResult `json:"lines"`
 	// Replayed is true when ClientUUID was already posted and the stored sale is returned.
 	Replayed bool `json:"replayed"`
 }
@@ -316,9 +330,6 @@ func (s *Service) CreateSaleTx(ctx context.Context, tx pgx.Tx, in SaleInput) (Sa
 	}
 
 	// Phase 2: post each line.
-	subtotal, discountTotal, rounding, costTotal, profit := dec.Zero, dec.Zero, dec.Zero, dec.Zero, dec.Zero
-	belowCost := false
-	var jl []acct.Line // revenue and cost lines; the money side is added below
 	lines := make([]lineOut, 0, len(preps))
 	for i, p := range preps {
 		lo, err := s.postLine(ctx, tx, env, i+1, p)
@@ -326,7 +337,23 @@ func (s *Service) CreateSaleTx(ctx context.Context, tx pgx.Tx, in SaleInput) (Sa
 			return out, err
 		}
 		lines = append(lines, lo)
+	}
+
+	// Phase 3: output tax on what each line comes to after its discount. A line priced with tax
+	// keeps its unit price; its revenue, line total and profit become the amount without tax.
+	dt, entries, err := taxSaleLines(ctx, tx, env, in.PricesIncludeTax, preps, lines)
+	if err != nil {
+		return out, err
+	}
+
+	// Phase 4: the journal, line by line.
+	subtotal, discountTotal, rounding, taxTotal, costTotal, profit := dec.Zero, dec.Zero, dec.Zero, dec.Zero, dec.Zero, dec.Zero
+	belowCost := false
+	var jl []acct.Line // revenue and cost lines; the money side is added below
+	for i, lo := range lines {
+		p := preps[i]
 		subtotal, discountTotal, rounding = subtotal.Add(lo.gross), discountTotal.Add(lo.discount), rounding.Add(lo.rounding)
+		taxTotal = taxTotal.Add(lo.res.TaxAmount)
 		costTotal, profit = costTotal.Add(lo.res.CostTotal), profit.Add(lo.res.Profit)
 		belowCost = belowCost || lo.res.BelowCost
 		jl = append(jl, acct.Cr(acct.RoleSales, lo.gross).WithItem(lo.item.ID, lo.item.CategoryID))
@@ -349,7 +376,9 @@ func (s *Service) CreateSaleTx(ctx context.Context, tx pgx.Tx, in SaleInput) (Sa
 		return out, err
 	}
 	jl = append(jl, commissionJournal(commissions, "Commission on "+docNo)...)
-	total := subtotal.Sub(discountTotal).Add(rounding)
+	// Output tax: Cr Sales Tax Payable per code; the customer's debit below includes it.
+	jl = append(jl, tax.PostingLines(entries)...)
+	total := subtotal.Sub(discountTotal).Add(rounding).Add(taxTotal)
 	if total.IsNegative() {
 		return out, apperr.Validation("negative_total", "the sale total cannot be negative")
 	}
@@ -396,6 +425,11 @@ func (s *Service) CreateSaleTx(ctx context.Context, tx pgx.Tx, in SaleInput) (Sa
 		return out, err
 	}
 	if err := writeCommissions(ctx, tx, who.TenantID, in.CompanyID, env.invoiceID, date, date, SrcInvoice, env.invoiceID, docNo, journalID, commissions); err != nil {
+		return out, err
+	}
+	if err := tax.Record(ctx, tx, tax.Doc{
+		CompanyID: in.CompanyID, Date: date, SourceType: SrcInvoice, SourceID: env.invoiceID, DocNo: docNo, PartyID: in.CustomerID, JournalID: journalID,
+	}, entries); err != nil {
 		return out, err
 	}
 
@@ -549,9 +583,9 @@ func (s *Service) CreateSaleTx(ctx context.Context, tx pgx.Tx, in SaleInput) (Sa
 
 	if _, err := tx.Exec(ctx, `
 		UPDATE sales.invoices SET subtotal = $2, discount_total = $3, rounding = $4, total = $5, paid_amount = $6, credit_amount = $7,
-			cost_total = $8, profit = $9, due_date = $10, below_cost = $11, journal_id = $12
+			cost_total = $8, profit = $9, due_date = $10, below_cost = $11, journal_id = $12, tax_total = $14, prices_include_tax = $15
 		WHERE id = $1 AND doc_date = $13`, env.invoiceID, subtotal, discountTotal, rounding, total, paid, total.Sub(paid), costTotal, profit, dueDate, belowCost,
-		nullUUID(journalID), date); err != nil {
+		nullUUID(journalID), date, taxTotal, dt.inclusive); err != nil {
 		return out, err
 	}
 
@@ -589,9 +623,9 @@ func (s *Service) CreateSaleTx(ctx context.Context, tx pgx.Tx, in SaleInput) (Sa
 
 	out = SaleResult{
 		ID: env.invoiceID, DocNo: docNo, Kind: in.Kind, Date: date, CustomerID: in.CustomerID,
-		Subtotal: subtotal, Discount: discountTotal, Rounding: rounding, Total: total, Paid: paid, Credit: total.Sub(paid),
-		CostTotal: costTotal, Profit: profit, DueDate: dueDate, BelowCost: belowCost, Warnings: warnings,
-		JournalID: journalID, PaymentIDs: paymentIDs, PlanID: planID,
+		Subtotal: subtotal, Discount: discountTotal, Rounding: rounding, Tax: taxTotal, Taxes: codeTotals(entries), Total: total, Paid: paid,
+		Credit: total.Sub(paid), CostTotal: costTotal, Profit: profit, DueDate: dueDate, BelowCost: belowCost, PricesIncludeTax: dt.inclusive,
+		Warnings: warnings, JournalID: journalID, PaymentIDs: paymentIDs, PlanID: planID,
 	}
 	for _, lo := range lines {
 		out.Lines = append(out.Lines, lo.res)
@@ -603,9 +637,50 @@ func (s *Service) CreateSaleTx(ctx context.Context, tx pgx.Tx, in SaleInput) (Sa
 	}
 	err = s.emit(ctx, tx, "sales.invoice.posted", map[string]any{
 		"invoice_id": env.invoiceID, "company_id": in.CompanyID, "doc_no": docNo, "kind": in.Kind,
-		"customer_id": in.CustomerID, "total": total.String(), "profit": profit.String(),
+		"customer_id": in.CustomerID, "total": total.String(), "tax_total": taxTotal.String(), "profit": profit.String(),
 	})
 	return out, err
+}
+
+// taxSaleLines works out the output tax of posted lines and returns the register entries. A line
+// under a tax group is updated: its group and tax, and, when its price included tax, its line
+// total, profit and below-cost flag on the amount without tax, and lo.gross lowered by the tax so
+// the revenue credit is net. Lines without a group are left exactly as posted.
+func taxSaleLines(ctx context.Context, tx pgx.Tx, env saleEnv, docInclusive *bool, preps []linePrep, lines []lineOut) (docTax, []tax.Entry, error) {
+	tls := make([]taxLine, len(lines))
+	lineIDs := make([]uuid.UUID, len(lines))
+	for i, lo := range lines {
+		tls[i] = taxLine{itemID: lo.item.ID, categoryID: lo.item.CategoryID, groupID: preps[i].in.TaxGroupID, amount: lo.res.LineTotal}
+		lineIDs[i] = lo.res.ID
+	}
+	dt, err := calcSalesTax(ctx, tx, env.companyID, env.partyID, env.date, docInclusive, tls)
+	if err != nil || !dt.taxed() {
+		return dt, nil, err
+	}
+	var upd, groups []uuid.UUID
+	var taxes, totals, profits []string
+	var below []bool
+	for i := range lines {
+		if dt.groups[i] == uuid.Nil {
+			continue
+		}
+		lo := &lines[i]
+		net, t := dt.line(i)
+		lo.gross = lo.gross.Sub(lo.res.LineTotal.Sub(net)) // the tax inside an inclusive price
+		lo.res.LineTotal, lo.res.TaxGroupID, lo.res.TaxAmount = net, dt.groups[i], t
+		lo.res.Profit = net.Sub(lo.res.CostTotal)
+		lo.res.BelowCost = !preps[i].in.IsFree && net.LessThan(lo.res.CostTotal)
+		upd, groups = append(upd, lo.res.ID), append(groups, dt.groups[i])
+		taxes, totals, profits = append(taxes, t.String()), append(totals, net.String()), append(profits, lo.res.Profit.String())
+		below = append(below, lo.res.BelowCost)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE sales.invoice_lines l SET tax_group_id = u.g, tax_amount = u.t, line_total = u.n, profit = u.p, below_cost = u.b
+		FROM unnest($2::uuid[], $3::uuid[], $4::numeric[], $5::numeric[], $6::numeric[], $7::boolean[]) AS u(id, g, t, n, p, b)
+		WHERE l.id = u.id AND l.doc_date = $1`, env.date, upd, groups, taxes, totals, profits, below); err != nil {
+		return dt, nil, err
+	}
+	return dt, dt.entries(lineIDs), nil
 }
 
 // postLine prices one line, takes its stock (or its components' stock) and stores it.
@@ -987,7 +1062,9 @@ type InvoiceLine struct {
 	PricedQty      dec.Decimal `json:"priced_qty"`
 	UnitPrice      dec.Decimal `json:"unit_price"`
 	Discount       dec.Decimal `json:"discount"`
-	LineTotal      dec.Decimal `json:"line_total"`
+	LineTotal      dec.Decimal `json:"line_total"` // without tax
+	TaxGroupID     uuid.UUID   `json:"tax_group_id"`
+	TaxAmount      dec.Decimal `json:"tax_amount"`
 	UnitCost       dec.Decimal `json:"unit_cost"`
 	CostTotal      dec.Decimal `json:"cost_total"`
 	Profit         dec.Decimal `json:"profit"`
@@ -1000,25 +1077,29 @@ type InvoiceLine struct {
 
 // Invoice is a stored sale with its lines.
 type Invoice struct {
-	ID         uuid.UUID     `json:"id"`
-	DocNo      string        `json:"doc_no"`
-	Date       time.Time     `json:"doc_date"`
-	Kind       string        `json:"kind"`
-	Status     string        `json:"status"`
-	CustomerID uuid.UUID     `json:"customer_id"`
-	Warehouse  uuid.UUID     `json:"warehouse_id"`
-	Subtotal   dec.Decimal   `json:"subtotal"`
-	Discount   dec.Decimal   `json:"discount_total"`
-	Rounding   dec.Decimal   `json:"rounding"`
-	Total      dec.Decimal   `json:"total"`
-	Paid       dec.Decimal   `json:"paid_amount"`
-	Credit     dec.Decimal   `json:"credit_amount"`
-	CostTotal  dec.Decimal   `json:"cost_total"`
-	Profit     dec.Decimal   `json:"profit"`
-	DueDate    *time.Time    `json:"due_date"`
-	BelowCost  bool          `json:"below_cost"`
-	JournalID  uuid.UUID     `json:"journal_id"`
-	Lines      []InvoiceLine `json:"lines"`
+	ID         uuid.UUID   `json:"id"`
+	DocNo      string      `json:"doc_no"`
+	Date       time.Time   `json:"doc_date"`
+	Kind       string      `json:"kind"`
+	Status     string      `json:"status"`
+	CustomerID uuid.UUID   `json:"customer_id"`
+	Warehouse  uuid.UUID   `json:"warehouse_id"`
+	Subtotal   dec.Decimal `json:"subtotal"`
+	Discount   dec.Decimal `json:"discount_total"`
+	Rounding   dec.Decimal `json:"rounding"`
+	Tax        dec.Decimal `json:"tax_total"`
+	Taxes      []TaxTotal  `json:"taxes,omitempty"`
+	Total      dec.Decimal `json:"total"`
+	Paid       dec.Decimal `json:"paid_amount"`
+	Credit     dec.Decimal `json:"credit_amount"`
+	CostTotal  dec.Decimal `json:"cost_total"`
+	Profit     dec.Decimal `json:"profit"`
+	DueDate    *time.Time  `json:"due_date"`
+	BelowCost  bool        `json:"below_cost"`
+	JournalID  uuid.UUID   `json:"journal_id"`
+	// PricesIncludeTax says the unit prices include tax.
+	PricesIncludeTax bool          `json:"prices_include_tax"`
+	Lines            []InvoiceLine `json:"lines"`
 }
 
 const zeroUUID = `'00000000-0000-0000-0000-000000000000'::uuid`
@@ -1031,10 +1112,10 @@ func getInvoiceTx(ctx context.Context, tx pgx.Tx, invoiceID uuid.UUID) (Invoice,
 	}
 	err = tx.QueryRow(ctx, `
 		SELECT id, doc_no, doc_date, kind, status, coalesce(customer_id, `+zeroUUID+`), warehouse_id, subtotal, discount_total, rounding, total,
-			paid_amount, credit_amount, cost_total, profit, due_date, below_cost, coalesce(journal_id, `+zeroUUID+`)
+			paid_amount, credit_amount, cost_total, profit, due_date, below_cost, coalesce(journal_id, `+zeroUUID+`), tax_total, prices_include_tax
 		FROM sales.invoices WHERE id = $1 AND doc_date = $2`, invoiceID, date).
 		Scan(&inv.ID, &inv.DocNo, &inv.Date, &inv.Kind, &inv.Status, &inv.CustomerID, &inv.Warehouse, &inv.Subtotal, &inv.Discount, &inv.Rounding,
-			&inv.Total, &inv.Paid, &inv.Credit, &inv.CostTotal, &inv.Profit, &inv.DueDate, &inv.BelowCost, &inv.JournalID)
+			&inv.Total, &inv.Paid, &inv.Credit, &inv.CostTotal, &inv.Profit, &inv.DueDate, &inv.BelowCost, &inv.JournalID, &inv.Tax, &inv.PricesIncludeTax)
 	if err == pgx.ErrNoRows {
 		return inv, apperr.NotFound("invoice")
 	}
@@ -1043,24 +1124,37 @@ func getInvoiceTx(ctx context.Context, tx pgx.Tx, invoiceID uuid.UUID) (Invoice,
 	}
 	rows, err := tx.Query(ctx, `
 		SELECT l.id, l.line_no, l.item_id, i.name, coalesce(l.lot_id, `+zeroUUID+`), l.entered_qty, l.entered_uom_id, l.qty, l.qty2, l.price_basis,
-			l.priced_qty, l.unit_price, l.discount, l.line_total, l.unit_cost, l.cost_total, l.profit, l.is_free, l.below_cost,
-			l.returned_qty, l.returned_amount, l.returned_cost
+			l.priced_qty, l.unit_price, l.discount, l.line_total, coalesce(l.tax_group_id, `+zeroUUID+`), l.tax_amount, l.unit_cost, l.cost_total,
+			l.profit, l.is_free, l.below_cost, l.returned_qty, l.returned_amount, l.returned_cost
 		FROM sales.invoice_lines l JOIN inventory.items i ON i.id = l.item_id
 		WHERE l.invoice_id = $1 AND l.doc_date = $2 ORDER BY l.line_no`, invoiceID, date)
 	if err != nil {
 		return inv, err
 	}
 	defer rows.Close()
+	taxed := false
 	for rows.Next() {
 		var l InvoiceLine
 		if err := rows.Scan(&l.ID, &l.LineNo, &l.ItemID, &l.ItemName, &l.LotID, &l.EnteredQty, &l.EnteredUomID, &l.Qty, &l.Qty2, &l.PriceBasis,
-			&l.PricedQty, &l.UnitPrice, &l.Discount, &l.LineTotal, &l.UnitCost, &l.CostTotal, &l.Profit, &l.IsFree, &l.BelowCost,
-			&l.ReturnedQty, &l.ReturnedAmount, &l.ReturnedCost); err != nil {
+			&l.PricedQty, &l.UnitPrice, &l.Discount, &l.LineTotal, &l.TaxGroupID, &l.TaxAmount, &l.UnitCost, &l.CostTotal,
+			&l.Profit, &l.IsFree, &l.BelowCost, &l.ReturnedQty, &l.ReturnedAmount, &l.ReturnedCost); err != nil {
 			return inv, err
 		}
+		taxed = taxed || l.TaxGroupID != uuid.Nil
 		inv.Lines = append(inv.Lines, l)
 	}
-	return inv, rows.Err()
+	if err := rows.Err(); err != nil {
+		return inv, err
+	}
+	rows.Close()
+	if taxed {
+		entries, err := tax.JournalEntries(ctx, tx, inv.JournalID)
+		if err != nil {
+			return inv, err
+		}
+		inv.Taxes = codeTotals(entries)
+	}
+	return inv, nil
 }
 
 // GetInvoice returns a sale with its lines.
@@ -1080,11 +1174,13 @@ func loadSaleResult(ctx context.Context, tx pgx.Tx, invoiceID uuid.UUID) (SaleRe
 		return SaleResult{}, err
 	}
 	out := SaleResult{ID: inv.ID, DocNo: inv.DocNo, Kind: inv.Kind, Date: inv.Date, CustomerID: inv.CustomerID, Subtotal: inv.Subtotal,
-		Discount: inv.Discount, Rounding: inv.Rounding, Total: inv.Total, Paid: inv.Paid, Credit: inv.Credit, CostTotal: inv.CostTotal,
-		Profit: inv.Profit, DueDate: inv.DueDate, BelowCost: inv.BelowCost, JournalID: inv.JournalID}
+		Discount: inv.Discount, Rounding: inv.Rounding, Tax: inv.Tax, Taxes: inv.Taxes, Total: inv.Total, Paid: inv.Paid, Credit: inv.Credit,
+		CostTotal: inv.CostTotal, Profit: inv.Profit, DueDate: inv.DueDate, BelowCost: inv.BelowCost, PricesIncludeTax: inv.PricesIncludeTax,
+		JournalID: inv.JournalID}
 	for _, l := range inv.Lines {
 		out.Lines = append(out.Lines, SaleLineResult{ID: l.ID, ItemID: l.ItemID, LotID: l.LotID, Qty: l.Qty, Qty2: l.Qty2, UnitPrice: l.UnitPrice,
-			LineTotal: l.LineTotal, UnitCost: l.UnitCost, CostTotal: l.CostTotal, Profit: l.Profit, BelowCost: l.BelowCost})
+			LineTotal: l.LineTotal, TaxGroupID: l.TaxGroupID, TaxAmount: l.TaxAmount, UnitCost: l.UnitCost, CostTotal: l.CostTotal, Profit: l.Profit,
+			BelowCost: l.BelowCost})
 	}
 	return out, nil
 }
