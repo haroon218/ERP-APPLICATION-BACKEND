@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -563,7 +564,7 @@ func queueDelivery(ctx context.Context, tx pgx.Tx, webhookID uuid.UUID, cost, pr
 			}
 		}
 	}
-	body, err := json.Marshal(webhookBody{ID: e.ID, Type: e.Type, OccurredAt: e.OccurredAt, TenantID: e.TenantID, CompanyID: e.CompanyID, Data: data})
+	body, err := json.Marshal(webhookBody{ID: e.ID, Type: e.Type, OccurredAt: e.OccurredAt.UTC(), TenantID: e.TenantID, CompanyID: e.CompanyID, Data: data})
 	if err != nil {
 		return uuid.Nil, err
 	}
@@ -706,7 +707,13 @@ func (ws *WebhookSender) sendTenant(ctx context.Context, tenantID uuid.UUID, now
 			var payload string
 			err := r.Scan(&c.id, &c.webhookID, &c.ownerID, &c.companyID, &c.eventID, &c.eventType, &payload, &c.attempt,
 				&c.url, &c.secret, &c.prevSecret, &c.prevUntil, &c.active)
-			c.payload = []byte(payload)
+			// jsonb prints with spaces; receivers get the compact form, exactly the signed bytes.
+			var compact bytes.Buffer
+			if json.Compact(&compact, []byte(payload)) == nil {
+				c.payload = compact.Bytes()
+			} else {
+				c.payload = []byte(payload)
+			}
 			return c, err
 		})
 		if err != nil {

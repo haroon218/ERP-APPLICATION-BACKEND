@@ -119,6 +119,10 @@ func Require(perm string) func(http.Handler) http.Handler {
 	return require(perm)
 }
 
+// Not inlined: Declared (required.go) recognises the closure by its code pointer, and an inlined
+// copy would have another.
+//
+//go:noinline
 func require(perm string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -137,6 +141,9 @@ func RequireAny(perms ...string) func(http.Handler) http.Handler {
 	return requireAny(perms...)
 }
 
+// Not inlined, see require.
+//
+//go:noinline
 func requireAny(perms ...string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -100,6 +100,11 @@ func (s *Service) parsePlatform(token string) (uuid.UUID, error) {
 
 // RequirePlatform is middleware for platform endpoints. It accepts the static bootstrap token in
 // X-Platform-Token (when one is configured) or an operator's platform access token as a bearer token.
+//
+// Not inlined: Declared (required.go) recognises the closure by its code pointer, and an inlined
+// copy would have another.
+//
+//go:noinline
 func (s *Service) RequirePlatform(staticToken string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

@@ -15,10 +15,12 @@ func Mount(r chi.Router, d httpx.Deps) {
 	s := &Service{Pool: d.Pool}
 	r.Group(func(r chi.Router) {
 		r.Use(auth.RequireCompany)
-		r.Get("/core/notifications", s.handleInbox)
-		r.Get("/core/notifications/unread-count", s.handleUnreadCount)
-		r.Post("/core/notifications/read-all", s.handleReadAll)
-		r.Post("/core/notifications/{id}/read", s.handleRead)
+		// The inbox is the caller's own: any signed-in user, no permission (API keys refused).
+		me := r.With(auth.Authenticated)
+		me.Get("/core/notifications", s.handleInbox)
+		me.Get("/core/notifications/unread-count", s.handleUnreadCount)
+		me.Post("/core/notifications/read-all", s.handleReadAll)
+		me.Post("/core/notifications/{id}/read", s.handleRead)
 
 		r.With(auth.Require(PermRuleView)).Get("/core/notification-rules", s.handleListRules)
 		r.With(auth.Require(PermRuleView)).Get("/core/notification-rules/event-types", func(w http.ResponseWriter, _ *http.Request) {
