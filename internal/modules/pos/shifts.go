@@ -444,8 +444,14 @@ func (s *Service) CloseShift(ctx context.Context, in CloseShiftInput) (CloseResu
 				return err
 			}
 			approvedBy = nullUUID(id.UserID)
+			after := map[string]any{"action": PermApproveVariance, "variance": variance.String(), "threshold": threshold.String(), "approved_by": id.UserID}
 			if o != nil {
 				approvedBy = &o.SupervisorID
+				after["approved_by"], after["supervisor_id"], after["override_id"] = o.SupervisorID, o.SupervisorID, o.ID
+			}
+			// The approval is audited on the shift either way (auth's token row is keyed core.override).
+			if err := audit.Write(ctx, tx, SrcShift, sh.ID, audit.ActionOverride, nil, after); err != nil {
+				return err
 			}
 		}
 		var journalID uuid.UUID

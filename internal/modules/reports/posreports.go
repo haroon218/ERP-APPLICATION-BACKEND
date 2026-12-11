@@ -402,7 +402,7 @@ const voidAuditSQL = `
 		  AND ($4::uuid IS NULL OR t.id = $4) AND ($5::uuid[] IS NULL OR t.warehouse_id = ANY($5))
 		UNION ALL
 		SELECT a.occurred_at, 'variance_override', t.code || ' #' || sh.shift_no, sh.id, NULL, sh.variance,
-		       sh.closed_by, a.user_id, NULL, 'o' || a.id::text
+		       sh.closed_by, coalesce(a.after ->> 'supervisor_id', a.after ->> 'approved_by', a.user_id::text)::uuid, NULL, 'o' || a.id::text
 		FROM pos.shifts sh
 		JOIN pos.terminals t ON t.id = sh.terminal_id
 		JOIN audit.audit_log a ON a.entity = 'pos.shift' AND a.entity_id = sh.id AND a.action = 'override'

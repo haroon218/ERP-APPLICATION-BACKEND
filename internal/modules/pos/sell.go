@@ -542,6 +542,12 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 						return out, err
 					}
 				}
+			} else if err := audit.Write(ctx, tx, sales.SrcInvoice, res.ID, audit.ActionOverride, nil, map[string]any{
+				// auth's row is keyed by the cart's client id; this one ties the approval to the receipt.
+				"action": PermDiscountOverride, "override_id": o.ID, "supervisor_id": o.SupervisorID,
+				"amount": overAmt.String(), "limit_pct": limit,
+			}); err != nil {
+				return out, err
 			}
 		}
 	}
