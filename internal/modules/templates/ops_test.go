@@ -47,7 +47,8 @@ func TestOpsBuiltins(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.docType+"/"+c.paper, func(t *testing.T) {
-			if _, _, ok := BuiltinTemplate(c.docType, c.paper); !ok {
+			src, _, ok := BuiltinTemplate(c.docType, c.paper)
+			if !ok {
 				t.Fatalf("no built-in template")
 			}
 			data, ok := SampleData(c.docType, "en")
@@ -58,7 +59,7 @@ func TestOpsBuiltins(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.HasPrefix(out, "<!DOCTYPE html>") || strings.Contains(out, "{{") || strings.Contains(out, "<script") || UnsafeHTML(out) != "" {
+			if !strings.HasPrefix(out, "<!DOCTYPE html>") || strings.Contains(out, "{{") || strings.Contains(out, "<script") || UnsafeHTML(src) != "" {
 				t.Errorf("not a clean document")
 			}
 			for _, s := range c.html {

@@ -90,7 +90,7 @@ func asContract[T any](v any) (T, error) {
 		}
 	}
 	var out T
-	b, err := json.Marshal(v)
+	b, err := json.Marshal(decimalsAsNumbers(v))
 	if err == nil {
 		err = json.Unmarshal(b, &out)
 	}
@@ -98,6 +98,28 @@ func asContract[T any](v any) (T, error) {
 		return out, apperr.Validation("bad_print_data", "The document data does not match its contract: %s", err.Error())
 	}
 	return out, nil
+}
+
+// decimalsAsNumbers writes the decimals of a normalized map (Normalize turns every int into a
+// decimal) as JSON numbers, not strings, so they decode into int fields as well as decimal ones.
+func decimalsAsNumbers(v any) any {
+	switch x := v.(type) {
+	case decimal.Decimal:
+		return json.Number(x.String())
+	case map[string]any:
+		out := make(map[string]any, len(x))
+		for k, e := range x {
+			out[k] = decimalsAsNumbers(e)
+		}
+		return out
+	case []any:
+		out := make([]any, len(x))
+		for i, e := range x {
+			out[i] = decimalsAsNumbers(e)
+		}
+		return out
+	}
+	return v
 }
 
 // asDocument reads a loader value as the trade document contract.
