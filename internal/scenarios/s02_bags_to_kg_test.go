@@ -29,14 +29,15 @@ func TestS02BagsToKg(t *testing.T) {
 	w.eq("line cost per kg", bill.Lines[0].UnitCost, "200")
 	w.eq("rice in stock", f.StockQty(rice.ID), "250")
 
-	// Step 2: POS 7.5 kg @ 260 = 1,950 cash.
-	s1 := w.sale(sales.SaleInput{Kind: "pos", Date: testkit.Day(2), Lines: []sales.SaleLine{{ItemID: rice.ID, Qty: d("7.5")}}, Payments: cash("1950")})
+	// Step 2: POS (pos.Sell) 7.5 kg @ 260 = 1,950 cash.
+	reg := w.openRegister(2)
+	s1 := reg.sale(2, []sales.SaleLine{{ItemID: rice.ID, Qty: d("7.5")}}, cash("1950"))
 	w.eq("step 2 total", s1.Total, "1950")
 	w.eq("step 2 cost", s1.CostTotal, "1500")
 	w.eq("step 2 profit", s1.Profit, "450")
 
 	// Step 3: POS by amount 520 → 2.000 kg, total 520.
-	s2 := w.sale(sales.SaleInput{Kind: "pos", Date: testkit.Day(2), Lines: []sales.SaleLine{{ItemID: rice.ID, Amount: d("520")}}, Payments: cashInFull()})
+	s2 := reg.sale(2, []sales.SaleLine{{ItemID: rice.ID, Amount: d("520")}}, cashInFull())
 	w.eq("step 3 qty", s2.Lines[0].Qty, "2")
 	w.eq("step 3 total", s2.Total, "520")
 	w.eq("step 3 cost", s2.CostTotal, "400")
@@ -61,7 +62,7 @@ func TestS02BagsToKg(t *testing.T) {
 	w.eq("cash", w.acc("1100"), "52470")
 
 	// Sell-by-amount rounding: Rs 500 at 260/kg → 1.923 kg → 499.98, rounding 0.02, receipt 500.
-	s3 := w.sale(sales.SaleInput{Kind: "pos", Date: testkit.Day(3), Lines: []sales.SaleLine{{ItemID: rice.ID, Amount: d("500")}}, Payments: cashInFull()})
+	s3 := reg.sale(3, []sales.SaleLine{{ItemID: rice.ID, Amount: d("500")}}, cashInFull())
 	w.eq("rounding sale qty", s3.Lines[0].Qty, "1.923")
 	w.eq("rounding sale line", s3.Lines[0].LineTotal, "499.98")
 	w.eq("rounding line", s3.Rounding, "0.02")

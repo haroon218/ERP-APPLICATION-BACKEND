@@ -47,13 +47,16 @@ func TestS00SimpleProduct(t *testing.T) {
 		}
 	}
 
-	// Step 3: POS, scan the barcode, 30 @ 320, cash 9,600, no customer.
-	hit := ok(w.inv.Lookup(f.Ctx, f.CompanyID, "8961000000017"))
-	if hit.Item.ID != sh.ID {
-		t.Fatalf("barcode scan found %s, want Shampoo", hit.Item.Name)
+	// Step 3: POS (pos.Lookup and pos.Sell), scan the barcode, 30 @ 320, cash 9,600, no customer.
+	reg := w.openRegister(2)
+	hit := reg.lookup("8961000000017")
+	if hit.ItemID != sh.ID {
+		t.Fatalf("barcode scan found %s, want Shampoo", hit.Name)
 	}
-	res := w.sale(sales.SaleInput{Kind: "pos", Date: testkit.Day(2),
-		Lines: []sales.SaleLine{{ItemID: hit.Item.ID, Qty: d("30"), UnitPrice: pd("320")}}, Payments: cash("9600")})
+	w.eq("scan price", hit.Price, "320")
+	w.eq("scan stock", hit.Stock, "100")
+	res := reg.sale(2, []sales.SaleLine{{ItemID: hit.ItemID, Qty: d("30"), UnitPrice: pd("320")}}, cash("9600"))
+	w.eq("change", res.ChangeDue, "0")
 	w.eq("sale total", res.Total, "9600")
 	w.eq("sale cost", res.CostTotal, "7500")
 	w.eq("sale profit", res.Profit, "2100")

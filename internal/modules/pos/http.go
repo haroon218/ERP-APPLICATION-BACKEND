@@ -65,6 +65,46 @@ func (s *Service) Routes() chi.Router {
 		return out, err
 	}))
 
+	// Offline register: bootstrap and catalog delta feed (docs/10 §8.1, §13).
+	anySync := auth.RequireAny(PermCatalogSync, PermSaleCreate, PermRegisterManage)
+	r.With(anySync).Get("/registers/{id}/bootstrap", get(func(r *http.Request) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		limit, err := httpx.Limit(r, 500, 2000)
+		if err != nil {
+			return nil, err
+		}
+		out, err := s.RegisterBootstrap(r.Context(), id, limit)
+		if err == nil && !canSeeCost(r.Context()) {
+			hideMinPrice(out.Catalog.Items)
+		}
+		return out, err
+	}))
+	r.With(anySync).Get("/catalog", get(func(r *http.Request) (any, error) {
+		terminalID, err := httpx.QueryUUID(r, "terminal_id")
+		if err != nil {
+			return nil, err
+		}
+		if terminalID == uuid.Nil {
+			return nil, apperr.Validation("invalid_query", "terminal_id is required")
+		}
+		limit, err := httpx.Limit(r, 500, 2000)
+		if err != nil {
+			return nil, err
+		}
+		var cur CatalogCursor
+		if _, err := httpx.DecodeCursor(r, &cur); err != nil {
+			return nil, err
+		}
+		out, err := s.Catalog(r.Context(), terminalID, cur, limit)
+		if err == nil && !canSeeCost(r.Context()) {
+			hideMinPrice(out.Items)
+		}
+		return out, err
+	}))
+
 	// Shifts.
 	r.With(auth.Require(PermShiftOpen)).Post("/shifts", post(http.StatusCreated, func(r *http.Request, in OpenShiftInput) (any, error) {
 		return s.OpenShift(r.Context(), in)
@@ -233,6 +273,13 @@ func (s *Service) Routes() chi.Router {
 func canSeeCost(ctx context.Context) bool {
 	id, _ := tenancy.From(ctx)
 	return id.Can(sales.PermProfitView)
+}
+
+// hideMinPrice blanks the item minimum price, as Lookup does, for users without sales.profit.view.
+func hideMinPrice(items []CatalogItem) {
+	for i := range items {
+		items[i].MinPrice = nil
+	}
 }
 
 // hideCost blanks cost and profit for users without sales.profit.view (docs/15 field rules).

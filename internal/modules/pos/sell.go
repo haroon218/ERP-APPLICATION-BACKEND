@@ -4,11 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/erp/erp/internal/modules/inventory"
 	"github.com/erp/erp/internal/modules/mfg"
 	"github.com/erp/erp/internal/modules/sales"
 	"github.com/erp/erp/internal/platform/audit"
@@ -36,14 +38,50 @@ type LookupResult struct {
 	Price       dec.Decimal `json:"price"` // price of one UomID
 	MinPrice    dec.Decimal `json:"min_price"`
 	Stock       dec.Decimal `json:"stock"` // available, in the base unit, in the terminal's warehouse
+	// Source is barcode, code or scale (a weighing-scale label: prefix + item digits + weight or price).
+	Source string `json:"source"`
+	// Qty is what goes on the cart line in UomID: 1 for a plain barcode, the printed weight for a
+	// weight label, the printed price divided by the unit price for a price label.
+	Qty dec.Decimal `json:"qty"`
+	// Amount is the price printed on a price-embedded scale label: the register sells the line by
+	// amount (sales.SaleLine.Amount) so the receipt charges exactly what the label says.
+	Amount *dec.Decimal `json:"amount,omitempty"`
 }
+
+// lookupSQL finds one item and returns everything the register shows. The hit is a barcode ($2),
+// an item code ($2) or, for a scale label, an item id ($4); $2 is ” in that case.
+const lookupSQL = `
+	WITH hit AS (
+		SELECT b.item_id, b.uom_id, b.barcode, 1 AS prio FROM inventory.item_barcodes b WHERE b.company_id = $1 AND b.barcode = $2 AND $2 <> ''
+		UNION ALL
+		SELECT i.id, NULL::uuid, NULL::text, 2 FROM inventory.items i WHERE i.company_id = $1 AND i.code = $2 AND $2 <> '' AND i.deleted_at IS NULL
+		UNION ALL
+		SELECT i.id, NULL::uuid, NULL::text, 3 FROM inventory.items i WHERE i.company_id = $1 AND i.id = $4::uuid AND i.deleted_at IS NULL
+		ORDER BY prio LIMIT 1
+	)
+	SELECT i.id, i.code, i.name, i.item_type, i.status, coalesce(hit.barcode, ''), u.id, u.code, coalesce(iu.factor, 1), bu.code,
+		coalesce(iu.sale_price, i.sale_price * coalesce(iu.factor, 1)), i.min_price, t.warehouse_id,
+		coalesce((SELECT sum(sb.qty) FROM inventory.stock_balances sb
+		          WHERE sb.company_id = $1 AND sb.item_id = i.id AND sb.warehouse_id = t.warehouse_id AND sb.state = 'available'), 0)
+	FROM hit
+	JOIN inventory.items i ON i.id = hit.item_id
+	JOIN pos.terminals t ON t.id = $3 AND t.company_id = $1
+	JOIN inventory.uoms bu ON bu.id = i.base_uom_id
+	JOIN inventory.uoms u ON u.id = coalesce(hit.uom_id, i.base_uom_id)
+	LEFT JOIN inventory.item_uoms iu ON iu.item_id = i.id AND iu.uom_id = hit.uom_id`
 
 // Lookup finds an item by barcode (or by item code when no barcode matches) and returns its price
 // and available stock in the terminal's warehouse, in one indexed query: item_barcodes is unique on
 // (tenant, company, barcode), items on (tenant, company, code), stock_balances is keyed by item.
 // A virtual combo has no stock of its own: its stock is what its components allow.
+//
+// When neither matches, the code is tried against the company's weighing-scale formats
+// (inventory.ParseScaleBarcode): the item digits name the item (its code or a scale barcode, with
+// or without leading zeros) and the label carries the weight or the price. A label whose check
+// digit is wrong is a misread and fails with bad_check_digit.
 func (s *Service) Lookup(ctx context.Context, terminalID uuid.UUID, code string) (LookupResult, error) {
 	var out LookupResult
+	code = strings.TrimSpace(code)
 	if code == "" {
 		return out, apperr.Validation("code_required", "scan a barcode or type an item code")
 	}
@@ -52,46 +90,93 @@ func (s *Service) Lookup(ctx context.Context, terminalID uuid.UUID, code string)
 		if err != nil {
 			return err
 		}
-		var warehouseID uuid.UUID
-		var minPrice *dec.Decimal
-		err = tx.QueryRow(ctx, `
-			WITH hit AS (
-				SELECT b.item_id, b.uom_id, b.barcode, 1 AS prio FROM inventory.item_barcodes b WHERE b.company_id = $1 AND b.barcode = $2
-				UNION ALL
-				SELECT i.id, NULL::uuid, NULL::text, 2 FROM inventory.items i WHERE i.company_id = $1 AND i.code = $2 AND i.deleted_at IS NULL
-				ORDER BY prio LIMIT 1
-			)
-			SELECT i.id, i.code, i.name, i.item_type, i.status, coalesce(hit.barcode, ''), u.id, u.code, coalesce(iu.factor, 1), bu.code,
-				coalesce(iu.sale_price, i.sale_price * coalesce(iu.factor, 1)), i.min_price, t.warehouse_id,
-				coalesce((SELECT sum(sb.qty) FROM inventory.stock_balances sb
-				          WHERE sb.company_id = $1 AND sb.item_id = i.id AND sb.warehouse_id = t.warehouse_id AND sb.state = 'available'), 0)
-			FROM hit
-			JOIN inventory.items i ON i.id = hit.item_id
-			JOIN pos.terminals t ON t.id = $3 AND t.company_id = $1
-			JOIN inventory.uoms bu ON bu.id = i.base_uom_id
-			JOIN inventory.uoms u ON u.id = coalesce(hit.uom_id, i.base_uom_id)
-			LEFT JOIN inventory.item_uoms iu ON iu.item_id = i.id AND iu.uom_id = hit.uom_id`,
-			id.CompanyID, code, terminalID).
-			Scan(&out.ItemID, &out.Code, &out.Name, &out.ItemType, &out.Status, &out.Barcode, &out.UomID, &out.UomCode, &out.Factor,
-				&out.BaseUomCode, &out.Price, &minPrice, &warehouseID, &out.Stock)
-		if err == pgx.ErrNoRows {
-			return apperr.NotFound("item with this barcode")
+		out, err = lookupTx(ctx, tx, id.CompanyID, terminalID, code, nil)
+		if err == nil {
+			out.Qty = dec.I(1)
+			out.Source = "barcode"
+			if out.Barcode == "" {
+				out.Source = "code"
+			}
+			return nil
 		}
-		if err != nil {
+		if apperr.Code(err) != "not_found" {
 			return err
 		}
-		if minPrice != nil {
-			out.MinPrice = *minPrice
-		}
-		out.Price = dec.Cost(out.Price)
-		if out.ItemType == "combo" {
-			if out.Stock, err = mfg.ComboAvailable(ctx, tx, id.CompanyID, out.ItemID, warehouseID); err != nil {
-				return err
-			}
-		}
-		return nil
+		return s.lookupScale(ctx, tx, id.CompanyID, terminalID, code, &out)
 	})
 	return out, err
+}
+
+// lookupScale decodes a weighing-scale label.
+func (s *Service) lookupScale(ctx context.Context, tx pgx.Tx, companyID, terminalID uuid.UUID, code string, out *LookupResult) error {
+	notFound := apperr.NotFound("item with this barcode")
+	formats, err := inventory.ListScaleFormats(ctx, tx, companyID)
+	if err != nil {
+		return err
+	}
+	p, ok, err := inventory.ParseScaleBarcode(formats, code)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return notFound
+	}
+	trimmed := strings.TrimLeft(p.ItemCode, "0")
+	var itemID uuid.UUID
+	err = tx.QueryRow(ctx, `
+		SELECT i.id FROM inventory.items i
+		WHERE i.company_id = $1 AND i.deleted_at IS NULL
+		  AND (i.code IN ($2, $3) OR EXISTS (SELECT 1 FROM inventory.item_barcodes b WHERE b.item_id = i.id AND b.company_id = $1 AND b.barcode IN ($2, $3)))
+		ORDER BY i.created_at, i.id LIMIT 1`, companyID, p.ItemCode, trimmed).Scan(&itemID)
+	if err == pgx.ErrNoRows {
+		return apperr.NotFound("item with scale code " + p.ItemCode)
+	}
+	if err != nil {
+		return err
+	}
+	r, err := lookupTx(ctx, tx, companyID, terminalID, "", &itemID)
+	if err != nil {
+		return err
+	}
+	r.Barcode, r.Source = code, "scale"
+	if p.Format.ValueKind == "weight" {
+		r.Qty = dec.Qty(p.Value)
+	} else {
+		amount := dec.Money(p.Value)
+		r.Amount = &amount
+		r.Qty = dec.I(1)
+		if r.Price.IsPositive() {
+			r.Qty = dec.Qty(dec.Div(amount, r.Price))
+		}
+	}
+	*out = r
+	return nil
+}
+
+// lookupTx runs lookupSQL for a code or an item id. A miss is apperr.NotFound.
+func lookupTx(ctx context.Context, tx pgx.Tx, companyID, terminalID uuid.UUID, code string, itemID *uuid.UUID) (LookupResult, error) {
+	var out LookupResult
+	var warehouseID uuid.UUID
+	var minPrice *dec.Decimal
+	err := tx.QueryRow(ctx, lookupSQL, companyID, code, terminalID, itemID).
+		Scan(&out.ItemID, &out.Code, &out.Name, &out.ItemType, &out.Status, &out.Barcode, &out.UomID, &out.UomCode, &out.Factor,
+			&out.BaseUomCode, &out.Price, &minPrice, &warehouseID, &out.Stock)
+	if err == pgx.ErrNoRows {
+		return out, apperr.NotFound("item with this barcode")
+	}
+	if err != nil {
+		return out, err
+	}
+	if minPrice != nil {
+		out.MinPrice = *minPrice
+	}
+	out.Price = dec.Cost(out.Price)
+	if out.ItemType == "combo" {
+		if out.Stock, err = mfg.ComboAvailable(ctx, tx, companyID, out.ItemID, warehouseID); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
 }
 
 // ---------------------------------------------------------------------------------------------

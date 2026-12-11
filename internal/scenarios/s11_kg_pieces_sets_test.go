@@ -94,15 +94,18 @@ func TestS11KgPiecesSets(t *testing.T) {
 		w.eq(x.name+" value", f.StockValue(x.it.ID), x.val)
 	}
 
+	// The sales below go through the POS (pos.Sell).
+	reg := w.openRegister(3)
+
 	// Sale A: 10 sets @ 300.
-	a := w.sale(sales.SaleInput{Kind: "pos", Date: testkit.Day(3), Lines: []sales.SaleLine{{ItemID: set.ID, Qty: d("10"), UnitPrice: pd("300")}}, Payments: cashInFull()})
+	a := reg.sale(3, []sales.SaleLine{{ItemID: set.ID, Qty: d("10"), UnitPrice: pd("300")}}, cashInFull())
 	w.eq("A revenue", a.Total, "3000")
 	w.eq("A cost", a.CostTotal, "1650")
 	w.eq("A profit", a.Profit, "1350")
 	w.eq("A weight", a.Lines[0].Qty2, "1000")
 	// Sale B: 25 sets, scale reads 2.530 kg @ 3,000 per kg.
-	b := w.sale(sales.SaleInput{Kind: "pos", Date: testkit.Day(3), Lines: []sales.SaleLine{{ItemID: set.ID, Qty: d("25"), PriceBasis: "qty2", PriceUom: "kg",
-		Qty2: d("2.530"), UnitPrice: pd("3000")}}, Payments: cashInFull()})
+	b := reg.sale(3, []sales.SaleLine{{ItemID: set.ID, Qty: d("25"), PriceBasis: "qty2", PriceUom: "kg",
+		Qty2: d("2.530"), UnitPrice: pd("3000")}}, cashInFull())
 	w.eq("B revenue", b.Total, "7590")
 	w.eq("B cost", b.CostTotal, "4125")
 	w.eq("B profit", b.Profit, "3465")
@@ -112,7 +115,7 @@ func TestS11KgPiecesSets(t *testing.T) {
 	w.eq("weight variance diff", w.scalar(`SELECT diff_qty2 FROM inventory.weight_variances WHERE source_id = $1`, b.ID), "30")
 	w.eq("weight variance value", w.scalar(`SELECT value FROM inventory.weight_variances WHERE source_id = $1`, b.ID), "0")
 	// Sale C: Rings 1.5 kg @ 4,000.
-	c := w.sale(sales.SaleInput{Kind: "pos", Date: testkit.Day(3), Lines: []sales.SaleLine{{ItemID: rings.ID, Qty: d("1.5"), Uom: "kg", UnitPrice: pd("4000")}}, Payments: cashInFull()})
+	c := reg.sale(3, []sales.SaleLine{{ItemID: rings.ID, Qty: d("1.5"), Uom: "kg", UnitPrice: pd("4000")}}, cashInFull())
 	w.eq("C revenue", c.Total, "6000")
 	w.eq("C cost", c.CostTotal, "3000")
 	w.eq("C profit", c.Profit, "3000")

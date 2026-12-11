@@ -38,8 +38,9 @@ func TestS04VirtualCombo(t *testing.T) {
 	})
 	w.eq("combos available", avail, "50")
 
-	// Step 2: POS, "Tea + Biscuit" × 1 @ 70, cash.
-	s := w.sale(sales.SaleInput{Kind: "pos", Date: testkit.Day(2), Lines: []sales.SaleLine{{ItemID: combo.ID, Qty: d("1"), UnitPrice: pd("70")}}, Payments: cash("70")})
+	// Step 2: POS (pos.Sell), "Tea + Biscuit" × 1 @ 70, cash.
+	reg := w.openRegister(2)
+	s := reg.sale(2, []sales.SaleLine{{ItemID: combo.ID, Qty: d("1"), UnitPrice: pd("70")}}, cash("70"))
 	w.eq("sale total", s.Total, "70")
 	w.eq("line cost", s.Lines[0].CostTotal, "50")
 	w.eq("line profit", s.Lines[0].Profit, "20")

@@ -91,14 +91,14 @@ var specialPermissions = []string{
 	"sales.credit.sell_on_credit", "sales.credit.override_limit", "sales.return.without_invoice", "sales.bad_debt.write_off",
 	"pos.shift.open", "pos.shift.close", "pos.shift.close_other", "pos.sale.void", "pos.sale.refund", "pos.drawer.open",
 	"pos.report.x", "pos.report.z", "pos.override.grant", "pos.cash.move", "pos.register.manage", "pos.return.create",
-	"pos.discount.override", "pos.shift.approve_variance", // checked by the POS module in Go code
+	"pos.discount.override", "pos.shift.approve_variance", "pos.catalog.sync", // checked by the POS module in Go code
 	"mfg.assembly.edit_recipe_on_run", "mfg.work_order.release", "mfg.work_order.close", "mfg.mrp.run", "mfg.costing.view",
 	"acct.journal.post_manual", "acct.journal.reverse", "acct.payment.allocate", "acct.period.post_closed", "acct.year.close", "acct.fx.revalue",
 	"hr.attendance.edit_manual", "hr.attendance.lock", "hr.employee.view_sensitive",
 	"payroll.salary.view", "payroll.run.compute", "payroll.run.pay", "payroll.run.override_sod",
 	"reports.exec.view", "reports.inventory.view", "reports.wms.view", "reports.purchase.view", "reports.sales.view",
 	"reports.pos.view", "reports.mfg.view", "reports.acct.view", "reports.hr.view", "reports.audit.view",
-	"reports.credit.view", "reports.profit.view", "reports.export", "reports.schedule",
+	"reports.credit.view", "reports.profit.view", "reports.export", "reports.schedule", "reports.view.share", "reports.consolidated.view",
 	"audit.log.view",
 }
 
