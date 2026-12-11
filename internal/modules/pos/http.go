@@ -104,6 +104,17 @@ func (s *Service) Routes() chi.Router {
 		}
 		return out, err
 	}))
+	r.With(anySync).Get("/customers", get(func(r *http.Request) (any, error) {
+		limit, err := httpx.Limit(r, 500, 2000)
+		if err != nil {
+			return nil, err
+		}
+		var cur CustomerCursor
+		if _, err := httpx.DecodeCursor(r, &cur); err != nil {
+			return nil, err
+		}
+		return s.Customers(r.Context(), cur, limit)
+	}))
 
 	// Shifts.
 	r.With(auth.Require(PermShiftOpen)).Post("/shifts", post(http.StatusCreated, func(r *http.Request, in OpenShiftInput) (any, error) {

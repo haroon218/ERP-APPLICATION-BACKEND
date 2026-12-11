@@ -26125,6 +26125,40 @@
           }
         }
       }
+    },
+    "/api/v1/pos/customers": {
+      "get": {
+        "tags": [
+          "pos"
+        ],
+        "summary": "Customer delta feed for offline registers (keyset by change)",
+        "operationId": "getPosCustomers",
+        "description": "An empty cursor starts a full pass; removed lists parties that are no longer customers.\n\nPermission: pos.catalog.sync, pos.sale.create or pos.register.manage.",
+        "x-permission": "pos.catalog.sync, pos.sale.create or pos.register.manage",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.CustomerPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -36476,6 +36510,32 @@
           }
         }
       },
+      "pos.CustomerPage": {
+        "type": "object",
+        "properties": {
+          "full": {
+            "type": "boolean"
+          },
+          "customers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/pos.FeedCustomer"
+            }
+          },
+          "removed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          },
+          "next_cursor": {
+            "type": "string"
+          },
+          "has_more": {
+            "type": "boolean"
+          }
+        }
+      },
       "pos.Denomination": {
         "type": "object",
         "properties": {
@@ -36578,6 +36638,72 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "pos.FeedCustomer": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "whatsapp": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tax_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "price_list_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "credit_limit": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "credit_days": {
+            "type": "integer"
+          },
+          "credit_policy": {
+            "type": "string"
+          },
+          "balance": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "loyalty_points": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "loyalty_value": {
+            "$ref": "#/components/schemas/Decimal"
           }
         }
       },
