@@ -216,3 +216,19 @@ func moreRouteGroups() []group {
 			}},
 	}
 }
+
+// extraRouteGroups lets each area declare its routes in its own file (spec_routes_<area>_test.go)
+// without editing this one or routeGroups:
+//
+//	func init() { extraRouteGroups = append(extraRouteGroups, posRouteGroups) }
+//
+// Files initialise in name order, so the spec stays deterministic.
+var extraRouteGroups []func() []group
+
+func allMoreRouteGroups() []group {
+	out := moreRouteGroups()
+	for _, f := range extraRouteGroups {
+		out = append(out, f()...)
+	}
+	return out
+}

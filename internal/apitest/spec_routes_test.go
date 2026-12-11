@@ -910,7 +910,7 @@ func routeGroups() []group {
 		{tag: "reports", prefix: "/api/v1/dashboards", sec: secCompany, ops: []op{
 			{m: "GET", p: "/owner", sum: "Owner dashboard (the path the web app calls; same as /reports/dashboards/owner)", perm: reports.PermExec, q: dateRange, out: reports.OwnerDashboard{}},
 		}},
-	}, moreRouteGroups()...)
+	}, allMoreRouteGroups()...)
 }
 
 // Query parameters shared by the report routes.
