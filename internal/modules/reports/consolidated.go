@@ -370,7 +370,7 @@ func (s *Service) ConsolidatedFinancials(ctx context.Context, p Params) (Consoli
 
 func balanceCheck(name, what string, a, b dec.Decimal) Check {
 	diff := a.Sub(b)
-	c := Check{Name: name, OK: diff.IsZero(), Report: a, Ledger: b, Difference: diff, Message: what + "."}
+	c := Check{Name: name, OK: diff.IsZero(), Actual: a, Expected: b, Difference: diff, Message: what + "."}
 	if !c.OK {
 		c.Message = what + " fails by " + diff.String() + ". Run the invariant checks before relying on this report."
 	}

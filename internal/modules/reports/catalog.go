@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/csv"
 	"io"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -34,8 +35,10 @@ type listReport struct {
 	// HeaderFor, when set, names the columns from the parameters (columns that depend on a filter,
 	// such as the age buckets of inventory.stock_aging).
 	HeaderFor func(Params) []string
-	json      func(ctx context.Context, s *Service, p Params, pg PageReq) (any, error)
-	csv       func(ctx context.Context, s *Service, p Params, pg PageReq) ([][]string, string, error)
+	// row is the Go type of the report's rows (the drill definitions name its JSON fields).
+	row  reflect.Type
+	json func(ctx context.Context, s *Service, p Params, pg PageReq) (any, error)
+	csv  func(ctx context.Context, s *Service, p Params, pg PageReq) ([][]string, string, error)
 }
 
 func (r *listReport) header(p Params) []string {
@@ -48,6 +51,7 @@ func (r *listReport) header(p Params) []string {
 var catalog = map[string]*listReport{}
 
 func register[T any](r listReport, page func(context.Context, *Service, Params, PageReq) (Page[T], error), cells func(T) []string) {
+	r.row = reflect.TypeOf((*T)(nil)).Elem()
 	r.json = func(ctx context.Context, s *Service, p Params, pg PageReq) (any, error) { return page(ctx, s, p, pg) }
 	r.csv = func(ctx context.Context, s *Service, p Params, pg PageReq) ([][]string, string, error) {
 		res, err := page(ctx, s, p, pg)
@@ -63,21 +67,30 @@ func register[T any](r listReport, page func(context.Context, *Service, Params, 
 	catalog[r.ID] = &r
 }
 
-// ReportInfo describes a report of the catalog.
+// ReportInfo describes a report of the catalog with its definition (doc 13 §1.3): the filters it
+// reads, the other reports that group the same figures differently, where its rows drill to and
+// the reconciliation checks it answers (engine_meta.go).
 type ReportInfo struct {
 	ID         string   `json:"id"`
 	Title      string   `json:"title"`
 	Permission string   `json:"permission"`
 	Columns    []string `json:"columns"`
 	Path       string   `json:"path,omitempty"`
+	Group      string   `json:"group"`
+	Filters    []Filter `json:"filters"`
+	// Groupings are the reports a "group by" choice switches to.
+	Groupings []Grouping `json:"groupings,omitempty"`
+	DrillDown *DrillDown `json:"drill_down,omitempty"`
+	// Checks names the reconciliation checks the first page carries (Page.Checks).
+	Checks []string `json:"checks,omitempty"`
 }
 
-// Catalog lists the list reports the caller may run, by id.
+// Catalog lists the list reports the caller may run, by id, with their definitions.
 func Catalog(ctx context.Context) []ReportInfo {
 	out := []ReportInfo{}
 	for _, r := range catalog {
 		if can(ctx, r.Permission) {
-			out = append(out, ReportInfo{ID: r.ID, Title: r.Title, Permission: r.Permission, Columns: r.Header, Path: r.Path})
+			out = append(out, r.info())
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
@@ -92,7 +105,9 @@ func lookup(id string) (*listReport, error) {
 	return r, nil
 }
 
-// RunPage runs one page of a catalog report, checking its permission.
+// RunPage runs one page of a catalog report, checking its permission. The page carries each
+// row's drill target (Page.Drill) and, on the first page, the report's reconciliation checks
+// (Page.Checks); see engine_run.go.
 func (s *Service) RunPage(ctx context.Context, id string, p Params, pg PageReq) (any, error) {
 	r, err := lookup(id)
 	if err != nil {
@@ -101,7 +116,14 @@ func (s *Service) RunPage(ctx context.Context, id string, p Params, pg PageReq) 
 	if !can(ctx, r.Permission) {
 		return nil, apperr.Forbidden("forbidden", "You do not have permission %s.", r.Permission)
 	}
-	return r.json(ctx, s, p, pg)
+	out, err := r.json(ctx, s, p, pg)
+	if err != nil {
+		return nil, err
+	}
+	if d, ok := out.(decorator); ok {
+		return d.decorate(ctx, s, r.ID, p, pg.first())
+	}
+	return out, nil
 }
 
 const exportPage = 1000

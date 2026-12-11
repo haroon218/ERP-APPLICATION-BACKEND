@@ -78,6 +78,9 @@ func (s *Service) Routes() chi.Router {
 	// Saved views and consolidated (multi-company) reports.
 	s.mountViews(r)
 	s.mountConsolidated(r)
+
+	// One report's definition (filters, groupings, drill-down, checks). Static paths above win.
+	r.Get("/{report}", s.handleDefinition)
 	return r
 }
 
