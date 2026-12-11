@@ -140,7 +140,7 @@ func (s *Service) createReturnWithoutInvoiceTx(ctx context.Context, tx pgx.Tx, i
 		method = "credit_note"
 	}
 	switch method {
-	case "cash", "bank":
+	case "cash", "bank", RefundStoreCredit, RefundExchange:
 	case "credit_note":
 		if in.CustomerID == uuid.Nil {
 			return out, apperr.Validation("customer_required", "a credit note needs a customer")
@@ -328,7 +328,7 @@ func (s *Service) createReturnWithoutInvoiceTx(ctx context.Context, tx pgx.Tx, i
 			jl = append(jl, acct.Cr(acct.RoleAR, total).WithParty(in.CustomerID))
 		} else {
 			refund = total
-			role, err := acct.MethodRole(method)
+			role, err := refundRole(method)
 			if err != nil {
 				return out, err
 			}

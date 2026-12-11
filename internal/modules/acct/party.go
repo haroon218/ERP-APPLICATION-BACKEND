@@ -183,6 +183,10 @@ type PaymentInput struct {
 	// SourceType/SourceID link a payment taken on another document (a sale or a purchase).
 	SourceType string
 	SourceID   uuid.UUID
+	// Role, set by posting code only, is the account role that takes the money instead of the
+	// method's: a POS receipt paid from stored value (gift card, store credit, points) debits the
+	// stored value liability, an exchange the POS clearing account (ADR-0020).
+	Role string
 }
 
 // PaymentResult is what a posted payment did.
@@ -244,11 +248,15 @@ func PostPayment(ctx context.Context, tx pgx.Tx, in PaymentInput) (PaymentResult
 	default:
 		return out, apperr.Validation("bad_payment", "unsupported payment: direction %q, purpose %q", in.Direction, in.Purpose)
 	}
-	moneyRole, err := MethodRole(in.Method)
-	if err != nil {
-		return out, err
+	moneyRole := in.Role
+	if moneyRole == "" {
+		var err error
+		if moneyRole, err = MethodRole(in.Method); err != nil {
+			return out, err
+		}
 	}
 	var moneyAccount uuid.UUID
+	var err error
 	if in.AccountID != uuid.Nil {
 		if err := checkMoneyAccount(ctx, tx, in.CompanyID, in.AccountID); err != nil {
 			return out, err

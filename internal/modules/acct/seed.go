@@ -55,6 +55,15 @@ const (
 	// RoleOverheadAbsorbed is credited with machine and overhead costs that routings charge to work
 	// orders. It sits in COGS with a credit balance, so absorbed overhead offsets the real expenses.
 	RoleOverheadAbsorbed = "overhead_absorbed"
+	// RoleStoredValue holds what the shop owes for gift cards, store-credit vouchers and loyalty
+	// points (docs/04 §17.1: gift_card_liability and loyalty_liability are this role).
+	RoleStoredValue = "stored_value_liability"
+	// RolePOSClearing carries POS amounts between the moment they happen and the document that
+	// settles them: the revenue of a shift summarised at close (posting mode shift_close) and the
+	// credit of a return used in an exchange (ADR-0020). It is zero once the shift is closed.
+	RolePOSClearing = "pos_clearing"
+	// RoleLoyaltyExpense is the cost of the loyalty points customers earn.
+	RoleLoyaltyExpense = "loyalty_expense"
 )
 
 type seedAccount struct {
@@ -68,6 +77,7 @@ var defaultChart = []seedAccount{
 	{"1110", "Petty Cash", "asset", "cash", "", false},
 	{"1200", "Bank Account", "asset", "bank", RoleBank, false},
 	{"1210", "Card and Wallet Clearing", "asset", "bank", RoleCardClearing, false},
+	{"1240", "POS Sales Clearing", "asset", "other", RolePOSClearing, false},
 	{"1300", "Accounts Receivable", "asset", "receivable", RoleAR, true},
 	{"1310", "Loans Receivable", "asset", "receivable", RoleLoansReceivable, true},
 	{"1320", "Vendor Advances", "asset", "other", RoleVendorAdvances, false},
@@ -89,7 +99,7 @@ var defaultChart = []seedAccount{
 	{"2250", "Commission Payable", "liability", "other", "commission_payable", false},
 	{"2300", "Sales Tax Payable", "liability", "tax", RoleTaxPayable, false},
 	{"2310", "Withholding Tax Payable", "liability", "tax", "wht_payable", false},
-	{"2400", "Gift Cards and Store Credit", "liability", "other", "stored_value_liability", false},
+	{"2400", "Gift Cards and Store Credit", "liability", "other", RoleStoredValue, false},
 	{"3100", "Owner's Capital", "equity", "capital", "", false},
 	{"3200", "Opening Balance Equity", "equity", "capital", RoleOpeningEquity, false},
 	{"3300", "Retained Earnings", "equity", "retained", RoleRetainedEarnings, false},
@@ -121,6 +131,7 @@ var defaultChart = []seedAccount{
 	{"6330", "Depreciation", "expense", "operating", "depreciation_expense", false},
 	{"6340", "Exchange Loss", "expense", "operating", "fx_loss", false},
 	{"6350", "Bank Charges", "expense", "operating", "bank_charges", false},
+	{"6390", "Loyalty Points Expense", "expense", "operating", RoleLoyaltyExpense, false},
 	{"6900", "Miscellaneous Expense", "expense", "operating", "", false},
 }
 
