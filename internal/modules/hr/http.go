@@ -183,6 +183,23 @@ func (s *Service) Routes() chi.Router {
 	}) (any, error) {
 		return nil, s.SetRoster(r.Context(), companyOf(r), in.Entries)
 	}))
+	r.With(auth.RequireAny(PermRosterView, PermRosterEdit)).Get("/rosters", page(5000, 20000, func(r *http.Request, cur dayCursor, limit int) ([]RosterRow, error) {
+		q := RosterQuery{CompanyID: companyOf(r), AfterDate: cur.Date, AfterEmp: cur.Emp, Limit: limit}
+		var err error
+		if q.From, err = queryDate(r, "from"); err != nil {
+			return nil, err
+		}
+		if q.To, err = queryDate(r, "to"); err != nil {
+			return nil, err
+		}
+		if q.EmployeeID, err = httpx.QueryUUID(r, "employee_id"); err != nil {
+			return nil, err
+		}
+		return s.ListRoster(r.Context(), q)
+	}, func(x RosterRow) dayCursor {
+		d, _ := time.Parse("2006-01-02", x.WorkDate)
+		return dayCursor{Date: d, Emp: x.EmployeeID}
+	}))
 	need(PermRosterEdit).Post("/rosters/rotation", post(http.StatusOK, func(r *http.Request, in RotationInput) (any, error) {
 		in.CompanyID = companyOf(r)
 		n, err := s.GenerateRotation(r.Context(), in)
