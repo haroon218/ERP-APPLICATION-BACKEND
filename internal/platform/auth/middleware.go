@@ -14,6 +14,14 @@ import (
 
 type scopeKey struct{}
 
+type sessionKey struct{}
+
+// SessionFrom returns how the caller signed in (zero value outside an authenticated request).
+func SessionFrom(ctx context.Context) Session {
+	s, _ := ctx.Value(sessionKey{}).(Session)
+	return s
+}
+
 // ScopeFrom returns the branch/warehouse scope of the caller. Trusted in-process callers
 // (no HTTP request) get an unrestricted scope.
 func ScopeFrom(ctx context.Context) Scope {
@@ -42,7 +50,7 @@ func (s *Service) Authenticate(next http.Handler) http.Handler {
 			httpx.Error(w, r, apperr.Unauthorized("Send the access token in the Authorization header."))
 			return
 		}
-		tenantID, userID, err := s.ParseAccess(strings.TrimSpace(h[7:]))
+		tenantID, userID, sess, err := s.parseAccess(strings.TrimSpace(h[7:]))
 		if err != nil {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="erp", error="invalid_token"`)
 			httpx.Error(w, r, err)
@@ -73,6 +81,7 @@ func (s *Service) Authenticate(next http.Handler) http.Handler {
 			TenantID: tenantID, CompanyID: companyID, UserID: userID, Permissions: az.Permissions,
 		})
 		ctx = WithScope(ctx, az.Scope)
+		ctx = context.WithValue(ctx, sessionKey{}, sess)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }

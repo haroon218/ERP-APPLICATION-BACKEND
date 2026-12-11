@@ -18,6 +18,7 @@ import (
 	"github.com/erp/erp/internal/platform/db"
 	"github.com/erp/erp/internal/platform/events"
 	"github.com/erp/erp/internal/platform/httpx"
+	"github.com/erp/erp/internal/platform/storage"
 	"github.com/erp/erp/internal/wiring"
 )
 
@@ -64,6 +65,10 @@ func run(log *slog.Logger) error {
 		return err
 	}
 	deps := httpx.Deps{Pool: pool, Log: log, Cache: c, Bus: bus}
+	files, err := storage.NewLocal(cfg.FilesDir)
+	if err != nil {
+		return err
+	}
 
 	dispatcherDone := make(chan struct{})
 	go func() {
@@ -76,6 +81,7 @@ func run(log *slog.Logger) error {
 		Handler: server.New(server.Options{
 			Deps: deps, Auth: authSvc, PlatformToken: cfg.PlatformToken, AllowedOrigins: cfg.AllowedOrigins,
 			TrustProxy: os.Getenv("ERP_TRUST_PROXY") == "true",
+			Files:      files, MaxUploadBytes: cfg.UploadMaxBytes,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,

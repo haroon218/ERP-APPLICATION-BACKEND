@@ -19,6 +19,9 @@ type Handlers struct {
 	// LoginLimiter throttles login attempts per client address and per account.
 	LoginLimiter *httpx.RateLimiter
 	TrustProxy   bool
+	// PlatformToken is the static bootstrap credential for platform endpoints (ERP_PLATFORM_TOKEN);
+	// empty disables it, leaving operator sign-in as the only way in.
+	PlatformToken string
 }
 
 // MountPublic registers the endpoints that need no access token.
@@ -26,11 +29,13 @@ func (h *Handlers) MountPublic(r chi.Router) {
 	r.Post("/auth/login", h.login)
 	r.Post("/auth/refresh", h.refresh)
 	r.Post("/auth/logout", h.logout)
+	h.mountMFAPublic(r)
 }
 
 // MountAuthenticated registers the endpoints that need an access token.
 func (h *Handlers) MountAuthenticated(r chi.Router) {
 	r.Get("/auth/me", h.me)
+	h.mountSecurity(r)
 }
 
 type loginRequest struct {
@@ -58,6 +63,7 @@ func (h *Handlers) login(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, r, err)
 		return
 	}
+	// 200 either way: with tokens, or with mfa_required and an MFA token for the second step.
 	w.Header().Set("Cache-Control", "no-store")
 	httpx.JSON(w, http.StatusOK, t)
 }

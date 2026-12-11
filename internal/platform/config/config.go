@@ -26,6 +26,10 @@ type Config struct {
 	AllowedOrigins []string
 	Env            string
 	OutboxInterval time.Duration
+	// FilesDir is where attachments are kept on the local disk (ERP_FILES_DIR), outside any web root.
+	FilesDir string
+	// UploadMaxBytes limits one uploaded file (ERP_UPLOAD_MAX_MB, default 20).
+	UploadMaxBytes int64
 }
 
 // Embedded reports whether the process should start its own PostgreSQL.
@@ -47,6 +51,11 @@ func Load() (Config, error) {
 		PlatformToken:  os.Getenv("ERP_PLATFORM_TOKEN"),
 		Env:            env("ERP_ENV", "development"),
 		OutboxInterval: envDur("ERP_OUTBOX_INTERVAL", 2*time.Second),
+		FilesDir:       env("ERP_FILES_DIR", ".data/files"),
+		UploadMaxBytes: int64(envInt("ERP_UPLOAD_MAX_MB", 20)) << 20,
+	}
+	if c.UploadMaxBytes <= 0 || c.UploadMaxBytes > 1<<30 {
+		return c, errors.New("config: ERP_UPLOAD_MAX_MB must be between 1 and 1024")
 	}
 	for _, o := range strings.Split(env("ERP_ALLOWED_ORIGINS", "http://localhost:4200"), ",") {
 		if o = strings.TrimSpace(o); o != "" {

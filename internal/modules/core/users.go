@@ -226,6 +226,9 @@ func (s *Service) ResetPassword(ctx context.Context, id uuid.UUID, password stri
 	}
 	return tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		who, _ := tenancy.From(ctx)
+		if err := ensureCanManage(ctx, tx, id, true); err != nil {
+			return err
+		}
 		tag, err := tx.Exec(ctx, `UPDATE core.users SET password_hash = $2, updated_at = now(), updated_by = $3, version = version + 1
 			WHERE id = $1 AND deleted_at IS NULL`, id, hash, who.UserID)
 		if err != nil {
@@ -442,7 +445,9 @@ type Role struct {
 	Name        string    `json:"name"`
 	IsSystem    bool      `json:"is_system"`
 	Permissions []string  `json:"permissions"`
-	Version     int       `json:"version"`
+	// RequireMFA is set by PUT /security/mfa-policy; holders must use two-factor sign-in.
+	RequireMFA bool `json:"require_mfa"`
+	Version    int  `json:"version"`
 }
 
 // RoleInput creates or updates a role.
@@ -485,7 +490,7 @@ func (s *Service) ListRoles(ctx context.Context) ([]Role, error) {
 	out := []Role{}
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			SELECT r.id, r.code, r.name, r.is_system, r.version,
+			SELECT r.id, r.code, r.name, r.is_system, r.require_mfa, r.version,
 			       coalesce(array_agg(rp.permission ORDER BY rp.permission) FILTER (WHERE rp.permission IS NOT NULL), '{}')
 			FROM core.roles r LEFT JOIN core.role_permissions rp ON rp.role_id = r.id
 			GROUP BY r.id ORDER BY r.is_system DESC, r.name`)
@@ -495,7 +500,7 @@ func (s *Service) ListRoles(ctx context.Context) ([]Role, error) {
 		defer rows.Close()
 		for rows.Next() {
 			var r Role
-			if err := rows.Scan(&r.ID, &r.Code, &r.Name, &r.IsSystem, &r.Version, &r.Permissions); err != nil {
+			if err := rows.Scan(&r.ID, &r.Code, &r.Name, &r.IsSystem, &r.RequireMFA, &r.Version, &r.Permissions); err != nil {
 				return err
 			}
 			out = append(out, r)

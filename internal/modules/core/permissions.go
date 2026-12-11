@@ -40,6 +40,8 @@ const (
 	PermFiscalPeriodReopen     = "core.fiscal_period.reopen"
 	PermCustomerSetCreditLimit = "core.customer.set_credit_limit"
 	PermSettingsManage         = "core.settings.manage"
+	PermJobRunView             = "core.job_run.view"
+	PermAttachmentDelete       = "core.attachment.delete"
 
 	PermInventoryCostView        = "inventory.cost.view"
 	PermInventoryItemEditPrice   = "inventory.item.edit_price"
@@ -80,7 +82,7 @@ var resources = map[string][]string{
 
 var specialPermissions = []string{
 	"core.fiscal_period.close", "core.fiscal_period.reopen", "core.user.reset_password", "core.customer.set_credit_limit",
-	"core.settings.manage", "core.attachment.delete",
+	"core.settings.manage", "core.attachment.delete", "core.job_run.view",
 	"inventory.cost.view", "inventory.item.edit_price", "inventory.adjustment.write_off", "inventory.stock.allow_negative",
 	"inventory.opening.post", "inventory.transfer.receive",
 	"wms.task.assign", "wms.task.execute", "wms.count.approve_variance", "wms.count.freeze", "wms.qc.decide",
@@ -89,6 +91,7 @@ var specialPermissions = []string{
 	"sales.credit.sell_on_credit", "sales.credit.override_limit", "sales.return.without_invoice", "sales.bad_debt.write_off",
 	"pos.shift.open", "pos.shift.close", "pos.shift.close_other", "pos.sale.void", "pos.sale.refund", "pos.drawer.open",
 	"pos.report.x", "pos.report.z", "pos.override.grant", "pos.cash.move", "pos.register.manage", "pos.return.create",
+	"pos.discount.override", "pos.shift.approve_variance", // checked by the POS module in Go code
 	"mfg.assembly.edit_recipe_on_run", "mfg.work_order.release", "mfg.work_order.close", "mfg.mrp.run", "mfg.costing.view",
 	"acct.journal.post_manual", "acct.journal.reverse", "acct.payment.allocate", "acct.period.post_closed", "acct.year.close", "acct.fx.revalue",
 	"hr.attendance.edit_manual", "hr.attendance.lock", "hr.employee.view_sensitive",

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -54,11 +55,15 @@ func (r *recorder) Write(b []byte) (int, error) {
 //   - same key while the first request is still running: 409 request_in_progress.
 //
 // Responses with status 5xx are not stored, so the client can retry them.
+//
+// File uploads (multipart/form-data) pass through without idempotency: their bodies are larger than
+// MaxBodyBytes and are streamed to storage, not buffered.
 func Idempotency(pool *pgxpool.Pool) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			key := r.Header.Get("Idempotency-Key")
-			if r.Method != http.MethodPost || key == "" {
+			if r.Method != http.MethodPost || key == "" ||
+				strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "multipart/form-data") {
 				next.ServeHTTP(w, r)
 				return
 			}

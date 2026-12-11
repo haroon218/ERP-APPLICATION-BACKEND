@@ -26,6 +26,14 @@ const (
 	lockoutFor       = 15 * time.Minute
 	// authzTTL is how long a user's effective permissions are cached.
 	authzTTL = 30 * time.Second
+	// mfaTokenTTL is how long a login may wait for its second factor.
+	mfaTokenTTL = 5 * time.Minute
+)
+
+// Authentication methods recorded in the amr claim (RFC 8176).
+const (
+	AMRPassword = "pwd"
+	AMROTP      = "otp"
 )
 
 // Service issues and verifies tokens.
@@ -36,6 +44,10 @@ type Service struct {
 	RefreshTTL time.Duration
 	Cache      cache.Cache
 	Now        func() time.Time
+	// Keys encrypt TOTP secrets at rest (ERP_MFA_KEYS).
+	Keys *Keyring
+	// MFAIssuer is the name authenticator apps show next to the code.
+	MFAIssuer string
 }
 
 // NewService returns a Service. secret must be at least 32 bytes.
@@ -46,7 +58,12 @@ func NewService(pool *pgxpool.Pool, secret []byte, accessTTL, refreshTTL time.Du
 	if c == nil {
 		c = cache.NewMemory(0)
 	}
-	return &Service{Pool: pool, Secret: secret, AccessTTL: accessTTL, RefreshTTL: refreshTTL, Cache: c, Now: time.Now}, nil
+	keys, err := KeyringFromEnv(secret)
+	if err != nil {
+		return nil, err
+	}
+	return &Service{Pool: pool, Secret: secret, AccessTTL: accessTTL, RefreshTTL: refreshTTL, Cache: c, Now: time.Now,
+		Keys: keys, MFAIssuer: "ERP"}, nil
 }
 
 // Tokens is what a successful login or refresh returns.
@@ -59,7 +76,27 @@ type Tokens struct {
 
 type accessClaims struct {
 	TenantID string `json:"tid"`
+	// SessionID is the refresh-token family the token belongs to.
+	SessionID string `json:"sid,omitempty"`
+	// AMR lists how the user authenticated: "pwd", plus "otp" after a second factor.
+	AMR []string `json:"amr,omitempty"`
 	jwt.RegisteredClaims
+}
+
+// Session describes how the caller of a request signed in.
+type Session struct {
+	ID  uuid.UUID // refresh-token family; uuid.Nil for tokens issued before sessions were recorded
+	AMR []string
+}
+
+// HasOTP reports whether the session passed a second factor.
+func (s Session) HasOTP() bool {
+	for _, m := range s.AMR {
+		if m == AMROTP {
+			return true
+		}
+	}
+	return false
 }
 
 func errInvalidCredentials() error {
@@ -70,10 +107,11 @@ func errInvalidToken() error {
 	return apperr.Unauthorized("The session is not valid or has expired. Sign in again.")
 }
 
-func (s *Service) issueAccess(tenantID, userID uuid.UUID) (string, error) {
+func (s *Service) issueAccess(tenantID, userID, sessionID uuid.UUID, amr []string) (string, error) {
 	now := s.Now()
 	claims := accessClaims{
 		TenantID: tenantID.String(),
+		AMR:      amr,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    issuer,
 			Subject:   userID.String(),
@@ -82,29 +120,43 @@ func (s *Service) issueAccess(tenantID, userID uuid.UUID) (string, error) {
 			ID:        ids.New().String(),
 		},
 	}
+	if sessionID != uuid.Nil {
+		claims.SessionID = sessionID.String()
+	}
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(s.Secret)
 }
 
 // ParseAccess verifies an access token and returns the tenant and user it names.
 func (s *Service) ParseAccess(token string) (tenantID, userID uuid.UUID, err error) {
+	tenantID, userID, _, err = s.parseAccess(token)
+	return tenantID, userID, err
+}
+
+func (s *Service) parseAccess(token string) (tenantID, userID uuid.UUID, sess Session, err error) {
 	var claims accessClaims
 	_, err = jwt.ParseWithClaims(token, &claims, func(*jwt.Token) (any, error) { return s.Secret, nil },
 		jwt.WithValidMethods([]string{"HS256"}), jwt.WithIssuer(issuer), jwt.WithExpirationRequired(),
 		jwt.WithTimeFunc(s.Now))
-	if err != nil {
-		return uuid.Nil, uuid.Nil, errInvalidToken()
+	if err != nil || len(claims.Audience) > 0 { // MFA and platform tokens carry an audience; access tokens do not
+		return uuid.Nil, uuid.Nil, Session{}, errInvalidToken()
 	}
 	tenantID, err1 := uuid.Parse(claims.TenantID)
 	userID, err2 := uuid.Parse(claims.Subject)
 	if err1 != nil || err2 != nil {
-		return uuid.Nil, uuid.Nil, errInvalidToken()
+		return uuid.Nil, uuid.Nil, Session{}, errInvalidToken()
 	}
-	return tenantID, userID, nil
+	sess.AMR = claims.AMR
+	if claims.SessionID != "" {
+		if sess.ID, err = uuid.Parse(claims.SessionID); err != nil {
+			return uuid.Nil, uuid.Nil, Session{}, errInvalidToken()
+		}
+	}
+	return tenantID, userID, sess, nil
 }
 
 // newRefresh creates a refresh token row. The raw token is "<tenant id>.<random>" so that the
 // tenant is known before the row is looked up under Row-Level Security.
-func (s *Service) newRefresh(ctx context.Context, tx pgx.Tx, tenantID, userID, familyID uuid.UUID) (raw string, id uuid.UUID, err error) {
+func (s *Service) newRefresh(ctx context.Context, tx pgx.Tx, tenantID, userID, familyID uuid.UUID, amr []string) (raw string, id uuid.UUID, err error) {
 	secret, err := randomToken(32)
 	if err != nil {
 		return "", uuid.Nil, err
@@ -113,9 +165,9 @@ func (s *Service) newRefresh(ctx context.Context, tx pgx.Tx, tenantID, userID, f
 	id = ids.New()
 	info := audit.RequestInfoFrom(ctx)
 	_, err = tx.Exec(ctx, `
-		INSERT INTO core.refresh_tokens (id, tenant_id, user_id, token_hash, family_id, expires_at, ip, user_agent)
-		VALUES ($1, $2, $3, $4, $5, $6, nullif($7, ''), nullif($8, ''))`,
-		id, tenantID, userID, hashToken(raw), familyID, s.Now().Add(s.RefreshTTL), info.IP, info.UserAgent)
+		INSERT INTO core.refresh_tokens (id, tenant_id, user_id, token_hash, family_id, expires_at, ip, user_agent, amr)
+		VALUES ($1, $2, $3, $4, $5, $6, nullif($7, ''), nullif($8, ''), $9)`,
+		id, tenantID, userID, hashToken(raw), familyID, s.Now().Add(s.RefreshTTL), info.IP, info.UserAgent, amr)
 	return raw, id, err
 }
 
@@ -123,26 +175,68 @@ func (s *Service) tokens(access, refresh string) Tokens {
 	return Tokens{AccessToken: access, RefreshToken: refresh, TokenType: "Bearer", ExpiresIn: int(s.AccessTTL.Seconds())}
 }
 
+// startSession creates a refresh-token family and the first token pair of a successful sign-in.
+func (s *Service) startSession(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, amr []string) (Tokens, error) {
+	family := ids.New()
+	refresh, _, err := s.newRefresh(ctx, tx, tenantID, userID, family, amr)
+	if err != nil {
+		return Tokens{}, err
+	}
+	access, err := s.issueAccess(tenantID, userID, family, amr)
+	if err != nil {
+		return Tokens{}, err
+	}
+	return s.tokens(access, refresh), nil
+}
+
+// LoginResult is the answer to a password sign-in: either tokens, or a request for the second
+// factor (mfa_required) with a short-lived MFA token to send to POST /auth/mfa/verify.
+type LoginResult struct {
+	AccessToken  string `json:"access_token,omitempty"`
+	RefreshToken string `json:"refresh_token,omitempty"`
+	TokenType    string `json:"token_type,omitempty"`
+	ExpiresIn    int    `json:"expires_in,omitempty"`
+
+	MFARequired bool   `json:"mfa_required"`
+	MFAToken    string `json:"mfa_token,omitempty"`
+	// MFAExpiresIn is the lifetime of the MFA token in seconds.
+	MFAExpiresIn int `json:"mfa_expires_in,omitempty"`
+	// EnrollmentRequired means two-factor sign-in is enforced for this user but not yet set up:
+	// call POST /auth/mfa/setup with the MFA token, then verify with a code from the new authenticator.
+	EnrollmentRequired bool `json:"enrollment_required,omitempty"`
+	// Methods are the second factors accepted: "totp", and "recovery_code" once enrolled.
+	Methods []string `json:"methods,omitempty"`
+}
+
+func loginTokens(t Tokens) LoginResult {
+	return LoginResult{AccessToken: t.AccessToken, RefreshToken: t.RefreshToken, TokenType: t.TokenType, ExpiresIn: t.ExpiresIn}
+}
+
 // Login checks tenant slug, email and password. Every attempt against a known tenant is written to
 // audit.login_history. Failures all return the same 401 so callers cannot tell which part was wrong.
-func (s *Service) Login(ctx context.Context, tenantSlug, email, password string) (Tokens, error) {
+//
+// When the user has two-factor sign-in, or it is enforced for them (tenant-wide or by one of their
+// roles), no session is started: the result has mfa_required and an MFA token for the second step.
+// The failure counter is not reset until the second factor passes, so a known password does not
+// buy unlimited guesses at the code.
+func (s *Service) Login(ctx context.Context, tenantSlug, email, password string) (LoginResult, error) {
 	tenantSlug = strings.ToLower(strings.TrimSpace(tenantSlug))
 	email = strings.ToLower(strings.TrimSpace(email))
 	if tenantSlug == "" || email == "" || password == "" {
-		return Tokens{}, errInvalidCredentials()
+		return LoginResult{}, errInvalidCredentials()
 	}
 	var tenantID uuid.UUID
 	var status string
 	err := s.Pool.QueryRow(ctx, `SELECT id, status FROM platform.tenants WHERE slug = $1`, tenantSlug).Scan(&tenantID, &status)
 	if errors.Is(err, pgx.ErrNoRows) {
 		_, _ = VerifyPassword(dummyHash, password)
-		return Tokens{}, errInvalidCredentials()
+		return LoginResult{}, errInvalidCredentials()
 	}
 	if err != nil {
-		return Tokens{}, err
+		return LoginResult{}, err
 	}
 
-	var out Tokens
+	var out LoginResult
 	var failure string
 	tctx := tenancy.WithIdentity(ctx, tenancy.Identity{TenantID: tenantID})
 	err = tenancy.WithTx(tctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -189,39 +283,59 @@ func (s *Service) Login(ctx context.Context, tenantSlug, email, password string)
 		if userID != uuid.Nil {
 			uid = &userID
 		}
+		var enabled, enforced bool
+		if failure == "" {
+			if enabled, enforced, err = mfaState(ctx, tx, tenantID, userID); err != nil {
+				return err
+			}
+		}
+		reason := failure
+		if failure == "" && (enabled || enforced) {
+			reason = "mfa_pending"
+		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO audit.login_history (id, tenant_id, user_id, email, ip, user_agent, success, reason)
 			VALUES ($1, $2, $3, $4, nullif($5, ''), nullif($6, ''), $7, nullif($8, ''))`,
-			ids.New(), tenantID, uid, email, info.IP, info.UserAgent, failure == "", failure); err != nil {
+			ids.New(), tenantID, uid, email, info.IP, info.UserAgent, reason == "", reason); err != nil {
 			return err
 		}
 		if failure != "" {
 			return nil // commit the history row and the failure counter
 		}
-		if _, err := tx.Exec(ctx, `UPDATE core.users SET last_login_at = now() WHERE id = $1`, userID); err != nil {
-			return err
+		if enabled || enforced {
+			tok, err := s.issueMFA(audMFATenant, tenantID, userID, !enabled)
+			if err != nil {
+				return err
+			}
+			out = LoginResult{MFARequired: true, MFAToken: tok, MFAExpiresIn: int(mfaTokenTTL.Seconds()), EnrollmentRequired: !enabled,
+				Methods: []string{"totp"}}
+			if enabled {
+				out.Methods = append(out.Methods, "recovery_code")
+			}
+			return nil
 		}
-		if _, err := tx.Exec(ctx, `UPDATE core.user_mfa SET login_failed_count = 0, login_locked_until = NULL WHERE user_id = $1`, userID); err != nil {
-			return err
-		}
-		refresh, _, err := s.newRefresh(ctx, tx, tenantID, userID, ids.New())
-		if err != nil {
-			return err
-		}
-		access, err := s.issueAccess(tenantID, userID)
-		if err != nil {
-			return err
-		}
-		out = s.tokens(access, refresh)
-		return nil
+		t, err := s.completeLogin(ctx, tx, tenantID, userID, []string{AMRPassword})
+		out = loginTokens(t)
+		return err
 	})
 	if err != nil {
-		return Tokens{}, err
+		return LoginResult{}, err
 	}
 	if failure != "" {
-		return Tokens{}, errInvalidCredentials()
+		return LoginResult{}, errInvalidCredentials()
 	}
 	return out, nil
+}
+
+// completeLogin clears the failure counter and starts the session.
+func (s *Service) completeLogin(ctx context.Context, tx pgx.Tx, tenantID, userID uuid.UUID, amr []string) (Tokens, error) {
+	if _, err := tx.Exec(ctx, `UPDATE core.users SET last_login_at = now() WHERE id = $1`, userID); err != nil {
+		return Tokens{}, err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE core.user_mfa SET login_failed_count = 0, login_locked_until = NULL WHERE user_id = $1`, userID); err != nil {
+		return Tokens{}, err
+	}
+	return s.startSession(ctx, tx, tenantID, userID, amr)
 }
 
 func splitRefresh(raw string) (uuid.UUID, bool) {
@@ -249,11 +363,12 @@ func (s *Service) Refresh(ctx context.Context, raw string) (Tokens, error) {
 		var expiresAt time.Time
 		var revokedAt *time.Time
 		var active bool
+		var amr []string
 		err := tx.QueryRow(ctx, `
-			SELECT t.id, t.user_id, t.family_id, t.expires_at, t.revoked_at, u.is_active AND u.deleted_at IS NULL
+			SELECT t.id, t.user_id, t.family_id, t.expires_at, t.revoked_at, u.is_active AND u.deleted_at IS NULL, t.amr
 			FROM core.refresh_tokens t JOIN core.users u ON u.id = t.user_id
 			WHERE t.token_hash = $1
-			FOR UPDATE OF t`, hashToken(raw)).Scan(&id, &userID, &familyID, &expiresAt, &revokedAt, &active)
+			FOR UPDATE OF t`, hashToken(raw)).Scan(&id, &userID, &familyID, &expiresAt, &revokedAt, &active, &amr)
 		if errors.Is(err, pgx.ErrNoRows) {
 			rejected = true
 			return nil
@@ -273,14 +388,14 @@ func (s *Service) Refresh(ctx context.Context, raw string) (Tokens, error) {
 			rejected = true
 			return nil
 		}
-		newRaw, newID, err := s.newRefresh(ctx, tx, tenantID, userID, familyID)
+		newRaw, newID, err := s.newRefresh(ctx, tx, tenantID, userID, familyID, amr)
 		if err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE core.refresh_tokens SET revoked_at = now(), replaced_by = $2 WHERE id = $1`, id, newID); err != nil {
 			return err
 		}
-		access, err := s.issueAccess(tenantID, userID)
+		access, err := s.issueAccess(tenantID, userID, familyID, amr)
 		if err != nil {
 			return err
 		}

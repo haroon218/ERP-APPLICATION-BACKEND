@@ -3,7 +3,6 @@ package db
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
 	"net"
 	"os"
@@ -14,7 +13,7 @@ import (
 	shopspring "github.com/jackc/pgx-shopspring-decimal"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	_ "github.com/jackc/pgx/v5/stdlib" // database/sql driver for goose
+	"github.com/jackc/pgx/v5/stdlib" // database/sql driver for goose
 	"github.com/pressly/goose/v3"
 
 	migrations "github.com/erp/erp/db/migrations"
@@ -69,12 +68,48 @@ func StartEmbedded(dir string, port uint32, quiet bool) (*Embedded, error) {
 	return &Embedded{pg: pg, Port: port}, nil
 }
 
-// Migrate applies all embedded goose migrations using the owner connection.
-func Migrate(ownerURL string) error {
-	sqlDB, err := sql.Open("pgx", ownerURL)
+// OwnerRole owns every database object and runs the migrations (docs/04, roles table). The API
+// connects as erp_app, which owns nothing, so Row-Level Security applies to it.
+const OwnerRole = "erp_owner"
+
+// ownerRoleFromEnv returns the migration role: ERP_DB_OWNER_ROLE, default erp_owner. "none" runs
+// migrations as the login of the owner URL itself (the behaviour before the role existed).
+func ownerRoleFromEnv() string {
+	switch v := os.Getenv("ERP_DB_OWNER_ROLE"); v {
+	case "":
+		return OwnerRole
+	case "none":
+		return ""
+	default:
+		return v
+	}
+}
+
+// Migrate applies all embedded goose migrations as the owner role (see MigrateAs).
+func Migrate(ownerURL string) error { return MigrateAs(ownerURL, ownerRoleFromEnv()) }
+
+// MigrateAs applies all embedded goose migrations. ownerURL logs in as a superuser (development,
+// tests, first install) or as a member of role. With a role, every migration connection runs
+// SET ROLE role, so new objects belong to it; before that, prepareOwnerRole creates the role when the
+// login may, and hands objects created earlier by other roles over to it. An empty role migrates as
+// the login itself.
+func MigrateAs(ownerURL, role string) error {
+	cfg, err := pgx.ParseConfig(ownerURL)
 	if err != nil {
 		return err
 	}
+	var opts []stdlib.OptionOpenDB
+	if role != "" {
+		if err := prepareOwnerRole(context.Background(), cfg, role); err != nil {
+			return err
+		}
+		setRole := "SET ROLE " + pgx.Identifier{role}.Sanitize()
+		opts = append(opts, stdlib.OptionAfterConnect(func(ctx context.Context, c *pgx.Conn) error {
+			_, err := c.Exec(ctx, setRole)
+			return err
+		}))
+	}
+	sqlDB := stdlib.OpenDB(*cfg, opts...)
 	defer sqlDB.Close()
 	goose.SetBaseFS(migrations.FS)
 	goose.SetLogger(goose.NopLogger())

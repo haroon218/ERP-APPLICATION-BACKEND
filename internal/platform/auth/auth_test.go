@@ -65,7 +65,7 @@ func TestNewServiceRejectsShortSecret(t *testing.T) {
 func TestAccessTokenRoundTrip(t *testing.T) {
 	s := testService(t)
 	tenantID, userID := uuid.New(), uuid.New()
-	tok, err := s.issueAccess(tenantID, userID)
+	tok, err := s.issueAccess(tenantID, userID, uuid.Nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestAccessTokenRoundTrip(t *testing.T) {
 func TestAccessTokenExpires(t *testing.T) {
 	s := testService(t)
 	s.Now = func() time.Time { return time.Now().Add(-16 * time.Minute) }
-	tok, err := s.issueAccess(uuid.New(), uuid.New())
+	tok, err := s.issueAccess(uuid.New(), uuid.New(), uuid.Nil, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -90,7 +90,7 @@ func TestAccessTokenExpires(t *testing.T) {
 
 func TestAccessTokenWrongSecretAndGarbage(t *testing.T) {
 	s := testService(t)
-	tok, _ := s.issueAccess(uuid.New(), uuid.New())
+	tok, _ := s.issueAccess(uuid.New(), uuid.New(), uuid.Nil, nil)
 	other, _ := NewService(nil, []byte("ffffffffffffffffffffffffffffffff"), time.Minute, time.Hour, nil)
 	if _, _, err := other.ParseAccess(tok); err == nil {
 		t.Fatal("token signed with another secret was accepted")

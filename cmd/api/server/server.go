@@ -12,6 +12,7 @@ import (
 	"github.com/erp/erp/internal/modules/core"
 	"github.com/erp/erp/internal/platform/auth"
 	"github.com/erp/erp/internal/platform/httpx"
+	"github.com/erp/erp/internal/platform/storage"
 	"github.com/erp/erp/internal/shared/apperr"
 )
 
@@ -27,6 +28,10 @@ type Options struct {
 	LoginLimiter *httpx.RateLimiter
 	// Extra modules are mounted after the built-in list (used by tests).
 	Extra []httpx.Module
+	// Files keeps attachments. Nil uses an in-memory store (tests, quick development runs).
+	Files storage.Store
+	// MaxUploadBytes limits one attachment; 0 means core.DefaultMaxUploadBytes.
+	MaxUploadBytes int64
 }
 
 // New returns the API handler.
@@ -35,8 +40,12 @@ func New(o Options) http.Handler {
 	if o.LoginLimiter == nil {
 		o.LoginLimiter = httpx.NewRateLimiter(10, time.Minute)
 	}
-	authH := &auth.Handlers{Svc: o.Auth, LoginLimiter: o.LoginLimiter, TrustProxy: o.TrustProxy}
+	authH := &auth.Handlers{Svc: o.Auth, LoginLimiter: o.LoginLimiter, TrustProxy: o.TrustProxy, PlatformToken: o.PlatformToken}
 	coreH := core.NewHTTP(d, o.Auth, o.PlatformToken)
+	if o.Files == nil {
+		o.Files = storage.NewMemory()
+	}
+	coreH.Svc.Files, coreH.Svc.MaxUploadBytes = o.Files, o.MaxUploadBytes
 
 	r := chi.NewRouter()
 	r.Use(httpx.RequestContext(o.TrustProxy))
@@ -67,6 +76,8 @@ func New(o Options) http.Handler {
 
 	r.Route("/api/v1", func(r chi.Router) {
 		authH.MountPublic(r)
+		coreH.MountPublic(r)
+		authH.MountPlatform(r)
 		coreH.MountPlatform(r)
 
 		r.Group(func(r chi.Router) {

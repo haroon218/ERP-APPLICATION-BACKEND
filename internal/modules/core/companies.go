@@ -15,6 +15,7 @@ import (
 	"github.com/erp/erp/internal/platform/audit"
 	"github.com/erp/erp/internal/platform/auth"
 	"github.com/erp/erp/internal/platform/events"
+	"github.com/erp/erp/internal/platform/storage"
 	"github.com/erp/erp/internal/platform/tenancy"
 	"github.com/erp/erp/internal/shared/apperr"
 	"github.com/erp/erp/internal/shared/ids"
@@ -23,7 +24,11 @@ import (
 // Service holds the core use cases. Every method runs in one tenant transaction.
 type Service struct {
 	Pool *pgxpool.Pool
-	Auth *auth.Service // for permission-cache invalidation; may be nil in tests
+	Auth *auth.Service // for permission-cache invalidation and signed links; may be nil in tests
+	// Files keeps attachment content. Nil disables attachments (503 storage_unavailable).
+	Files storage.Store
+	// MaxUploadBytes limits one attachment; 0 means DefaultMaxUploadBytes.
+	MaxUploadBytes int64
 }
 
 func isUnique(err error) bool {
@@ -167,6 +172,13 @@ func createCompanyTx(ctx context.Context, tx pgx.Tx, in CompanyInput) (Company, 
 		return Company{}, err
 	}
 	id, _ := tenancy.From(ctx)
+	tpl, err := loadIndustryTemplate(ctx, tx, in.IndustryTemplate)
+	if err != nil {
+		return Company{}, err
+	}
+	if tpl != nil {
+		in.IndustryTemplate = tpl.code
+	}
 	companyID := ids.New()
 	c, err := scanCompany(tx.QueryRow(ctx, `
 		INSERT INTO core.companies (id, tenant_id, code, name, legal_name, base_currency, tax_id, country, timezone,
@@ -211,6 +223,17 @@ func createCompanyTx(ctx context.Context, tx pgx.Tx, in CompanyInput) (Company, 
 	sctx := tenancy.WithIdentity(ctx, tenancy.Identity{TenantID: id.TenantID, CompanyID: companyID, UserID: id.UserID, Permissions: id.Permissions})
 	if err := runSeeders(sctx, tx, id.TenantID, companyID); err != nil {
 		return Company{}, err
+	}
+	if err := applyIndustryTemplate(sctx, tx, id.TenantID, companyID, tpl); err != nil {
+		return Company{}, err
+	}
+	if tpl != nil {
+		// The template changed settings; return the company as stored.
+		branchID, warehouseID := c.branchID, c.warehouseID
+		if c, err = scanCompany(tx.QueryRow(ctx, `SELECT `+companyCols+` FROM core.companies WHERE id = $1`, companyID)); err != nil {
+			return Company{}, err
+		}
+		c.branchID, c.warehouseID = branchID, warehouseID
 	}
 	if err := audit.Write(ctx, tx, "core.company", companyID, audit.ActionCreate, nil, c); err != nil {
 		return Company{}, err

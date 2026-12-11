@@ -214,8 +214,11 @@ func Provision(ctx context.Context, pool *pgxpool.Pool, in ProvisionInput) (Prov
 			return err
 		}
 		res.CompanyID, res.BranchID, res.WarehouseID = c.ID, c.branchID, c.warehouseID
-		if err := audit.Write(ctx, tx, "platform.tenant", res.TenantID, audit.ActionCreate, nil,
-			map[string]any{"name": in.TenantName, "slug": in.Slug, "owner_email": in.OwnerEmail}); err != nil {
+		after := map[string]any{"name": in.TenantName, "slug": in.Slug, "owner_email": in.OwnerEmail}
+		if c, ok := auth.PlatformCallerFrom(ctx); ok && c.AdminID != uuid.Nil {
+			after["created_by_operator"] = c.AdminID
+		}
+		if err := audit.Write(ctx, tx, "platform.tenant", res.TenantID, audit.ActionCreate, nil, after); err != nil {
 			return err
 		}
 		return events.Emit(ctx, tx, "platform.tenant.provisioned", "platform.tenant", res.TenantID, res)

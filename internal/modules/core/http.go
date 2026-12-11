@@ -30,9 +30,26 @@ func NewHTTP(d httpx.Deps, authSvc *auth.Service, platformToken string) *HTTP {
 	return &HTTP{Svc: &Service{Pool: d.Pool, Auth: authSvc}, PlatformToken: platformToken}
 }
 
-// MountPlatform registers platform-level endpoints (no tenant access token).
+// MountPlatform registers platform-level endpoints (no tenant access token). They accept the static
+// bootstrap token (X-Platform-Token) or an operator's platform access token (two-factor sign-in).
 func (h *HTTP) MountPlatform(r chi.Router) {
-	r.Post("/platform/tenants", h.provision)
+	guard := h.staticPlatformGuard
+	if h.Svc.Auth != nil {
+		guard = h.Svc.Auth.RequirePlatform(h.PlatformToken)
+	}
+	r.With(guard).Post("/platform/tenants", h.provision)
+	r.With(guard).Get("/platform/industry-templates", h.listIndustryTemplates)
+}
+
+func (h *HTTP) staticPlatformGuard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token := r.Header.Get("X-Platform-Token")
+		if h.PlatformToken == "" || subtle.ConstantTimeCompare([]byte(token), []byte(h.PlatformToken)) != 1 {
+			httpx.Error(w, r, apperr.Forbidden("forbidden", "Creating accounts needs a valid platform token."))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // Mount registers the tenant endpoints. It satisfies httpx.Module.
@@ -71,7 +88,17 @@ func (h *HTTP) Mount(r chi.Router, _ httpx.Deps) {
 		r.With(auth.Require(PermUserView)).Get("/{id}/roles", h.listUserRoles)
 		r.With(auth.Require(PermUserEdit)).Post("/{id}/roles", h.assignRole)
 		r.With(auth.Require(PermUserEdit)).Delete("/{id}/roles/{assignmentId}", h.removeRole)
+		r.With(auth.Require(PermUserResetPassword)).Delete("/{id}/mfa", h.resetMFA)
+		r.With(auth.Require(PermUserResetPassword)).Delete("/{id}/pin", h.resetPIN)
 	})
+
+	r.With(auth.RequireAny(PermSettingsManage, PermRoleView)).Get("/security/mfa-policy", h.getMFAPolicy)
+	r.With(auth.Require(PermSettingsManage)).Put("/security/mfa-policy", h.setMFAPolicy)
+
+	r.With(auth.RequireCompany, auth.Require(PermJobRunView)).Get("/core/job-runs", h.listJobRuns)
+
+	h.mountAttachments(r)
+	r.Get("/industry-templates", h.listIndustryTemplates) // for the onboarding wizard and the company form
 
 	r.Route("/roles", func(r chi.Router) {
 		r.With(auth.Require(PermRoleView)).Get("/", h.listRoles)
@@ -97,11 +124,6 @@ func respond(w http.ResponseWriter, r *http.Request, status int, v any, err erro
 }
 
 func (h *HTTP) provision(w http.ResponseWriter, r *http.Request) {
-	token := r.Header.Get("X-Platform-Token")
-	if h.PlatformToken == "" || subtle.ConstantTimeCompare([]byte(token), []byte(h.PlatformToken)) != 1 {
-		httpx.Error(w, r, apperr.Forbidden("forbidden", "Creating accounts needs a valid platform token."))
-		return
-	}
 	var in ProvisionInput
 	if err := httpx.Decode(w, r, &in); err != nil {
 		httpx.Error(w, r, err)
@@ -440,6 +462,37 @@ func (h *HTTP) removeRole(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond(w, r, http.StatusNoContent, nil, h.Svc.RemoveRole(r.Context(), id, aid))
+}
+
+func (h *HTTP) resetMFA(w http.ResponseWriter, r *http.Request) {
+	id, err := httpx.PathUUID(r, "id")
+	if err == nil {
+		err = h.Svc.ResetMFA(r.Context(), id)
+	}
+	respond(w, r, http.StatusNoContent, nil, err)
+}
+
+func (h *HTTP) resetPIN(w http.ResponseWriter, r *http.Request) {
+	id, err := httpx.PathUUID(r, "id")
+	if err == nil {
+		err = h.Svc.ResetPIN(r.Context(), id)
+	}
+	respond(w, r, http.StatusNoContent, nil, err)
+}
+
+func (h *HTTP) getMFAPolicy(w http.ResponseWriter, r *http.Request) {
+	p, err := h.Svc.GetMFAPolicy(r.Context())
+	respond(w, r, http.StatusOK, p, err)
+}
+
+func (h *HTTP) setMFAPolicy(w http.ResponseWriter, r *http.Request) {
+	var in MFAPolicy
+	if err := httpx.Decode(w, r, &in); err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	p, err := h.Svc.SetMFAPolicy(r.Context(), in)
+	respond(w, r, http.StatusOK, p, err)
 }
 
 // ---- roles ----
