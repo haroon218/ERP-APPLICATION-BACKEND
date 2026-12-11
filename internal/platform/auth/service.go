@@ -519,6 +519,7 @@ func (s *Service) Resolve(ctx context.Context, tenantID, userID, companyID uuid.
 		companies := map[uuid.UUID]bool{}
 		branches := map[uuid.UUID]bool{}
 		warehouses := map[uuid.UUID]bool{}
+		wholeBranches := map[uuid.UUID]bool{} // branch-only rows: every warehouse of the branch
 		for rows.Next() {
 			var cID, bID, wID *uuid.UUID
 			var perm *string
@@ -547,6 +548,7 @@ func (s *Service) Resolve(ctx context.Context, tenantID, userID, companyID uuid.
 				}
 			default:
 				branches[*bID] = true
+				wholeBranches[*bID] = true
 			}
 		}
 		if err := rows.Err(); err != nil {
@@ -573,9 +575,14 @@ func (s *Service) Resolve(ctx context.Context, tenantID, userID, companyID uuid.
 		for id := range branches {
 			az.Scope.BranchIDs = append(az.Scope.BranchIDs, id)
 		}
-		// A branch scope implies the warehouses of that branch.
-		if !az.Scope.AllWarehouses && len(az.Scope.BranchIDs) > 0 {
-			wrows, err := tx.Query(ctx, `SELECT id FROM core.warehouses WHERE branch_id = ANY($1) AND deleted_at IS NULL`, az.Scope.BranchIDs)
+		// A branch-only role row implies the warehouses of that branch. A row that names a warehouse
+		// (with its branch) gives that warehouse only, not its siblings.
+		var expand []uuid.UUID
+		for id := range wholeBranches {
+			expand = append(expand, id)
+		}
+		if !az.Scope.AllWarehouses && len(expand) > 0 {
+			wrows, err := tx.Query(ctx, `SELECT id FROM core.warehouses WHERE branch_id = ANY($1) AND deleted_at IS NULL`, expand)
 			if err != nil {
 				return err
 			}
