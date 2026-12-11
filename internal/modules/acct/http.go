@@ -27,7 +27,7 @@ func companyOf(r *http.Request) uuid.UUID {
 func post[T any](status int, fn func(r *http.Request, in T) (any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var in T
-		if err := httpx.Decode(w, r, &in); err != nil {
+		if err := decodeBody(w, r, &in); err != nil {
 			httpx.Error(w, r, err)
 			return
 		}
@@ -59,7 +59,7 @@ func queryDate(r *http.Request, name string) (time.Time, error) {
 	}
 	d, err := ParseDate(s)
 	if err != nil {
-		return time.Time{}, apperr.Validation("invalid_query", "Query parameter %q must be a date (YYYY-MM-DD).", name)
+		return time.Time{}, invalidDate(name, strconv.Quote(s))
 	}
 	return d.Time, nil
 }
@@ -221,13 +221,8 @@ func (s *Service) Routes() chi.Router {
 		in.CompanyID = companyOf(r)
 		return s.RecordExpense(r.Context(), in)
 	}))
-	r.With(auth.RequireAny(PermBankAccountView, PermReceiptCreate, PermPaymentCreate, PermExpenseCreate)).Get("/bank-accounts", get(func(r *http.Request) (any, error) {
-		items, err := s.ListMoneyAccounts(r.Context(), companyOf(r))
-		if items == nil {
-			items = []MoneyAccount{}
-		}
-		return httpx.Page[MoneyAccount]{Items: items}, err
-	}))
+	r.With(auth.RequireAny(PermBankAccountView, PermReceiptCreate, PermPaymentCreate, PermExpenseCreate, PermChequeCreate)).
+		Get("/bank-accounts", get(s.bankAccountsList))
 
 	// Party sub-ledger.
 	partyView := auth.RequireAny(PermReceiptView, PermReceiptCreate, PermPaymentView, PermPaymentCreate, PermCreditReportsView, PermReportsView)
@@ -402,5 +397,7 @@ func (s *Service) Routes() chi.Router {
 	}
 	r.With(auth.RequireAny(PermReportsView, PermCreditReportsView)).Get("/reports/ar-aging", aging(SideAR))
 	r.With(reports).Get("/reports/ap-aging", aging(SideAP))
+
+	s.mountBanking(r)
 	return r
 }

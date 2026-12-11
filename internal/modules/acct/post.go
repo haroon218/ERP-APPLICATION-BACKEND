@@ -179,20 +179,50 @@ func insertLines(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, j Journal, 
 	return nil
 }
 
-// checkPeriodOpen refuses a date inside a closed fiscal period with a clear error before anything is
-// written. The journal line guard (core.assert_period_open) enforces the same rule in the database.
+// checkPeriodOpen is the posting gate, one round trip before anything is written:
+//   - it takes the company's posting lock in shared mode (postings never wait for each other; a
+//     year-end close takes it exclusively, so it waits for postings in flight and holds new ones
+//     until it commits, and no late line can slip into a year being closed);
+//   - a date inside a closed fiscal period is refused with period_closed (the journal line guard,
+//     core.assert_period_open, enforces the same rule in the database);
+//   - a date inside a closed fiscal year is refused with year_closed (reopen the year first).
 func checkPeriodOpen(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, date time.Time) error {
-	var closed bool
-	if err := tx.QueryRow(ctx, `
+	// Two statements in one round trip: the check must run after the lock is granted, so that (in
+	// READ COMMITTED) its snapshot sees a year close that committed while this posting waited.
+	var periodClosed, yearClosed bool
+	b := &pgx.Batch{}
+	b.Queue(`SELECT pg_advisory_xact_lock_shared(hashtextextended('acct.post:' || $1::text, 0))`, companyID)
+	b.Queue(`
 		SELECT EXISTS (SELECT 1 FROM core.fiscal_periods
-		               WHERE company_id = $1 AND $2::date BETWEEN start_date AND end_date AND status = 'closed')`,
-		companyID, date).Scan(&closed); err != nil {
+		               WHERE company_id = $1 AND $2::date BETWEEN start_date AND end_date AND status = 'closed'),
+		       EXISTS (SELECT 1 FROM acct.year_closings
+		               WHERE company_id = $1 AND status = 'closed' AND end_date >= $2::date AND start_date <= $2::date)`,
+		companyID, date)
+	br := tx.SendBatch(ctx, b)
+	if _, err := br.Exec(); err != nil {
+		_ = br.Close()
+		return fmt.Errorf("acct: posting lock: %w", err)
+	}
+	if err := br.QueryRow().Scan(&periodClosed, &yearClosed); err != nil {
+		_ = br.Close()
 		return fmt.Errorf("acct: period check: %w", err)
 	}
-	if closed {
+	if err := br.Close(); err != nil {
+		return fmt.Errorf("acct: period check: %w", err)
+	}
+	if periodClosed {
 		return apperr.Validation("period_closed", "the accounting period containing %s is closed", date.Format("2006-01-02"))
 	}
+	if yearClosed {
+		return apperr.Validation("year_closed", "the fiscal year containing %s is closed; reopen it to post into it", date.Format("2006-01-02"))
+	}
 	return nil
+}
+
+// lockPosting takes the company's posting lock exclusively (see checkPeriodOpen).
+func lockPosting(ctx context.Context, tx pgx.Tx, companyID uuid.UUID) error {
+	_, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended('acct.post:' || $1::text, 0))`, companyID)
+	return err
 }
 
 // insertLinesSQL writes every line of a journal in one statement; line_no is the array position.

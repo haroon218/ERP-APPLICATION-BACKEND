@@ -169,3 +169,194 @@ func TestClosedPeriodRefused(t *testing.T) {
 	}
 	f.AssertInvariants()
 }
+
+// journalHeader inserts a bare journal (no lines) and returns its id.
+func journalHeader(ctx context.Context, tx pgx.Tx, f *testkit.Fixture, date time.Time) (uuid.UUID, error) {
+	jid := ids.New()
+	_, err := tx.Exec(ctx, `
+		INSERT INTO acct.journals (id, tenant_id, company_id, doc_no, doc_date, kind, source_type, source_id)
+		VALUES ($1, $2, $3, $4, $5, 'manual', 'test.raw', $6)`,
+		jid, f.TenantID, f.CompanyID, "RAW-"+jid.String()[24:], date, ids.New())
+	return jid, err
+}
+
+// rawLine is one line for insertLines: journal, line date, account code, debit, credit.
+type rawLine struct {
+	journal uuid.UUID
+	date    time.Time
+	code    string
+	debit   string
+	credit  string
+}
+
+// insertRawLines writes all lines in ONE INSERT statement, so the statement-level guard sees them
+// together. Period balances are not touched: every caller expects a refusal or rolls back.
+func insertRawLines(ctx context.Context, tx pgx.Tx, f *testkit.Fixture, lines []rawLine) error {
+	var (
+		lineIDs, journals []uuid.UUID
+		dates             []time.Time
+		codes, drs, crs   []string
+	)
+	for _, l := range lines {
+		lineIDs, journals, dates = append(lineIDs, ids.New()), append(journals, l.journal), append(dates, l.date)
+		codes, drs, crs = append(codes, l.code), append(drs, l.debit), append(crs, l.credit)
+	}
+	_, err := tx.Exec(ctx, `
+		INSERT INTO acct.journal_lines (id, tenant_id, company_id, journal_id, doc_date, line_no, account_id, debit, credit)
+		SELECT u.id, $1, $2, u.journal_id, u.doc_date, u.n, a.id, u.debit, u.credit
+		FROM unnest($3::uuid[], $4::uuid[], $5::date[], $6::text[], $7::numeric[], $8::numeric[])
+		     WITH ORDINALITY AS u(id, journal_id, doc_date, code, debit, credit, n)
+		JOIN acct.accounts a ON a.company_id = $2 AND a.code = u.code`,
+		f.TenantID, f.CompanyID, lineIDs, journals, dates, codes, drs, crs)
+	return err
+}
+
+// lineCount counts the lines of a journal.
+func lineCount(t *testing.T, f *testkit.Fixture, jid uuid.UUID) int {
+	t.Helper()
+	var n int
+	f.Tx(func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT count(*) FROM acct.journal_lines WHERE journal_id = $1`, jid).Scan(&n)
+	})
+	return n
+}
+
+// TestStatementGuard covers the statement-level journal line guard of migration 0005
+// (journal_lines_guard_stmt), which replaced the per-row trigger with the same rules: lines only
+// while the journal's creating transaction tree is in progress, line date = journal date, open
+// period, journal must exist. One bad journal refuses the whole INSERT statement.
+func TestStatementGuard(t *testing.T) {
+	f := testkit.StandardCompany(t)
+	on := day(5)
+
+	// The trigger in place is the statement-level one; the row trigger is gone.
+	f.Tx(func(ctx context.Context, tx pgx.Tx) error {
+		var stmt, row bool
+		if err := tx.QueryRow(ctx, `
+			SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'acct.journal_lines'::regclass AND tgname = 'journal_lines_guard_stmt'),
+			       EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = 'acct.journal_lines'::regclass AND tgname = 'journal_lines_guard')`).Scan(&stmt, &row); err != nil {
+			return err
+		}
+		if !stmt || row {
+			t.Fatalf("triggers: statement guard %v, row guard %v", stmt, row)
+		}
+		return nil
+	})
+
+	// A journal committed earlier takes no more lines.
+	var posted uuid.UUID
+	f.Tx(func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		posted, err = acct.Post(ctx, tx, acct.Journal{CompanyID: f.CompanyID, Date: on, SourceType: "test.guard", SourceID: ids.New(),
+			Lines: []acct.Line{acct.Dr(acct.RoleCash, d("10")), acct.Cr(acct.RoleSales, d("10"))}})
+		return err
+	})
+	err := tenancy.WithTx(f.Ctx, f.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		return insertRawLines(ctx, tx, f, []rawLine{{posted, on, "1100", "5", "0"}, {posted, on, "4100", "0", "5"}})
+	})
+	wantPg(t, err, "23001", "already posted")
+	if n := lineCount(t, f, posted); n != 2 {
+		t.Fatalf("posted journal has %d lines, want 2", n)
+	}
+
+	// Line date must equal the journal date.
+	err = tenancy.WithTx(f.Ctx, f.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		jid, err := journalHeader(ctx, tx, f, on)
+		if err != nil {
+			return err
+		}
+		return insertRawLines(ctx, tx, f, []rawLine{{jid, on, "1100", "5", "0"}, {jid, on.AddDate(0, 0, 1), "4100", "0", "5"}})
+	})
+	wantPg(t, err, "23514", "must equal the journal date")
+
+	// A line for a journal that does not exist.
+	err = tenancy.WithTx(f.Ctx, f.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		return insertRawLines(ctx, tx, f, []rawLine{{ids.New(), on, "1100", "5", "0"}})
+	})
+	wantPg(t, err, "23503", "does not exist")
+
+	// One statement, two journals of this transaction, one of them bad: the whole statement is
+	// refused, the good journal's lines included; the transaction can go on after the savepoint.
+	rollbackTx(t, f, func(ctx context.Context, tx pgx.Tx) error {
+		good, err := journalHeader(ctx, tx, f, on)
+		if err != nil {
+			return err
+		}
+		bad, err := journalHeader(ctx, tx, f, on)
+		if err != nil {
+			return err
+		}
+		sp, err := tx.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		err = insertRawLines(ctx, sp, f, []rawLine{
+			{good, on, "1100", "7", "0"}, {good, on, "4100", "0", "7"},
+			{bad, on, "1100", "3", "0"}, {bad, on.AddDate(0, 0, -1), "4100", "0", "3"},
+		})
+		wantPg(t, err, "23514", "must equal the journal date")
+		if err := sp.Rollback(ctx); err != nil {
+			return err
+		}
+		var n int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM acct.journal_lines WHERE journal_id = ANY($1)`, []uuid.UUID{good, bad}).Scan(&n); err != nil {
+			return err
+		}
+		if n != 0 {
+			t.Fatalf("%d lines stayed from the refused statement", n)
+		}
+		// The same lines without the bad journal go in, in one statement, still in this transaction.
+		if err := insertRawLines(ctx, tx, f, []rawLine{{good, on, "1100", "7", "0"}, {good, on, "4100", "0", "7"}}); err != nil {
+			return err
+		}
+		// Neither journal is kept: the test leaves no unbalanced or header-only journal behind.
+		return nil
+	})
+
+	// A journal created inside a savepoint takes lines after the savepoint is released, and inside
+	// a nested savepoint (both are the creating transaction tree, "in progress").
+	rollbackTx(t, f, func(ctx context.Context, tx pgx.Tx) error {
+		sp, err := tx.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		jid, err := journalHeader(ctx, sp, f, on)
+		if err != nil {
+			return err
+		}
+		if err := sp.Commit(ctx); err != nil { // RELEASE SAVEPOINT
+			return err
+		}
+		inner, err := tx.Begin(ctx)
+		if err != nil {
+			return err
+		}
+		if err := insertRawLines(ctx, inner, f, []rawLine{{jid, on, "1100", "2", "0"}}); err != nil {
+			t.Fatalf("line in a nested savepoint: %v", err)
+		}
+		if err := inner.Commit(ctx); err != nil {
+			return err
+		}
+		if err := insertRawLines(ctx, tx, f, []rawLine{{jid, on, "4100", "0", "2"}}); err != nil {
+			t.Fatalf("line after the savepoint: %v", err)
+		}
+		return nil
+	})
+	f.AssertInvariants()
+}
+
+var errRollback = errors.New("test: roll back")
+
+// rollbackTx runs fn in a transaction and rolls it back, failing the test if fn fails.
+func rollbackTx(t *testing.T, f *testkit.Fixture, fn func(ctx context.Context, tx pgx.Tx) error) {
+	t.Helper()
+	err := tenancy.WithTx(f.Ctx, f.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := fn(ctx, tx); err != nil {
+			return err
+		}
+		return errRollback
+	})
+	if !errors.Is(err, errRollback) {
+		t.Fatal(err)
+	}
+}

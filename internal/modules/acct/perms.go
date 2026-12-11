@@ -21,7 +21,26 @@ const (
 	PermExpenseView   = "acct.expense.view"
 	PermExpenseCreate = "acct.expense.create"
 
-	PermBankAccountView = "acct.bank_account.view"
+	PermBankAccountView   = "acct.bank_account.view"
+	PermBankAccountCreate = "acct.bank_account.create"
+	PermBankAccountEdit   = "acct.bank_account.edit"
+
+	// Cheques: create records a received or drafted cheque; post deposits, issues and clears it;
+	// cancel bounces or stops it (each of those posts a counter-entry).
+	PermChequeView   = "acct.cheque.view"
+	PermChequeCreate = "acct.cheque.create"
+	PermChequePost   = "acct.cheque.post"
+	PermChequeCancel = "acct.cheque.cancel"
+
+	// Bank reconciliation: create imports a statement, edit matches and unmatches lines, post
+	// creates a journal from a statement line (bank charges, profit, transfers).
+	PermBankRecView   = "acct.bank_reconciliation.view"
+	PermBankRecCreate = "acct.bank_reconciliation.create"
+	PermBankRecEdit   = "acct.bank_reconciliation.edit"
+	PermBankRecPost   = "acct.bank_reconciliation.post"
+
+	// PermYearClose closes a fiscal year into Retained Earnings and reopens it.
+	PermYearClose = "acct.year.close"
 
 	// PermReportsView opens the financial statements (trial balance, P&L, balance sheet, GL,
 	// cash book, aging).
@@ -37,4 +56,11 @@ const (
 	EventPaymentPosted   = "acct.payment.posted"
 	EventExpensePosted   = "acct.expense.posted"
 	EventAccountChanged  = "acct.account.changed"
+
+	EventAccountRoleChanged = "acct.account_role.changed"
+	EventYearClosed         = "acct.year.closed"
+	EventYearReopened       = "acct.year.reopened"
+	EventChequeChanged      = "acct.cheque.changed"
+	EventStatementImported  = "acct.bank_statement.imported"
+	EventStatementMatched   = "acct.bank_statement.matched"
 )

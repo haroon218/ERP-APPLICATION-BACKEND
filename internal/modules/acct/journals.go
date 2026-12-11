@@ -199,6 +199,13 @@ func (s *Service) ReverseJournal(ctx context.Context, in ReverseInput) (JournalD
 		if orig.ReversedBy != nil {
 			return apperr.Conflict("already_reversed", "Journal %s is already reversed.", orig.DocNo)
 		}
+		var onStatement bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM acct.bank_statement_lines WHERE matched_journal_id = $1)`, orig.ID).Scan(&onStatement); err != nil {
+			return err
+		}
+		if onStatement {
+			return apperr.Conflict("matched_to_statement", "Journal %s is matched to a bank statement line; unmatch the line first.", orig.DocNo)
+		}
 		date := in.DocDate.Time
 		if date.IsZero() {
 			date = orig.Date.Time

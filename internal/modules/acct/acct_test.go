@@ -693,8 +693,26 @@ func TestHTTP(t *testing.T) {
 		t.Fatalf("ap aging: %v", ap)
 	}
 	rec, out = c.do("GET", "/reports/trial-balance?as_of=31-01-2027", nil)
-	if rec.Code != 422 || out["code"] != "invalid_query" {
-		t.Fatalf("bad date: %d %v", rec.Code, out)
+	if rec.Code != 422 || out["code"] != "invalid_date" || out["fields"].(map[string]any)["as_of"] == nil {
+		t.Fatalf("bad query date: %d %v", rec.Code, out)
+	}
+	// A bad date in a body is invalid_date naming the field, not invalid_json; nested fields too.
+	rec, out = c.do("POST", "/receipts", map[string]any{"party_id": cust, "doc_date": "05/01/2027", "method": "cash", "amount": "1"})
+	if rec.Code != 422 || out["code"] != "invalid_date" || out["fields"].(map[string]any)["doc_date"] == nil {
+		t.Fatalf("bad body date: %d %v", rec.Code, out)
+	}
+	rec, out = c.do("POST", "/journals", map[string]any{"doc_date": "2027-01-08", "lines": []map[string]any{
+		{"account_code": "6350", "debit": "1", "due_date": "2027-02-30"}, {"account_code": "1200", "credit": "1"}}})
+	if rec.Code != 422 || out["code"] != "invalid_date" || out["fields"].(map[string]any)["lines[0].due_date"] == nil {
+		t.Fatalf("bad nested date: %d %v", rec.Code, out)
+	}
+	rec, out = c.do("POST", "/receipts", map[string]any{"party_id": cust, "doc_date": 20270105, "method": "cash", "amount": "1"})
+	if rec.Code != 422 || out["code"] != "invalid_date" {
+		t.Fatalf("number as date: %d %v", rec.Code, out)
+	}
+	rec, out = c.do("POST", "/receipts", map[string]any{"party_id": cust, "doc_date": "2027-01-05", "method": "cash", "amount": []int{1}})
+	if rec.Code != 422 || out["code"] != "invalid_json" {
+		t.Fatalf("other bad field stays invalid_json: %d %v", rec.Code, out)
 	}
 	rec, out = c.do("POST", "/journals", map[string]any{"doc_date": "2027-01-08", "nonsense": 1})
 	if rec.Code != 422 || out["code"] != "unknown_field" {

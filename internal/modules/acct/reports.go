@@ -320,6 +320,16 @@ func profitLoss(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, from, to ti
 	if err != nil {
 		return out, err
 	}
+	// A year-end closing journal (and its reversal on reopen) is not income or expense of the
+	// year: leave it out, so a closed year still shows its profit (docs/11 §10).
+	closing, err := closingTotals(ctx, tx, companyID, from, to)
+	if err != nil {
+		return out, err
+	}
+	for id, c := range closing {
+		x := totals[id]
+		totals[id] = drcr{debit: x.debit.Sub(c.debit), credit: x.credit.Sub(c.credit)}
+	}
 	byKey := map[string]*Section{}
 	for _, d := range plSections {
 		out.Sections = append(out.Sections, Section{Key: d.key, Title: d.title, Lines: []StatementLine{}})

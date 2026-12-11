@@ -316,14 +316,16 @@ type MoneyAccount struct {
 	Kind      string    `json:"kind"` // cash, bank, wallet
 }
 
-// ListMoneyAccounts returns the active cash and bank accounts. The card and wallet clearing account
-// has kind wallet. The id is the account id (there is no separate bank-account register yet).
+// ListMoneyAccounts returns the active cash and bank accounts. The kind comes from the bank-account
+// register when the account has details there; otherwise it is the GL subtype, and the card and
+// wallet clearing account has kind wallet. The id is the account id.
 func (s *Service) ListMoneyAccounts(ctx context.Context, companyID uuid.UUID) ([]MoneyAccount, error) {
 	var out []MoneyAccount
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			SELECT a.id, a.code, a.name, a.subtype,
-			       EXISTS (SELECT 1 FROM acct.account_roles r WHERE r.account_id = a.id AND r.role = $2)
+			       EXISTS (SELECT 1 FROM acct.account_roles r WHERE r.account_id = a.id AND r.role = $2),
+			       (SELECT b.kind FROM acct.bank_accounts b WHERE b.id = a.id)
 			FROM acct.accounts a
 			WHERE a.company_id = $1 AND a.subtype IN ('cash','bank') AND a.is_active AND NOT a.is_group
 			ORDER BY a.code`, companyID, RoleCardClearing)
@@ -334,11 +336,15 @@ func (s *Service) ListMoneyAccounts(ctx context.Context, companyID uuid.UUID) ([
 		for rows.Next() {
 			var m MoneyAccount
 			var wallet bool
-			if err := rows.Scan(&m.AccountID, &m.Code, &m.Name, &m.Kind, &wallet); err != nil {
+			var kind *string
+			if err := rows.Scan(&m.AccountID, &m.Code, &m.Name, &m.Kind, &wallet, &kind); err != nil {
 				return err
 			}
 			m.ID = m.AccountID
-			if wallet {
+			switch {
+			case kind != nil:
+				m.Kind = *kind
+			case wallet:
 				m.Kind = "wallet"
 			}
 			out = append(out, m)
