@@ -294,6 +294,7 @@ type PayGroupInput struct {
 	Country           string          `json:"country"`
 	TaxYearStartMonth int             `json:"tax_year_start_month"`
 	NetRounding       decimal.Decimal `json:"net_rounding"`
+	Calendar          Calendar        `json:"calendar"` // optional: period boundaries, cut-off and pay day
 }
 
 // CreatePayGroup creates a pay group.
@@ -320,8 +321,11 @@ func (s *Service) CreatePayGroup(ctx context.Context, in PayGroupInput) (uuid.UU
 		if in.TaxYearStartMonth < 1 || in.TaxYearStartMonth > 12 || in.NetRounding.IsNegative() {
 			return apperr.Validation("bad_pay_group", "tax year start month must be 1 to 12 and rounding cannot be negative")
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO payroll.pay_groups (id, tenant_id, company_id, code, name, frequency, country, tax_year_start_month, net_rounding) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`,
-			newID, id.TenantID, in.CompanyID, in.Code, in.Name, in.Frequency, in.Country, in.TaxYearStartMonth, in.NetRounding)
+		if err := in.Calendar.Validate(); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO payroll.pay_groups (id, tenant_id, company_id, code, name, frequency, country, tax_year_start_month, net_rounding, calendar) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+			newID, id.TenantID, in.CompanyID, in.Code, in.Name, in.Frequency, in.Country, in.TaxYearStartMonth, in.NetRounding, in.Calendar)
 		if uniqueViolation(err) {
 			return apperr.Conflict("duplicate_code", "pay group %s already exists", in.Code)
 		}
@@ -406,6 +410,9 @@ func AddPieceWorkTx(ctx context.Context, tx pgx.Tx, in PieceWorkInput) (uuid.UUI
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
 		newID, id.TenantID, in.CompanyID, in.EmployeeID, hr.DateOf(in.Date), nullUUID(in.ItemID), in.Qty, in.Rate, in.Qty.Mul(in.Rate).Round(2),
 		nullUUID(in.TransformationID), nullStr(in.Note), nullUUID(id.UserID))
+	if uniqueViolation(err) {
+		return uuid.Nil, apperr.Conflict("piece_work_recorded", "this production output is already recorded as piece work for the employee")
+	}
 	if err != nil {
 		return uuid.Nil, err
 	}

@@ -139,22 +139,33 @@ type RunInput struct {
 }
 
 // CreateRun opens a draft run for a pay group and period. Periods of one group may not overlap.
+// Without a period end the run takes the calendar period of the group that contains the period
+// start. A group with an explicit calendar only accepts its own periods (ADR-0024).
 func (s *Service) CreateRun(ctx context.Context, in RunInput) (Run, error) {
 	var out Run
 	err := s.tx(ctx, PermRunCreate, func(ctx context.Context, tx pgx.Tx, id tenancy.Identity) error {
-		from, to := hr.DateOf(in.PeriodStart), hr.DateOf(in.PeriodEnd)
-		if in.PeriodStart.IsZero() || to.Before(from) || to.Sub(from) > 92*24*time.Hour {
+		if in.PeriodStart.IsZero() {
 			return apperr.Validation("bad_period", "the period must be between 1 and 92 days")
 		}
-		var exists bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM payroll.pay_groups WHERE id = $1 AND company_id = $2)`, in.PayGroupID, in.CompanyID).Scan(&exists); err != nil {
+		frequency, cal, err := loadPayGroupCalendar(ctx, tx, in.CompanyID, in.PayGroupID)
+		if err != nil {
 			return err
 		}
-		if !exists {
-			return apperr.NotFound("pay group")
+		from, to := hr.DateOf(in.PeriodStart), hr.DateOf(in.PeriodEnd)
+		if in.PeriodEnd.IsZero() {
+			p := cal.PeriodOf(frequency, from)
+			from, to = p.Start, p.End
+		}
+		if to.Before(from) || to.Sub(from) > 92*24*time.Hour {
+			return apperr.Validation("bad_period", "the period must be between 1 and 92 days")
+		}
+		if cal.explicit() {
+			if p := cal.PeriodOf(frequency, from); !p.Start.Equal(from) || !p.End.Equal(to) {
+				return apperr.Validation("off_calendar", "the pay group's calendar has the period %s to %s", p.Start.Format("2006-01-02"), p.End.Format("2006-01-02"))
+			}
 		}
 		var clash string
-		err := tx.QueryRow(ctx, `SELECT doc_no FROM payroll.runs WHERE pay_group_id = $1 AND kind = 'regular' AND status <> 'reversed' AND period_start <= $3 AND period_end >= $2 LIMIT 1`,
+		err = tx.QueryRow(ctx, `SELECT doc_no FROM payroll.runs WHERE pay_group_id = $1 AND kind = 'regular' AND status <> 'reversed' AND period_start <= $3 AND period_end >= $2 LIMIT 1`,
 			in.PayGroupID, from, to).Scan(&clash)
 		if err == nil {
 			return apperr.Conflict("period_overlap", "run %s already covers part of this period", clash)
@@ -301,6 +312,7 @@ type runEmp struct {
 	hasSalary  bool
 	vars       map[string]decimal.Decimal
 	inputs     map[string]decimal.Decimal
+	payType    string
 	attendance int // attendance days found in the period
 	covered    int // days of the period the employee was employed
 }
@@ -353,7 +365,7 @@ func computeTx(ctx context.Context, tx pgx.Tx, id tenancy.Identity, r Run) error
 	final := r.Kind == "final"
 
 	// 1. Who is paid.
-	q := `SELECT e.id, e.party_id, e.department_id, e.join_date, e.exit_date FROM hr.employees e WHERE e.company_id = $1 AND e.deleted_at IS NULL AND `
+	q := `SELECT e.id, e.party_id, e.department_id, e.join_date, e.exit_date, e.pay_type FROM hr.employees e WHERE e.company_id = $1 AND e.deleted_at IS NULL AND `
 	args := []any{r.CompanyID}
 	if final {
 		q += `e.id = $2`
@@ -363,55 +375,17 @@ func computeTx(ctx context.Context, tx pgx.Tx, id tenancy.Identity, r Run) error
 		      AND NOT EXISTS (SELECT 1 FROM payroll.runs f WHERE f.kind = 'final' AND f.employee_id = e.id AND f.status <> 'reversed')`
 		args = append(args, r.PayGroupID, r.PeriodStart, r.PeriodEnd)
 	}
-	rows, err := tx.Query(ctx, q+` ORDER BY e.id`, args...)
+	emps, byID, err := loadRunEmployees(ctx, tx, q+` ORDER BY e.id`, args, r.PeriodStart, r.PeriodEnd)
 	if err != nil {
-		return err
-	}
-	var emps []*runEmp
-	byID := map[uuid.UUID]*runEmp{}
-	for rows.Next() {
-		e := &runEmp{vars: map[string]decimal.Decimal{}, inputs: map[string]decimal.Decimal{}}
-		if err := rows.Scan(&e.id, &e.party, &e.dept, &e.join, &e.exit); err != nil {
-			rows.Close()
-			return err
-		}
-		from, to := r.PeriodStart, r.PeriodEnd
-		if j := hr.DateOf(e.join); j.After(from) {
-			from = j
-		}
-		if e.exit != nil && hr.DateOf(*e.exit).Before(to) {
-			to = hr.DateOf(*e.exit)
-		}
-		if !to.Before(from) {
-			e.covered = daysBetween(from, to)
-		}
-		emps = append(emps, e)
-		byID[e.id] = e
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
 		return err
 	}
 	empIDs := make([]uuid.UUID, len(emps))
 	for i, e := range emps {
 		empIDs[i] = e.id
 	}
-	each := func(sql string, scan func(rows pgx.Rows) error, args ...any) error {
-		rows, err := tx.Query(ctx, sql, args...)
-		if err != nil {
-			return err
-		}
-		defer rows.Close()
-		for rows.Next() {
-			if err := scan(rows); err != nil {
-				return err
-			}
-		}
-		return rows.Err()
-	}
 
 	// 2. Attendance: compute the days HR has not computed yet, then lock the period.
-	if err := each(`SELECT employee_id, count(*) FROM hr.attendance_days WHERE company_id = $1 AND employee_id = ANY($2) AND work_date BETWEEN $3 AND $4 GROUP BY employee_id`,
+	if err := eachRow(ctx, tx, `SELECT employee_id, count(*) FROM hr.attendance_days WHERE company_id = $1 AND employee_id = ANY($2) AND work_date BETWEEN $3 AND $4 GROUP BY employee_id`,
 		func(rows pgx.Rows) error {
 			var emp uuid.UUID
 			var n int
@@ -438,121 +412,20 @@ func computeTx(ctx context.Context, tx pgx.Tx, id tenancy.Identity, r Run) error
 		return err
 	}
 
-	// 3. Variables, loaded for the whole run with one query each.
-	periodDays := daysBetween(r.PeriodStart, r.PeriodEnd)
-	if final && frequency == "monthly" { // a leaver's month is prorated over the whole calendar month
-		periodDays = hr.Date(r.PeriodEnd.Year(), r.PeriodEnd.Month(), 1).AddDate(0, 1, -1).Day()
-	}
-	hours := func(minutes decimal.Decimal) decimal.Decimal { return minutes.DivRound(decimal.NewFromInt(60), 4) }
-	half := decimal.RequireFromString("0.5")
-	if err := each(`
-		SELECT employee_id, count(*),
-		       count(*) FILTER (WHERE status NOT IN ('weekly_off','holiday')),
-		       count(*) FILTER (WHERE status = 'present'),
-		       count(*) FILTER (WHERE status = 'half_day'),
-		       count(*) FILTER (WHERE status = 'leave'),
-		       count(*) FILTER (WHERE status IN ('absent','unpaid_leave')),
-		       count(*) FILTER (WHERE status = 'holiday'),
-		       coalesce(sum(worked_minutes), 0)::numeric,
-		       coalesce(sum(ot_minutes) FILTER (WHERE status NOT IN ('weekly_off','holiday')), 0)::numeric,
-		       coalesce(sum(ot_minutes) FILTER (WHERE status IN ('weekly_off','holiday')), 0)::numeric,
-		       coalesce(sum(ot_minutes * ot_multiplier), 0)::numeric,
-		       coalesce(sum(late_minutes), 0)::numeric,
-		       count(*) FILTER (WHERE late_minutes > 0)
-		FROM hr.attendance_days WHERE company_id = $1 AND employee_id = ANY($2) AND work_date BETWEEN $3 AND $4 GROUP BY employee_id`,
-		func(rows pgx.Rows) error {
-			var emp uuid.UUID
-			var total, working, present, halfDays, leave, lop, hol, lateCount int
-			var worked, ot, otHol, otPay, late decimal.Decimal
-			if err := rows.Scan(&emp, &total, &working, &present, &halfDays, &leave, &lop, &hol, &worked, &ot, &otHol, &otPay, &late, &lateCount); err != nil {
-				return err
-			}
-			e := byID[emp]
-			e.attendance = total
-			v := e.vars
-			v["WORKING_DAYS"] = d(working)
-			v["PRESENT_DAYS"] = d(present).Add(half.Mul(d(halfDays)))
-			v["LEAVE_DAYS"] = d(leave)
-			v["LOP_DAYS"] = d(lop).Add(half.Mul(d(halfDays)))
-			v["HOLIDAYS"] = d(hol)
-			v["WORKED_HOURS"], v["OT_HOURS"], v["OT_HOURS_HOLIDAY"], v["OT_PAY_HOURS"] = hours(worked), hours(ot), hours(otHol), hours(otPay)
-			v["LATE_MINUTES"], v["LATE_COUNT"] = late, d(lateCount)
-			return nil
-		}, r.CompanyID, empIDs, r.PeriodStart, r.PeriodEnd); err != nil {
+	// 3. Variables, loaded for the whole run with one query each. Production output of the period
+	// is recorded as piece work first (docs/12 §4.3, ADR-0025).
+	if _, err := syncProductionPieceWork(ctx, tx, r.CompanyID, empIDs, false, r.PeriodStart, r.PeriodEnd); err != nil {
 		return err
 	}
-	if err := each(`
-		SELECT DISTINCT ON (employee_id) employee_id, structure_id, "values", rate FROM payroll.employee_salaries
-		WHERE company_id = $1 AND employee_id = ANY($2) AND effective_from <= $3 ORDER BY employee_id, effective_from DESC`,
-		func(rows pgx.Rows) error {
-			var emp uuid.UUID
-			var raw []byte
-			var structure uuid.UUID
-			var rate decimal.Decimal
-			if err := rows.Scan(&emp, &structure, &raw, &rate); err != nil {
-				return err
-			}
-			e := byID[emp]
-			e.structure, e.rate, e.hasSalary = structure, rate, true
-			e.values = map[string]decimal.Decimal{}
-			return json.Unmarshal(raw, &e.values)
-		}, r.CompanyID, empIDs, r.PeriodEnd); err != nil {
-		return err
-	}
-	if err := each(`SELECT employee_id, sum(qty), sum(amount) FROM payroll.piece_work WHERE company_id = $1 AND employee_id = ANY($2) AND work_date BETWEEN $3 AND $4 GROUP BY employee_id`,
-		func(rows pgx.Rows) error {
-			var emp uuid.UUID
-			var qty, amount decimal.Decimal
-			if err := rows.Scan(&emp, &qty, &amount); err != nil {
-				return err
-			}
-			byID[emp].vars["PIECES"], byID[emp].vars["PIECE_AMOUNT"] = qty, amount
-			return nil
-		}, r.CompanyID, empIDs, r.PeriodStart, r.PeriodEnd); err != nil {
-		return err
-	}
-	tyStart, tyEnd := taxYear(r.PeriodEnd, taxStartMonth)
-	if err := each(`
-		SELECT p.employee_id, sum(p.taxable_gross), sum(p.tax) FROM payroll.payslips p JOIN payroll.runs r ON r.id = p.run_id
-		WHERE r.company_id = $1 AND r.status IN ('posted','paid') AND p.employee_id = ANY($2) AND p.period_end >= $3 AND p.period_end < $4 GROUP BY p.employee_id`,
-		func(rows pgx.Rows) error {
-			var emp uuid.UUID
-			var taxable, tax decimal.Decimal
-			if err := rows.Scan(&emp, &taxable, &tax); err != nil {
-				return err
-			}
-			byID[emp].vars["YTD_TAXABLE"], byID[emp].vars["YTD_TAX"] = taxable, tax
-			return nil
-		}, r.CompanyID, empIDs, tyStart, r.PeriodStart); err != nil {
-		return err
-	}
-	if err := each(`
-		SELECT i.employee_id, coalesce(sum(i.amount - i.paid_amount) FILTER (WHERE i.due_period <= $3), 0), sum(i.amount - i.paid_amount)
-		FROM payroll.loan_installments i JOIN payroll.loans l ON l.id = i.loan_id
-		WHERE l.company_id = $1 AND l.status = 'active' AND i.employee_id = ANY($2) AND i.status IN ('pending','partly_paid') GROUP BY i.employee_id`,
-		func(rows pgx.Rows) error {
-			var emp uuid.UUID
-			var due, outstanding decimal.Decimal
-			if err := rows.Scan(&emp, &due, &outstanding); err != nil {
-				return err
-			}
-			if final {
-				due = outstanding // a leaver repays everything
-			}
-			byID[emp].vars["LOAN_DUE"], byID[emp].vars["LOAN_OUTSTANDING"] = due, outstanding
-			return nil
-		}, r.CompanyID, empIDs, r.PeriodEnd); err != nil {
+	if err := loadVars(ctx, tx, varScope{companyID: r.CompanyID, from: r.PeriodStart, to: r.PeriodEnd, taxStartMonth: taxStartMonth,
+		final: final, ids: empIDs, byID: byID}); err != nil {
 		return err
 	}
 	// One-off inputs: release the ones this run held, then take everything pending up to the period end.
 	if _, err := tx.Exec(ctx, `UPDATE payroll.inputs SET run_id = NULL WHERE run_id = $1 AND NOT consumed`, r.ID); err != nil {
 		return err
 	}
-	builtin := map[string]bool{}
-	for _, v := range BuiltinVars {
-		builtin[v] = true
-	}
-	if err := each(`
+	if err := eachRow(ctx, tx, `
 		UPDATE payroll.inputs SET run_id = $1
 		WHERE company_id = $2 AND employee_id = ANY($3) AND NOT consumed AND run_id IS NULL AND effective_date <= $4
 		RETURNING employee_id, code, amount`,
@@ -563,49 +436,18 @@ func computeTx(ctx context.Context, tx pgx.Tx, id tenancy.Identity, r Run) error
 			if err := rows.Scan(&emp, &code, &amount); err != nil {
 				return err
 			}
-			e := byID[emp]
-			if builtin[code] {
-				e.vars[code] = e.vars[code].Add(amount)
-			} else {
-				e.inputs[code] = e.inputs[code].Add(amount)
-			}
+			addInput(byID[emp], code, amount)
 			return nil
 		}, r.ID, r.CompanyID, empIDs, r.PeriodEnd); err != nil {
 		return err
 	}
-	var slabs []SlabRow
-	if err := each(`SELECT from_amount, to_amount, fixed, rate FROM payroll.tax_slabs WHERE company_id = $1 AND country = $2 AND tax_year = $3`,
-		func(rows pgx.Rows) error {
-			var s SlabRow
-			var to decimal.NullDecimal
-			if err := rows.Scan(&s.From, &to, &s.Fixed, &s.Rate); err != nil {
-				return err
-			}
-			if to.Valid {
-				s.To = &to.Decimal
-			}
-			slabs = append(slabs, s)
-			return nil
-		}, r.CompanyID, country, tyEnd.Year()); err != nil {
+	tc, err := loadTaxContext(ctx, tx, r.CompanyID, country, taxStartMonth, frequency, r.PeriodEnd)
+	if err != nil {
 		return err
 	}
-	slab := SlabFunc(slabs)
-
-	monthsLeft := (tyEnd.Year()-r.PeriodEnd.Year())*12 + int(tyEnd.Month()) - int(r.PeriodEnd.Month())
-	daysLeft := daysBetween(r.PeriodEnd, tyEnd) - 1
-	periodsLeft := monthsLeft
-	switch frequency {
-	case "semi_monthly":
-		periodsLeft = monthsLeft * 2
-		if r.PeriodEnd.Day() <= 15 {
-			periodsLeft++
-		}
-	case "biweekly":
-		periodsLeft = daysLeft / 14
-	case "weekly":
-		periodsLeft = daysLeft / 7
-	case "daily":
-		periodsLeft = daysLeft
+	periodDays := daysBetween(r.PeriodStart, r.PeriodEnd)
+	if final && frequency == "monthly" { // a leaver's month is prorated over the whole calendar month
+		periodDays = hr.Date(r.PeriodEnd.Year(), r.PeriodEnd.Month(), 1).AddDate(0, 1, -1).Day()
 	}
 
 	// 4. Compute each payslip. Structures are compiled once.
@@ -633,17 +475,7 @@ func computeTx(ctx context.Context, tx pgx.Tx, id tenancy.Identity, r Run) error
 	}
 	for _, e := range emps {
 		v := e.vars
-		v["PERIOD_DAYS"] = d(periodDays)
-		// Days of the period outside the employment, and days with no attendance at all, are unpaid.
-		missing := periodDays - e.attendance
-		if missing < 0 {
-			missing = 0
-		}
-		v["LOP_DAYS"] = v["LOP_DAYS"].Add(d(missing))
-		v["PAID_DAYS"] = d(periodDays).Sub(v["LOP_DAYS"])
-		v["RATE"] = e.rate
-		v["MONTHS_LEFT"], v["PERIODS_LEFT"] = d(monthsLeft), d(periodsLeft)
-		v["YEARS_OF_SERVICE"] = decimal.NewFromInt(int64(daysBetween(hr.DateOf(e.join), r.PeriodEnd))).DivRound(decimal.RequireFromString("365.25"), 4)
+		finishVars(e, periodDays, tc, r.PeriodEnd)
 		if final {
 			v["FINAL"] = decimal.NewFromInt(1)
 			v["LEAVE_ENCASH_DAYS"] = v["LEAVE_ENCASH_DAYS"].Add(leaveDays)
@@ -653,6 +485,8 @@ func computeTx(ctx context.Context, tx pgx.Tx, id tenancy.Identity, r Run) error
 		switch {
 		case !e.hasSalary:
 			cerr = errors.New("no salary structure is assigned")
+		case payTypeClash(e.payType, frequency) != "":
+			cerr = errors.New(payTypeClash(e.payType, frequency))
 		default:
 			plan, ok := plans[e.structure]
 			if !ok && planErr[e.structure] == nil {
@@ -673,7 +507,7 @@ func computeTx(ctx context.Context, tx pgx.Tx, id tenancy.Identity, r Run) error
 				}
 			}
 			if cerr == nil {
-				slip, cerr = plan.Compute(SlipInput{Vars: v, Values: e.values, Inputs: e.inputs, Slab: slab, NetRounding: netRounding})
+				slip, cerr = plan.Compute(SlipInput{Vars: v, Values: e.values, Inputs: e.inputs, Slab: tc.slab, NetRounding: netRounding})
 			}
 		}
 		slipID := ids.New()

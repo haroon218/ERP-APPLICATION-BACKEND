@@ -69,6 +69,25 @@ func (f *Formula) Source() string { return f.src }
 // Vars returns the distinct variables the formula reads, sorted.
 func (f *Formula) Vars() []string { return f.vars }
 
+// VarPos returns the 0-based position of the first use of variable name in the formula, or -1.
+func (f *Formula) VarPos(name string) int {
+	pos := -1
+	var walk func(n *node)
+	walk = func(n *node) {
+		if n == nil {
+			return
+		}
+		if n.kind == nodeVar && n.name == name && (pos < 0 || n.pos < pos) {
+			pos = n.pos
+		}
+		for _, a := range n.args {
+			walk(a)
+		}
+	}
+	walk(f.root)
+	return pos
+}
+
 var funcArity = map[string][2]int{ // min and max number of arguments
 	"min": {2, 8}, "max": {2, 8}, "round": {1, 2}, "floor": {1, 1}, "ceil": {1, 1},
 	"abs": {1, 1}, "if": {3, 3}, "slab": {1, 1}, "prorate": {1, 1},

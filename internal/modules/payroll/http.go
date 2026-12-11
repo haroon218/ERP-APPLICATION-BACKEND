@@ -2,6 +2,7 @@ package payroll
 
 import (
 	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -11,6 +12,7 @@ import (
 	"github.com/erp/erp/internal/platform/auth"
 	"github.com/erp/erp/internal/platform/httpx"
 	"github.com/erp/erp/internal/platform/tenancy"
+	"github.com/erp/erp/internal/shared/apperr"
 )
 
 // Mount registers the payroll routes under /payroll. Handlers decode, call the service and encode.
@@ -131,10 +133,36 @@ func (s *Service) Routes() chi.Router {
 		id, err := s.CreateStructure(r.Context(), in)
 		return idOut{id}, err
 	}))
+	// The formula tester: evaluates a saved or draft structure for sample values or an employee's
+	// period without saving; formula errors come back with their position.
+	need(PermStructureCreate).Post("/structures/preview", post(http.StatusOK, func(r *http.Request, in PreviewInput) (any, error) {
+		in.CompanyID = companyOf(r)
+		return s.PreviewStructure(r.Context(), in)
+	}))
 	need(PermStructureCreate).Post("/pay-groups", post(http.StatusCreated, func(r *http.Request, in PayGroupInput) (any, error) {
 		in.CompanyID = companyOf(r)
 		id, err := s.CreatePayGroup(r.Context(), in)
 		return idOut{id}, err
+	}))
+	// The pay group's calendar: ?from=2027-01-01 (default today) and ?count= periods (default 12, max 60).
+	need(PermStructureView).Get("/pay-groups/{id}/periods", act(func(r *http.Request, id uuid.UUID) (any, error) {
+		var from time.Time
+		if v := r.URL.Query().Get("from"); v != "" {
+			t, err := time.Parse("2006-01-02", v)
+			if err != nil {
+				return nil, apperr.Validation("bad_date", "from must be a date like 2027-01-01")
+			}
+			from = t
+		}
+		count := 0
+		if v := r.URL.Query().Get("count"); v != "" {
+			n, err := strconv.Atoi(v)
+			if err != nil || n < 1 {
+				return nil, apperr.Validation("bad_count", "count must be a number from 1 to 60")
+			}
+			count = n
+		}
+		return s.PayGroupPeriods(r.Context(), companyOf(r), id, from, count)
 	}))
 	need(PermComponentView).Get("/components", page(100, 500, func(r *http.Request, after string, limit int) ([]ComponentInfo, error) {
 		return s.ListComponents(r.Context(), companyOf(r), after, limit)

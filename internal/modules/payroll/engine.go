@@ -52,6 +52,25 @@ type Component struct {
 	Default     *decimal.Decimal `json:"default_value,omitempty"`
 }
 
+// CycleError is BuildPlan's formula_cycle error with the cycle as a list: A, B, A.
+type CycleError struct {
+	Path []string
+	err  *apperr.Error
+}
+
+func (e *CycleError) Error() string { return e.err.Error() }
+func (e *CycleError) Unwrap() error { return e.err }
+
+// ComponentError is a component that could not be computed (Plan.Compute). Err is often a
+// *FormulaError with the position in the formula.
+type ComponentError struct {
+	Code string
+	Err  error
+}
+
+func (e *ComponentError) Error() string { return fmt.Sprintf("component %s: %v", e.Code, e.Err) }
+func (e *ComponentError) Unwrap() error { return e.Err }
+
 type step struct {
 	agg  string     // aggregate name, or ""
 	comp *Component // component, or nil
@@ -175,7 +194,7 @@ func BuildPlan(components []Component, extraVars ...string) (*Plan, error) {
 					break
 				}
 			}
-			return apperr.Validation("formula_cycle", "components depend on each other in a cycle: %s", strings.Join(path, " → "))
+			return &CycleError{Path: path, err: apperr.Validation("formula_cycle", "components depend on each other in a cycle: %s", strings.Join(path, " → "))}
 		}
 		color[n] = grey
 		stack = append(stack, n)
@@ -297,7 +316,7 @@ func (p *Plan) Compute(in SlipInput) (Slip, error) {
 		case CalcFormula:
 			v, err := s.f.Eval(Env{Vars: vars, Slab: in.Slab})
 			if err != nil {
-				return Slip{}, fmt.Errorf("component %s: %w", c.Code, err)
+				return Slip{}, &ComponentError{Code: c.Code, Err: err}
 			}
 			amount = v
 			used = make(map[string]string, len(s.f.Vars()))
