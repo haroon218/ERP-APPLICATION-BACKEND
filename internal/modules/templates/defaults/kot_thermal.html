@@ -1,0 +1,18 @@
+<div class="receipt">
+  <div class="r-title" style="font-size:1.6em">{{upper (default station doc_label)}}{{#if copy}} ({{copy}}){{/if}}</div>
+  {{#if table}}<div class="r-total center">{{t "table"}} <bdi>{{table}}</bdi></div>{{/if}}
+  {{#if order_type}}<div class="center bold">{{upper (t order_type)}}</div>{{/if}}
+  <div class="r-row"><span><bdi>{{doc_no}}</bdi></span><span>{{datetime date}}</span></div>
+  {{#if order_no}}<div>{{t "order"}}: <bdi>{{order_no}}</bdi></div>{{/if}}
+  {{#if (or waiter covers)}}<div class="r-row"><span>{{#if waiter}}{{t "waiter"}}: {{waiter}}{{/if}}</span><span>{{#if covers}}{{t "covers"}}: {{covers}}{{/if}}</span></div>{{/if}}
+  <hr class="rule">
+  {{#each lines}}
+  {{#if course}}<div class="center small muted">— {{upper course}} —</div>{{/if}}
+  <div class="r-total" style="font-size:1.3em">{{#if void}}{{t "void_line"}} {{/if}}{{qty qty}} × {{name}}</div>
+  {{#each modifiers}}<div style="padding-inline-start:4mm">+ {{this}}</div>{{/each}}
+  {{#if notes}}<div class="bold" style="padding-inline-start:4mm">** {{notes}}</div>{{/if}}
+  {{/each}}
+  <hr class="rule">
+  <div class="r-row small"><span>{{t "items"}}: {{count lines}}</span><span>{{t "qty"}}: {{qty total_qty}}</span></div>
+  {{#if notes}}<div class="bold pre">{{notes}}</div>{{/if}}
+</div>

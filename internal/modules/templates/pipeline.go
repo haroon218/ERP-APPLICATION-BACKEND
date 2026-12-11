@@ -80,6 +80,12 @@ func builtinFile(docType, paper string) (file, css string, ok bool) {
 			return "pos_receipt_80.html", "thermal.css", true
 		case docType == DocPayment:
 			return "payment_thermal.html", "thermal.css", true
+		case docType == DocXReport || docType == DocZReport:
+			return "shift_report_thermal.html", "thermal.css", true
+		case docType == DocKOT:
+			return "kot_thermal.html", "thermal.css", true
+		case docType == DocPackingSlip:
+			return "packing_slip_thermal.html", "thermal.css", true
 		}
 	case PaperA4, PaperLetter:
 		switch {
@@ -93,6 +99,8 @@ func builtinFile(docType, paper string) (file, css string, ok bool) {
 			return "payslip_a4.html", "a4.css", true
 		case docType == DocPickList:
 			return "pick_list_a4.html", "a4.css", true
+		case docType == DocPackingSlip:
+			return "packing_slip_a4.html", "a4.css", true
 		}
 	case PaperLabel:
 		if docType == DocLabel {
@@ -127,6 +135,7 @@ var docLabelKeys = map[string]string{
 	DocDeliveryNote: "delivery_note", DocCreditNote: "credit_note", DocPurchaseOrder: "purchase_order", DocGRN: "grn",
 	DocPurchaseReturn: "purchase_return", DocPayment: "payment_receipt", DocStatement: "statement", DocPayslip: "payslip",
 	DocPickList: "pick_list", DocLabel: "items", DocVendorBill: "vendor_bill",
+	DocPackingSlip: "packing_slip", DocXReport: "x_report", DocZReport: "z_report", DocKOT: "kot",
 }
 
 func pageCSS(paper string) string {

@@ -1,0 +1,25 @@
+<div class="receipt">
+  <div class="r-head">
+    <div class="r-name">{{company.name}}</div>
+    {{#if branch.name}}<div>{{branch.name}}</div>{{/if}}
+    {{#if (or branch.phone company.phone)}}<div>{{t "tel"}}: <bdi>{{default branch.phone company.phone}}</bdi></div>{{/if}}
+  </div>
+  <hr class="rule">
+  <div class="r-title">{{doc_label}}{{#if copy}} ({{copy}}){{/if}}</div>
+  <div class="r-row"><span><bdi>{{doc_no}}</bdi></span><span>{{date date}}</span></div>
+  {{#if order_no}}<div>{{t "order"}}: <bdi>{{order_no}}</bdi></div>{{/if}}
+  {{#if customer.name}}<div>{{t "customer"}}: <span class="bold">{{customer.name}}</span></div>{{/if}}
+  {{#if ship_to}}<div class="small pre">{{ship_to}}</div>{{/if}}
+  {{#if (or carrier tracking_no)}}<div>{{t "carrier"}}: {{carrier}} <bdi>{{tracking_no}}</bdi></div>{{/if}}
+  {{#each cartons}}
+  <hr class="rule">
+  <div class="r-row bold"><span>{{t "carton"}} {{no}}/{{../carton_count}} <bdi class="small">{{doc_no}}</bdi></span><span>{{#if weight}}{{qty weight}} kg{{/if}}</span></div>
+  {{#each lines}}<div class="r-row"><span>{{item}} <span class="small muted"><bdi>{{code}}</bdi>{{#if lot_no}} · {{t "lot"}} <bdi>{{lot_no}}</bdi>{{/if}}</span></span><span class="num">{{qty qty uom=uom}}</span></div>{{/each}}
+  {{/each}}
+  <hr class="rule">
+  <div class="r-row bold"><span>{{t "cartons"}}: {{carton_count}}</span><span>{{t "qty"}}: {{qty total_qty}}</span></div>
+  {{#if total_weight}}<div class="r-row"><span>{{t "total_weight"}}</span><span>{{qty total_weight}} kg</span></div>{{/if}}
+  {{#if notes}}<div class="small pre">{{notes}}</div>{{/if}}
+  <div class="r-sign">{{t "received_by"}}</div>
+  <div class="center r-foot pre">{{company.footer}}</div>
+</div>

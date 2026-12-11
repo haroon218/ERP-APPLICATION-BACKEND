@@ -18,6 +18,7 @@ import (
 	"github.com/erp/erp/internal/platform/db"
 	"github.com/erp/erp/internal/platform/events"
 	"github.com/erp/erp/internal/platform/httpx"
+	"github.com/erp/erp/internal/platform/metrics"
 	"github.com/erp/erp/internal/platform/storage"
 	"github.com/erp/erp/internal/wiring"
 )
@@ -76,23 +77,38 @@ func run(log *slog.Logger) error {
 		events.NewDispatcher(pool, bus, log).Run(ctx, cfg.OutboxInterval)
 	}()
 
+	// Metrics: on the public listener behind a bearer token (or loopback only outside production),
+	// or on a separate internal listener when ERP_METRICS_ADDR is set.
+	var reg *metrics.Registry
+	if cfg.MetricsEnabled {
+		reg = metrics.Standard(pool, log)
+	}
 	srv := &http.Server{
 		Addr: cfg.HTTPAddr,
 		Handler: server.New(server.Options{
 			Deps: deps, Auth: authSvc, PlatformToken: cfg.PlatformToken, AllowedOrigins: cfg.AllowedOrigins,
 			TrustProxy: os.Getenv("ERP_TRUST_PROXY") == "true",
 			Files:      files, MaxUploadBytes: cfg.UploadMaxBytes,
+			Metrics: reg, MetricsPublic: cfg.MetricsAddr == "", MetricsToken: cfg.MetricsToken, MetricsLoopback: !cfg.Production(),
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       120 * time.Second,
 	}
-	errc := make(chan error, 1)
+	errc := make(chan error, 2)
 	go func() {
 		log.Info("api listening", "addr", cfg.HTTPAddr, "env", cfg.Env)
 		errc <- srv.ListenAndServe()
 	}()
+	var metricsSrv *http.Server
+	if reg != nil && cfg.MetricsAddr != "" {
+		metricsSrv = &http.Server{Addr: cfg.MetricsAddr, Handler: reg.InternalHandler(), ReadHeaderTimeout: 5 * time.Second}
+		go func() {
+			log.Info("metrics listening", "addr", cfg.MetricsAddr)
+			errc <- metricsSrv.ListenAndServe()
+		}()
+	}
 
 	select {
 	case err := <-errc:
@@ -105,6 +121,9 @@ func run(log *slog.Logger) error {
 	shutCtx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	err = srv.Shutdown(shutCtx)
+	if metricsSrv != nil {
+		_ = metricsSrv.Shutdown(shutCtx)
+	}
 	stop()
 	<-dispatcherDone
 	return err

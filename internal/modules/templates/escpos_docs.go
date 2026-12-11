@@ -16,7 +16,7 @@ import (
 // printers through /labels/print.
 func hasESCPOS(docType string) bool {
 	switch docType {
-	case DocPayment, DocStatement, DocPayslip, DocPickList:
+	case DocPayment, DocStatement, DocPayslip, DocPickList, DocPackingSlip, DocXReport, DocZReport, DocKOT:
 		return true
 	}
 	return isTradeDoc(docType)
@@ -56,6 +56,24 @@ func ESCPOSFor(docType string, v any, opt ESCPOSOptions) ([]byte, error) {
 			return nil, err
 		}
 		return PickListESCPOS(p, opt), nil
+	case docType == DocPackingSlip:
+		p, err := asContract[PackingSlip](v)
+		if err != nil {
+			return nil, err
+		}
+		return PackingSlipESCPOS(p, opt), nil
+	case docType == DocXReport || docType == DocZReport:
+		r, err := asContract[ShiftReport](v)
+		if err != nil {
+			return nil, err
+		}
+		return ShiftReportESCPOS(r, opt), nil
+	case docType == DocKOT:
+		k, err := asContract[KOT](v)
+		if err != nil {
+			return nil, err
+		}
+		return KOTESCPOS(k, opt), nil
 	}
 	return nil, apperr.Validation("bad_output", "ESC/POS printing is not available for %s; print it as html or pdf", docType)
 }

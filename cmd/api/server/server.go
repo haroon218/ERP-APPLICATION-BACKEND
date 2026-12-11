@@ -13,6 +13,7 @@ import (
 	"github.com/erp/erp/internal/modules/inventory"
 	"github.com/erp/erp/internal/platform/auth"
 	"github.com/erp/erp/internal/platform/httpx"
+	"github.com/erp/erp/internal/platform/metrics"
 	"github.com/erp/erp/internal/platform/storage"
 	"github.com/erp/erp/internal/shared/apperr"
 )
@@ -33,6 +34,13 @@ type Options struct {
 	Files storage.Store
 	// MaxUploadBytes limits one attachment; 0 means core.DefaultMaxUploadBytes.
 	MaxUploadBytes int64
+	// Metrics records request counts and latency; nil turns metrics off.
+	Metrics *metrics.Registry
+	// MetricsPublic serves GET /metrics on this router. It answers a bearer MetricsToken when one
+	// is set, else only loopback callers when MetricsLoopback is set, else nobody (404).
+	MetricsPublic   bool
+	MetricsToken    string
+	MetricsLoopback bool
 }
 
 // New returns the API handler.
@@ -49,11 +57,17 @@ func New(o Options) http.Handler {
 	coreH.Svc.Files, coreH.Svc.MaxUploadBytes = o.Files, o.MaxUploadBytes
 
 	r := chi.NewRouter()
+	if o.Metrics != nil {
+		r.Use(httpx.Metrics(o.Metrics))
+	}
 	r.Use(httpx.RequestContext(o.TrustProxy))
 	r.Use(httpx.AccessLog(d.Log))
 	r.Use(httpx.Recover(d.Log))
 	r.Use(httpx.SecurityHeaders)
 	r.Use(httpx.CORS(o.AllowedOrigins))
+	if o.Metrics != nil && o.MetricsPublic {
+		r.Method(http.MethodGet, "/metrics", o.Metrics.Handler(o.MetricsToken, o.MetricsLoopback))
+	}
 
 	r.NotFound(func(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, r, &apperr.Error{Status: http.StatusNotFound, Code: "not_found", Title: "Not found", Detail: "There is nothing at this address."})

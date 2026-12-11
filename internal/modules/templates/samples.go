@@ -175,6 +175,12 @@ func SampleData(docType, locale string) (map[string]any, bool) {
 		return ToMap(sampleLabels(locale)), true
 	case DocPickList:
 		return ToMap(samplePickList(locale)), true
+	case DocPackingSlip:
+		return ToMap(samplePackingSlip(locale)), true
+	case DocXReport, DocZReport:
+		return ToMap(sampleShiftReport(docType, locale)), true
+	case DocKOT:
+		return ToMap(sampleKOT(locale)), true
 	}
 	return nil, false
 }

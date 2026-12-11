@@ -46,6 +46,10 @@ var printPerms = map[string][]string{
 	DocPayslip:        {"payroll.payslip.print"},
 	DocLabel:          {PermLabelPrint},
 	DocPickList:       {"wms.wave.print", "wms.task.print"},
+	DocPackingSlip:    {"wms.package.print", "wms.package.view", "sales.delivery.print"},
+	DocXReport:        {"pos.shift.print", "pos.shift.view"},
+	DocZReport:        {"pos.shift.print", "pos.shift.view"},
+	DocKOT:            {"pos.kot.print", "pos.sale.print"},
 }
 
 // PrintPermissions returns the permissions that allow printing a document type; holding any one

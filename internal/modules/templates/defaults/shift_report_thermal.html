@@ -1,0 +1,60 @@
+<div class="receipt">
+  <div class="r-head">
+    <div class="r-name">{{company.name}}</div>
+    {{#if branch.name}}<div>{{branch.name}}</div>{{/if}}
+    {{#if (or branch.address company.address)}}<div>{{default branch.address company.address}}</div>{{/if}}
+  </div>
+  <hr class="rule">
+  <div class="r-title">{{doc_label}}{{#if copy}} ({{copy}}){{/if}}</div>
+  {{#if (eq kind "x")}}<div class="center small">{{t "x_not_final"}}</div>{{/if}}
+  <div class="r-row"><span><bdi>{{doc_no}}</bdi></span><span>{{date business_date}}</span></div>
+  <div class="r-row"><span>{{t "register"}}: {{default register register_code}}</span><span>{{t "shift"}} <bdi>{{shift_no}}</bdi></span></div>
+  {{#if cashier}}<div>{{t "cashier"}}: {{cashier}}</div>{{/if}}
+  <div class="r-row"><span>{{t "opened"}}</span><span>{{datetime opened_at}}</span></div>
+  {{#if closed_at}}<div class="r-row"><span>{{t "closed"}}</span><span>{{datetime closed_at}}</span></div>{{/if}}
+  {{#if closed_by}}<div class="r-row"><span>{{t "closed_by"}}</span><span>{{closed_by}}</span></div>{{/if}}
+  {{#if revision}}<div class="bold">{{t "revision"}} {{revision}} · {{t "late_receipts"}}: {{late_receipts}}</div>{{/if}}
+  <hr class="rule">
+  <div class="r-row"><span>{{t "receipts"}}</span><span class="num">{{receipts}}</span></div>
+  {{#if first_receipt}}<div class="r-row small"><span>{{t "first_receipt"}}</span><span><bdi>{{first_receipt}}</bdi></span></div>
+  <div class="r-row small"><span>{{t "last_receipt"}}</span><span><bdi>{{last_receipt}}</bdi></span></div>{{/if}}
+  <div class="r-row"><span>{{t "gross_sales"}}</span><span class="num">{{money gross_sales}}</span></div>
+  <div class="r-row"><span>{{t "discount"}}</span><span class="num">{{#if discounts}}-{{/if}}{{money discounts}}</span></div>
+  {{#if rounding}}<div class="r-row"><span>{{t "rounding"}}</span><span class="num">{{money rounding}}</span></div>{{/if}}
+  <div class="r-row"><span>{{t "tax"}}</span><span class="num">{{money tax}}</span></div>
+  <div class="r-row r-total"><span>{{t "net_sales"}}</span><span class="num">{{money net_sales}}</span></div>
+  <div class="r-row"><span>{{t "credit_sales"}}</span><span class="num">{{money credit_sales}}</span></div>
+  <div class="r-row"><span>{{t "voids"}} ({{voids}})</span><span class="num">{{money void_total}}</span></div>
+  <div class="r-row"><span>{{t "returns"}} ({{returns}})</span><span class="num">{{money returns_total}}</span></div>
+  {{#if returns}}<div class="r-row small"><span>{{t "cash_refunds"}}</span><span class="num">{{money cash_refunds}}</span></div>
+  <div class="r-row small"><span>{{t "other_refunds"}}</span><span class="num">{{money other_refunds}}</span></div>{{/if}}
+  {{#if tenders}}
+  <hr class="rule">
+  <div class="bold">{{t "tenders"}}</div>
+  {{#each tenders}}<div class="r-row"><span>{{method}} ×{{count}}</span><span class="num">{{money amount}}</span></div>{{/each}}
+  {{/if}}
+  {{#if categories}}
+  <hr class="rule">
+  <div class="bold">{{t "categories"}}</div>
+  {{#each categories}}<div class="r-row"><span>{{name}} <span class="small muted">{{qty qty}}</span></span><span class="num">{{money sales}}</span></div>{{/each}}
+  {{/if}}
+  <hr class="rule">
+  <div class="bold">{{t "cash_drawer"}}</div>
+  <div class="r-row"><span>{{t "opening_float"}}</span><span class="num">{{money opening_float}}</span></div>
+  <div class="r-row"><span>+ {{t "cash_sales"}}</span><span class="num">{{money cash_sales}}</span></div>
+  <div class="r-row"><span>− {{t "cash_refunds"}}</span><span class="num">{{money cash_refunds}}</span></div>
+  <div class="r-row"><span>+ {{t "cash_in"}}</span><span class="num">{{money cash_in}}</span></div>
+  <div class="r-row"><span>− {{t "cash_out"}}</span><span class="num">{{money cash_out}}</span></div>
+  <div class="r-row"><span>− {{t "drops"}}</span><span class="num">{{money drops}}</span></div>
+  <div class="r-row bold"><span>{{t "expected_cash"}}</span><span class="num">{{money expected_cash}}</span></div>
+  {{#if counted}}
+  <div class="r-row"><span>{{t "counted_cash"}}</span><span class="num">{{money counted_cash}}</span></div>
+  <div class="r-row r-total"><span>{{t "variance"}}</span><span class="num">{{money variance}}</span></div>
+  {{/if}}
+  {{#if held_carts}}<div class="r-row small"><span>{{t "held_carts"}}</span><span>{{held_carts}}</span></div>{{/if}}
+  <div class="r-row small"><span>{{t "drawer_opens"}}</span><span>{{drawer_opens}}</span></div>
+  {{#if notes}}<div class="small pre">{{notes}}</div>{{/if}}
+  <div class="center small r-foot">{{t "printed_at"}} {{datetime printed_at}}{{#if printed_by}} · {{printed_by}}{{/if}}</div>
+  <div class="r-sign">{{t "cashier"}}</div>
+  <div class="r-sign">{{t "signature"}}</div>
+</div>

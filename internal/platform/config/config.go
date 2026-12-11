@@ -3,6 +3,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"strconv"
 	"strings"
@@ -30,33 +31,80 @@ type Config struct {
 	FilesDir string
 	// UploadMaxBytes limits one uploaded file (ERP_UPLOAD_MAX_MB, default 20).
 	UploadMaxBytes int64
+
+	// Metrics (Prometheus text format, GET /metrics). ERP_METRICS=off turns them off.
+	MetricsEnabled bool
+	// MetricsAddr (ERP_METRICS_ADDR, e.g. 127.0.0.1:9090) serves /metrics on a separate, internal
+	// listener instead of the public one.
+	MetricsAddr string
+	// MetricsToken (ERP_METRICS_TOKEN) lets a scraper read /metrics on the public listener with
+	// "Authorization: Bearer <token>". Without it the public /metrics answers only loopback callers
+	// outside production, and nobody in production.
+	MetricsToken string
 }
 
 // Embedded reports whether the process should start its own PostgreSQL.
 func (c Config) Embedded() bool { return c.DBAppURL == "" }
 
+// Production reports whether ERP_ENV is production.
+func (c Config) Production() bool { return c.Env == "production" }
+
 const devSecret = "dev-only-secret-change-me-0123456789abcdef"
 
 // Load reads the environment. In production (ERP_ENV=production) secrets must be set explicitly.
+// A variable that is set but cannot be parsed is an error, not a silent default.
 func Load() (Config, error) {
+	var errs []error
+	p := parser{errs: &errs}
 	c := Config{
 		DBOwnerURL:     os.Getenv("ERP_DB_OWNER_URL"),
 		DBAppURL:       os.Getenv("ERP_DB_URL"),
 		EmbeddedDir:    env("ERP_EMBEDDED_DIR", ".data/pg"),
-		EmbeddedPort:   uint32(envInt("ERP_EMBEDDED_PORT", 54330)),
 		HTTPAddr:       env("ERP_HTTP_ADDR", ":8080"),
 		JWTSecret:      []byte(env("ERP_JWT_SECRET", devSecret)),
-		AccessTTL:      envDur("ERP_ACCESS_TTL", 15*time.Minute),
-		RefreshTTL:     envDur("ERP_REFRESH_TTL", 30*24*time.Hour),
+		AccessTTL:      p.dur("ERP_ACCESS_TTL", 15*time.Minute),
+		RefreshTTL:     p.dur("ERP_REFRESH_TTL", 30*24*time.Hour),
 		PlatformToken:  os.Getenv("ERP_PLATFORM_TOKEN"),
 		Env:            env("ERP_ENV", "development"),
-		OutboxInterval: envDur("ERP_OUTBOX_INTERVAL", 2*time.Second),
+		OutboxInterval: p.dur("ERP_OUTBOX_INTERVAL", 2*time.Second),
 		FilesDir:       env("ERP_FILES_DIR", ".data/files"),
-		UploadMaxBytes: int64(envInt("ERP_UPLOAD_MAX_MB", 20)) << 20,
+		MetricsEnabled: p.boolean("ERP_METRICS", true),
+		MetricsAddr:    os.Getenv("ERP_METRICS_ADDR"),
+		MetricsToken:   os.Getenv("ERP_METRICS_TOKEN"),
 	}
-	if c.UploadMaxBytes <= 0 || c.UploadMaxBytes > 1<<30 {
-		return c, errors.New("config: ERP_UPLOAD_MAX_MB must be between 1 and 1024")
+	port := p.integer("ERP_EMBEDDED_PORT", 54330)
+	if port < 1 || port > 65535 {
+		errs = append(errs, fmt.Errorf("ERP_EMBEDDED_PORT must be between 1 and 65535, got %d", port))
 	}
+	c.EmbeddedPort = uint32(port)
+	mb := p.integer("ERP_UPLOAD_MAX_MB", 20)
+	if mb < 1 || mb > 1024 {
+		errs = append(errs, errors.New("ERP_UPLOAD_MAX_MB must be between 1 and 1024"))
+	}
+	c.UploadMaxBytes = int64(mb) << 20
+	for _, d := range []struct {
+		name string
+		v    time.Duration
+	}{{"ERP_ACCESS_TTL", c.AccessTTL}, {"ERP_REFRESH_TTL", c.RefreshTTL}, {"ERP_OUTBOX_INTERVAL", c.OutboxInterval}} {
+		if d.v <= 0 {
+			errs = append(errs, fmt.Errorf("%s must be positive, got %s", d.name, d.v))
+		}
+	}
+	if c.RefreshTTL > 0 && c.AccessTTL > c.RefreshTTL {
+		errs = append(errs, errors.New("ERP_ACCESS_TTL must not be longer than ERP_REFRESH_TTL"))
+	}
+	switch c.Env {
+	case "development", "test", "staging", "production":
+	default:
+		errs = append(errs, fmt.Errorf("ERP_ENV must be development, test, staging or production, got %q", c.Env))
+	}
+	if c.MetricsToken != "" && len(c.MetricsToken) < 16 {
+		errs = append(errs, errors.New("ERP_METRICS_TOKEN must be at least 16 characters"))
+	}
+	if len(errs) > 0 {
+		return c, fmt.Errorf("config: %w", errors.Join(errs...))
+	}
+
 	for _, o := range strings.Split(env("ERP_ALLOWED_ORIGINS", "http://localhost:4200"), ",") {
 		if o = strings.TrimSpace(o); o != "" {
 			c.AllowedOrigins = append(c.AllowedOrigins, o)
@@ -65,7 +113,7 @@ func Load() (Config, error) {
 	if c.DBAppURL != "" && c.DBOwnerURL == "" {
 		return c, errors.New("config: ERP_DB_OWNER_URL is required when ERP_DB_URL is set (migrations run as the owner role)")
 	}
-	if c.Env == "production" {
+	if c.Production() {
 		if string(c.JWTSecret) == devSecret || len(c.JWTSecret) < 32 {
 			return c, errors.New("config: ERP_JWT_SECRET must be set to at least 32 characters in production")
 		}
@@ -88,16 +136,44 @@ func env(k, def string) string {
 	return def
 }
 
-func envInt(k string, def int) int {
-	if v, err := strconv.Atoi(os.Getenv(k)); err == nil {
-		return v
+// parser reads typed variables and collects the ones that do not parse.
+type parser struct{ errs *[]error }
+
+func (p parser) integer(k string, def int) int {
+	s := strings.TrimSpace(os.Getenv(k))
+	if s == "" {
+		return def
 	}
-	return def
+	v, err := strconv.Atoi(s)
+	if err != nil {
+		*p.errs = append(*p.errs, fmt.Errorf("%s=%q is not a whole number", k, s))
+		return def
+	}
+	return v
 }
 
-func envDur(k string, def time.Duration) time.Duration {
-	if v, err := time.ParseDuration(os.Getenv(k)); err == nil {
-		return v
+func (p parser) dur(k string, def time.Duration) time.Duration {
+	s := strings.TrimSpace(os.Getenv(k))
+	if s == "" {
+		return def
 	}
+	v, err := time.ParseDuration(s)
+	if err != nil {
+		*p.errs = append(*p.errs, fmt.Errorf("%s=%q is not a duration (use e.g. 15m, 2s, 720h)", k, s))
+		return def
+	}
+	return v
+}
+
+func (p parser) boolean(k string, def bool) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(k))) {
+	case "":
+		return def
+	case "1", "true", "on", "yes":
+		return true
+	case "0", "false", "off", "no":
+		return false
+	}
+	*p.errs = append(*p.errs, fmt.Errorf("%s=%q must be on or off", k, os.Getenv(k)))
 	return def
 }

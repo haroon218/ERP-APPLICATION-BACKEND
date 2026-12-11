@@ -26,6 +26,10 @@ const (
 	DocPayslip        = "payroll.payslip"
 	DocLabel          = "inventory.label"
 	DocPickList       = "wms.pick_list"
+	DocPackingSlip    = "wms.packing_slip"
+	DocXReport        = "pos.x_report"
+	DocZReport        = "pos.z_report"
+	DocKOT            = "pos.kot"
 	DocPartial        = "partial"
 )
 
@@ -66,6 +70,10 @@ var docTypes = []DocTypeInfo{
 	{DocPayslip, "Payslip", PaperA4},
 	{DocLabel, "Barcode / shelf label", PaperLabel},
 	{DocPickList, "Pick list", PaperA4},
+	{DocPackingSlip, "Packing slip", PaperA4},
+	{DocXReport, "X report (shift snapshot)", PaperThermal80},
+	{DocZReport, "Z report (shift close)", PaperThermal80},
+	{DocKOT, "Kitchen order ticket", PaperThermal80},
 }
 
 // DocTypes lists the document types that have a data contract.
@@ -451,6 +459,12 @@ func contractOf(docType string) any {
 		return Labels{}
 	case DocPickList:
 		return PickList{}
+	case DocPackingSlip:
+		return PackingSlip{}
+	case DocXReport, DocZReport:
+		return ShiftReport{}
+	case DocKOT:
+		return KOT{}
 	}
 	return nil
 }

@@ -1,0 +1,60 @@
+<div class="page">
+  <header class="doc-head">
+    {{> company_header}}
+    <div class="doc-id">
+      <div class="doc-title">{{doc_label}}</div>
+      {{#if copy}}<div class="badge">{{copy}}</div>{{/if}}
+      <table class="meta">
+        <tr><th>{{t "doc_no"}}</th><td><bdi>{{doc_no}}</bdi></td></tr>
+        <tr><th>{{t "date"}}</th><td>{{date date}}</td></tr>
+        {{#if order_no}}<tr><th>{{t "order"}}</th><td><bdi>{{order_no}}</bdi></td></tr>{{/if}}
+        {{#if warehouse}}<tr><th>{{t "warehouse"}}</th><td>{{warehouse}}</td></tr>{{/if}}
+      </table>
+      {{#if doc_no}}<div>{{barcode doc_no height=30 text=false}}</div>{{/if}}
+    </div>
+  </header>
+
+  <section class="parties">
+    <div class="box">
+      <h3>{{t "ship_to"}}</h3>
+      {{#with customer}}{{> party_block}}{{/with}}
+      {{#if ship_to}}<div class="pre">{{ship_to}}</div>{{/if}}
+    </div>
+    <div class="box">
+      <table class="kv">
+        {{#if carrier}}<tr><th>{{t "carrier"}}</th><td>{{carrier}}</td></tr>{{/if}}
+        {{#if tracking_no}}<tr><th>{{t "tracking_no"}}</th><td><bdi>{{tracking_no}}</bdi></td></tr>{{/if}}
+        {{#if vehicle}}<tr><th>{{t "vehicle"}}</th><td><bdi>{{vehicle}}</bdi></td></tr>{{/if}}
+        <tr><th>{{t "cartons"}}</th><td>{{carton_count}}</td></tr>
+        {{#if total_weight}}<tr><th>{{t "total_weight"}}</th><td>{{qty total_weight}} kg</td></tr>{{/if}}
+      </table>
+    </div>
+  </section>
+
+  <table class="lines">
+    <thead><tr><th class="c-no">#</th><th>{{t "item"}}</th><th>{{t "lot"}}</th><th class="num">{{t "qty"}}</th><th class="center">{{t "picked"}}</th></tr></thead>
+    <tbody>
+    {{#each cartons}}
+      <tr><td colspan="5" class="bold" style="background:#f3f5f7">{{t "carton"}} {{no}} / {{../carton_count}} · <bdi>{{doc_no}}</bdi>{{#if carton_type}} · {{carton_type}}{{/if}}{{#if dimensions}} · {{dimensions}}{{/if}}{{#if weight}} · {{qty weight}} kg{{/if}}{{#if tracking_no}} · <bdi>{{tracking_no}}</bdi>{{/if}}</td></tr>
+      {{#each lines}}
+      <tr>
+        <td class="c-no">{{no}}</td>
+        <td><div class="bold">{{item}}</div><div class="small muted"><bdi>{{code}}</bdi></div></td>
+        <td><bdi>{{lot_no}}</bdi></td>
+        <td class="num bold">{{qty qty uom=uom}}</td>
+        <td class="center"><span class="tick"></span></td>
+      </tr>
+      {{/each}}
+    {{/each}}
+    </tbody>
+  </table>
+  <p class="bold">{{t "total_qty"}}: {{qty total_qty}}</p>
+
+  {{#if notes}}<section class="notes"><h3>{{t "notes"}}</h3><div class="pre">{{notes}}</div></section>{{/if}}
+  <section class="signs">
+    <div class="sign">{{t "packed_by"}}</div>
+    <div class="sign">{{t "checked_by"}}</div>
+    <div class="sign">{{t "received_by"}}</div>
+  </section>
+  {{#if company.footer}}<div class="foot">{{company.footer}}</div>{{/if}}
+</div>
