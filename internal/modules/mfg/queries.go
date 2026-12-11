@@ -434,7 +434,7 @@ func (s *Service) ListSubcontractOrders(ctx context.Context, f SubcontractFilter
 	err = tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			SELECT o.id, o.doc_no, o.doc_date, o.status, o.vendor_id, p.name, o.item_id, i.code, i.name, o.warehouse_id,
-				o.qty_ordered, o.qty_received, o.fee_per_unit
+				o.qty_ordered, o.qty_received, o.fee_per_unit, coalesce(o.shortage_action, ''), o.shortage_value, coalesce(o.debit_note_no, '')
 			FROM mfg.subcontract_orders o JOIN inventory.items i ON i.id = o.item_id JOIN core.parties p ON p.id = o.vendor_id
 			WHERE o.company_id = $1
 			  AND ($2::text = '' OR o.status = $2)
@@ -450,7 +450,7 @@ func (s *Service) ListSubcontractOrders(ctx context.Context, f SubcontractFilter
 		for rows.Next() {
 			var o SubcontractOrder
 			if err := rows.Scan(&o.ID, &o.DocNo, &o.Date, &o.Status, &o.VendorID, &o.VendorName, &o.ItemID, &o.ItemCode, &o.ItemName, &o.WarehouseID,
-				&o.QtyOrdered, &o.QtyReceived, &o.FeePerUnit); err != nil {
+				&o.QtyOrdered, &o.QtyReceived, &o.FeePerUnit, &o.ShortageAction, &o.ShortageValue, &o.DebitNoteNo); err != nil {
 				return err
 			}
 			page.Items = append(page.Items, o)

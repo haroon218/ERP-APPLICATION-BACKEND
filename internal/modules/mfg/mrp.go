@@ -44,6 +44,7 @@ type MRPInput struct {
 
 // Suggestion is something to buy or make.
 type Suggestion struct {
+	ID           uuid.UUID   `json:"id"`
 	ItemID       uuid.UUID   `json:"item_id"`
 	ItemName     string      `json:"item_name"`
 	Kind         string      `json:"kind"` // purchase or produce
@@ -60,6 +61,9 @@ type Suggestion struct {
 	ReorderLevel dec.Decimal `json:"reorder_level"`
 	SafetyStock  dec.Decimal `json:"safety_stock"`
 	VendorID     *uuid.UUID  `json:"vendor_id,omitempty"` // preferred vendor of a purchase
+	// LowLevelCode is the item's level in the company's recipes: 0 when no recipe uses it,
+	// otherwise one below the lowest product that uses it. Items are planned level by level.
+	LowLevelCode int `json:"low_level_code"`
 }
 
 // MRPResult is a finished run.
@@ -76,7 +80,8 @@ type mrpItem struct {
 	bom                               *Bom
 	suggested                         dec.Decimal // planned quantity, after lot sizing
 	needDate                          time.Time   // earliest date the item is needed; zero: the run date
-	children                          []uuid.UUID // components its planned production needs
+	level                             int         // low-level code
+	planned                           bool        // sized (and exploded) already
 }
 
 // target is the stock the item should not fall below: its reorder level or safety stock.
@@ -196,6 +201,23 @@ func day(t time.Time) time.Time {
 func (s *Service) RunMRP(ctx context.Context, in MRPInput) (MRPResult, error) {
 	var out MRPResult
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		out, err = runMRP(ctx, tx, in, MRPSourceManual)
+		return err
+	})
+	return out, err
+}
+
+// Who started an MRP run (mrp_runs.source).
+const (
+	MRPSourceManual = "manual"
+	MRPSourceJob    = "job"
+)
+
+// runMRP is one run in tx, started by a user or by the nightly job.
+func runMRP(ctx context.Context, tx pgx.Tx, in MRPInput, source string) (MRPResult, error) {
+	var out MRPResult
+	err := func() error {
 		id, _ := tenancy.From(ctx)
 		date := day(dateOrToday(in.Date))
 		if in.HorizonDays <= 0 {
@@ -335,26 +357,39 @@ func (s *Service) RunMRP(ctx context.Context, in MRPInput) (MRPResult, error) {
 			return keys
 		}
 
-		// Quantities: each new shortage is sized and exploded one level; repeat until nothing new
-		// appears. Demand only grows, so the planned quantities only grow.
-		for pass := 0; pass < 8; pass++ {
-			changed := false
+		// Quantities and dates, level by level: an item is sized once, after every product that
+		// uses it (a lower low-level code) has added its demand, then exploded into its components.
+		// A component is needed when production of its parent starts (the parent's need date less
+		// its lead time).
+		llc, err := lowLevelCodes(ctx, tx, in.CompanyID)
+		if err != nil {
+			return err
+		}
+		maxLevel := 0
+		for _, l := range llc {
+			if l > maxLevel {
+				maxLevel = l
+			}
+		}
+		for level := 0; level <= maxLevel; level++ {
 			for _, k := range sortedKeys() {
 				m := items[k]
-				short := m.short()
-				if !short.GreaterThan(m.suggested) {
+				if llc[k] != level || m.planned {
 					continue
 				}
-				planned := short
-				if m.stocked {
-					planned = m.plan.LotSize(short, m.avail())
+				m.planned, m.level = true, level
+				short := m.short()
+				if !short.IsPositive() {
+					continue
 				}
-				delta := planned.Sub(m.suggested)
-				m.suggested = planned
-				changed = true
+				m.suggested = short
+				if m.stocked {
+					m.suggested = m.plan.LotSize(short, m.avail())
+				}
 				if m.bom == nil {
 					continue
 				}
+				start := m.orderDate(date)
 				for _, l := range m.bom.Lines {
 					comp, err := inventory.GetItem(ctx, tx, l.ItemID)
 					if err != nil {
@@ -368,38 +403,16 @@ func (s *Service) RunMRP(ctx context.Context, in MRPInput) (MRPResult, error) {
 					if err != nil {
 						return err
 					}
-					need := conv.Qty.Mul(delta).Mul(hundred.Add(l.ScrapPct)).Div(hundred)
+					need := conv.Qty.Mul(m.suggested).Mul(hundred.Add(l.ScrapPct)).Div(hundred)
 					cm.demand = cm.demand.Add(dec.Qty(dec.Div(need, m.bom.OutputQty)))
-					m.children = appendOnce(m.children, l.ItemID)
+					cm.neededBy(start)
 				}
-			}
-			if !changed {
-				break
-			}
-		}
-
-		// Dates: a component is needed when production of its parent starts (the parent's need
-		// date less its lead time); repeat down the levels.
-		for pass := 0; pass < 8; pass++ {
-			changed := false
-			for _, k := range sortedKeys() {
-				m := items[k]
-				if !m.suggested.IsPositive() {
-					continue
-				}
-				start := m.orderDate(date)
-				for _, c := range m.children {
-					changed = items[c].neededBy(start) || changed
-				}
-			}
-			if !changed {
-				break
 			}
 		}
 
 		out.RunID = ids.New()
-		if _, err := tx.Exec(ctx, `INSERT INTO mfg.mrp_runs (id, tenant_id, company_id, run_date, horizon_days, created_by) VALUES ($1, $2, $3, $4, $5, $6)`,
-			out.RunID, id.TenantID, in.CompanyID, date, in.HorizonDays, nullUUID(id.UserID)); err != nil {
+		if _, err := tx.Exec(ctx, `INSERT INTO mfg.mrp_runs (id, tenant_id, company_id, run_date, horizon_days, created_by, source) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+			out.RunID, id.TenantID, in.CompanyID, date, in.HorizonDays, nullUUID(id.UserID), source); err != nil {
 			return err
 		}
 		for itemID, m := range items {
@@ -411,7 +424,7 @@ func (s *Service) RunMRP(ctx context.Context, in MRPInput) (MRPResult, error) {
 				kind = "produce"
 			}
 			need, order := m.need(date), m.orderDate(date)
-			sg := Suggestion{ItemID: itemID, ItemName: m.name, Kind: kind, Qty: dec.Qty(m.suggested), NetQty: dec.Qty(m.short()),
+			sg := Suggestion{ID: ids.New(), LowLevelCode: m.level, ItemID: itemID, ItemName: m.name, Kind: kind, Qty: dec.Qty(m.suggested), NetQty: dec.Qty(m.short()),
 				NeedDate: need, OrderDate: order, LeadTimeDays: m.leadTime(), Late: order.Before(date),
 				OnHand: m.onHand, Incoming: m.incoming, OnOrder: m.onOrder, Demand: dec.Qty(m.demand),
 				ReorderLevel: m.plan.ReorderLevel, SafetyStock: m.plan.SafetyStock}
@@ -435,23 +448,62 @@ func (s *Service) RunMRP(ctx context.Context, in MRPInput) (MRPResult, error) {
 				"demand": sg.Demand.String(), "reorder_level": sg.ReorderLevel.String(), "safety_stock": sg.SafetyStock.String(),
 				"late": sg.Late, "vendor_id": sg.VendorID})
 			if _, err := tx.Exec(ctx, `
-				INSERT INTO mfg.mrp_suggestions (id, tenant_id, company_id, mrp_run_id, item_id, kind, qty, need_date, source, order_date, lead_time_days, net_qty)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-				ids.New(), id.TenantID, in.CompanyID, out.RunID, sg.ItemID, sg.Kind, sg.Qty, sg.NeedDate, src, sg.OrderDate, sg.LeadTimeDays, sg.NetQty); err != nil {
+				INSERT INTO mfg.mrp_suggestions (id, tenant_id, company_id, mrp_run_id, item_id, kind, qty, need_date, source, order_date, lead_time_days, net_qty,
+					low_level_code, vendor_id)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+				sg.ID, id.TenantID, in.CompanyID, out.RunID, sg.ItemID, sg.Kind, sg.Qty, sg.NeedDate, src, sg.OrderDate, sg.LeadTimeDays, sg.NetQty,
+				sg.LowLevelCode, sg.VendorID); err != nil {
 				return err
 			}
 		}
 		summary := map[string]any{"run_date": date, "horizon_days": in.HorizonDays, "suggestions": len(out.Suggestions)}
 		return record(ctx, tx, "mfg.mrp_run", out.RunID, audit.ActionCreate, nil, summary, "mfg.mrp.completed")
-	})
+	}()
 	return out, err
 }
 
-func appendOnce(ids []uuid.UUID, id uuid.UUID) []uuid.UUID {
-	for _, x := range ids {
-		if x == id {
-			return ids
+// lowLevelCodes gives every item in the company's recipes (the default, active recipe of each
+// product that is not a disassembly) its low-level code: 0 for a product no recipe uses, otherwise
+// one more than the highest code of the products whose recipes use it. A component used both in
+// a product and in one of its sub-assemblies is planned once, below both. Items not in any recipe
+// are level 0 (missing from the map). Recipes that use each other in a loop are refused.
+func lowLevelCodes(ctx context.Context, tx pgx.Tx, companyID uuid.UUID) (map[uuid.UUID]int, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT DISTINCT b.item_id, l.component_item_id FROM mfg.boms b JOIN mfg.bom_lines l ON l.bom_id = b.id
+		WHERE b.company_id = $1 AND b.is_default AND b.is_active AND b.kind <> 'disassembly'
+		ORDER BY 1, 2`, companyID)
+	if err != nil {
+		return nil, err
+	}
+	type edge struct{ parent, child uuid.UUID }
+	edges, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (edge, error) {
+		var e edge
+		err := r.Scan(&e.parent, &e.child)
+		return e, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	llc := map[uuid.UUID]int{}
+	for _, e := range edges {
+		llc[e.parent] += 0
+		llc[e.child] += 0
+	}
+	// Longest path from the top: relax until nothing changes. Without a loop no code can exceed
+	// the number of items, so a longer pass means the recipes loop.
+	for pass := 0; ; pass++ {
+		changed := false
+		for _, e := range edges {
+			if llc[e.parent]+1 > llc[e.child] {
+				llc[e.child] = llc[e.parent] + 1
+				changed = true
+			}
+		}
+		if !changed {
+			return llc, nil
+		}
+		if pass > len(llc) {
+			return nil, apperr.Conflict("bom_loop", "the recipes use each other in a loop: an item is a component of itself")
 		}
 	}
-	return append(ids, id)
 }

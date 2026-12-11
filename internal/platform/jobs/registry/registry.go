@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/erp/erp/internal/modules/inventory"
+	"github.com/erp/erp/internal/modules/mfg"
 	"github.com/erp/erp/internal/modules/reports"
 	"github.com/erp/erp/internal/modules/sales"
 	"github.com/erp/erp/internal/modules/wms"
@@ -27,13 +28,14 @@ const (
 	ExpireLots          = "inventory.expire_lots"
 	FuturePartitions    = "platform.future_partitions"
 	Replenishment       = "wms.replenishment"
+	MRP                 = mfg.MRPJob
 )
 
 // RepostBatch is how many queued reposts one run of the repost job processes.
 const RepostBatch = 200
 
-// Standard returns the jobs every worker runs. The manufacturing module has no scheduled jobs. The
-// future-partitions job runs monthly; all others run at least daily.
+// Standard returns the jobs every worker runs. The future-partitions job runs monthly; all others
+// run at least daily.
 func Standard(pool *pgxpool.Pool) []jobs.Job {
 	inv := &inventory.Service{Pool: pool}
 	sal := &sales.Service{Pool: pool}
@@ -91,6 +93,13 @@ func Standard(pool *pgxpool.Pool) []jobs.Job {
 			Name: Replenishment, Scope: jobs.PerCompany, Every: 5 * time.Minute,
 			Tx: func(ctx context.Context, tx pgx.Tx, r jobs.Run) (int64, error) {
 				return wms.RunReplenishmentForCompany(ctx, tx, r.CompanyID)
+			},
+		},
+		{
+			// Nightly MRP: a company that makes things gets fresh suggestions every morning (ADR-0022).
+			Name: MRP, Scope: jobs.PerCompany, DailyAt: "02:00",
+			Tx: func(ctx context.Context, tx pgx.Tx, r jobs.Run) (int64, error) {
+				return mfg.RunScheduledMRP(ctx, tx, r.CompanyID, r.Date())
 			},
 		},
 		{

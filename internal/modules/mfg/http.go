@@ -44,6 +44,26 @@ func post[T any](status int, fn func(r *http.Request, in T) (any, error)) http.H
 	}
 }
 
+// optionalBody is post with a body that may be left out (status 200): no body decodes as the
+// zero T.
+func optionalBody[T any](fn func(r *http.Request, in T) (any, error)) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var in T
+		if r.ContentLength != 0 {
+			if err := httpx.Decode(w, r, &in); err != nil {
+				httpx.Error(w, r, err)
+				return
+			}
+		}
+		out, err := fn(r, in)
+		if err != nil {
+			httpx.Error(w, r, err)
+			return
+		}
+		httpx.JSON(w, http.StatusOK, out)
+	}
+}
+
 // get builds a handler without a body.
 func get(fn func(r *http.Request) (any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -350,16 +370,20 @@ func (s *Service) Routes() chi.Router {
 		}
 		return s.InspectOutput(r.Context(), in)
 	}))
-	r.With(auth.Require("mfg.work_order.close")).Post("/work-orders/{id}/close", get(func(r *http.Request) (any, error) {
-		id, err := httpx.PathUUID(r, "id")
-		if err != nil {
+	r.With(auth.Require("mfg.work_order.close")).Post("/work-orders/{id}/close", optionalBody(func(r *http.Request, in CloseInput) (any, error) {
+		var err error
+		if in.WorkOrderID, err = httpx.PathUUID(r, "id"); err != nil {
 			return nil, err
 		}
-		return s.CloseWorkOrder(r.Context(), id, time.Time{})
+		return s.CloseWorkOrderWith(r.Context(), in)
 	}))
 	r.With(auth.Require("mfg.mrp.run")).Post("/mrp-runs", post(http.StatusCreated, func(r *http.Request, in MRPInput) (any, error) {
 		in.CompanyID = companyOf(r)
 		return s.RunMRP(r.Context(), in)
+	}))
+	r.With(auth.Require("mfg.mrp.convert")).Post("/mrp-suggestions/convert", post(http.StatusCreated, func(r *http.Request, in ConvertInput) (any, error) {
+		in.CompanyID = companyOf(r)
+		return s.ConvertSuggestions(r.Context(), in)
 	}))
 	r.With(auth.Require("mfg.subcontract.create")).Post("/subcontract-orders", post(http.StatusCreated, func(r *http.Request, in SubcontractInput) (any, error) {
 		in.CompanyID = companyOf(r)

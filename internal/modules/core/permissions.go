@@ -100,6 +100,8 @@ var specialPermissions = []string{
 	"reports.pos.view", "reports.mfg.view", "reports.acct.view", "reports.hr.view", "reports.audit.view",
 	"reports.credit.view", "reports.profit.view", "reports.export", "reports.schedule", "reports.view.share", "reports.consolidated.view",
 	"audit.log.view",
+	// mfg (session 5 round 1)
+	"mfg.mrp.convert",
 }
 
 var (
