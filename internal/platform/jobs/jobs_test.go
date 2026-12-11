@@ -490,6 +490,27 @@ func TestDecide(t *testing.T) {
 	if v, _, _ = iv.decide(now, time.UTC, &lastRun{started: now.Add(-5 * time.Minute)}); v != due {
 		t.Error("interval job not due after Every")
 	}
+	// Without RetryAfter an interval job waits Every after a failure too.
+	if v, _, _ = iv.decide(now, time.UTC, &lastRun{started: now.Add(-4 * time.Minute), status: StatusFailed}); v != notDue {
+		t.Error("an interval job without RetryAfter retried a failure early")
+	}
+
+	// A monthly job with RetryAfter retries a failed or abandoned run after an hour, and waits the
+	// full month after a success.
+	mo := Job{Name: "m", Every: 30 * 24 * time.Hour, RetryAfter: time.Hour, Func: func(context.Context, Run) (int64, error) { return 0, nil }}
+	for _, st := range []string{StatusFailed, StatusAbandoned} {
+		v, _, next = mo.decide(now, time.UTC, &lastRun{started: now.Add(-30 * time.Minute), status: st})
+		if v != notDue || !next.Equal(now.Add(30*time.Minute)) {
+			t.Errorf("monthly after %s, 30 minutes later: %v %s", st, v, next)
+		}
+		if v, _, _ = mo.decide(now, time.UTC, &lastRun{started: now.Add(-time.Hour), status: st}); v != due {
+			t.Errorf("monthly after %s: not retried after an hour", st)
+		}
+	}
+	v, _, next = mo.decide(now, time.UTC, &lastRun{started: now.Add(-time.Hour), status: StatusSucceeded})
+	if v != notDue || !next.Equal(now.Add(-time.Hour).Add(30*24*time.Hour)) {
+		t.Errorf("monthly after a success: %v %s", v, next)
+	}
 }
 
 func TestRegisterRejectsBadJobs(t *testing.T) {

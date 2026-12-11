@@ -82,7 +82,8 @@ type Job struct {
 	// its time. Zero never skips: the slot runs whenever a worker is up before the next one.
 	MaxLate time.Duration
 	// RetryAfter is how long a daily job waits after a failed run before it retries the same slot.
-	// Default 15 minutes.
+	// Default 15 minutes. An interval job waits Every after a failed run, unless RetryAfter is set
+	// and shorter: a monthly job then retries a failure within the hour, not a month later.
 	RetryAfter time.Duration
 	// Timeout bounds one run. Default 10 minutes.
 	Timeout time.Duration
@@ -103,6 +104,15 @@ const (
 )
 
 func (j Job) daily() bool { return j.DailyAt != "" }
+
+// intervalAfter is how long an interval job waits after a run that ended with status: Every, or an
+// explicitly set shorter RetryAfter after a failed or abandoned run.
+func (j Job) intervalAfter(status string) time.Duration {
+	if j.RetryAfter > 0 && j.RetryAfter < j.Every && (status == StatusFailed || status == StatusAbandoned) {
+		return j.RetryAfter
+	}
+	return j.Every
+}
 
 func (j Job) retryAfter() time.Duration {
 	if j.RetryAfter > 0 {
@@ -189,7 +199,7 @@ const (
 func (j Job) decide(now time.Time, loc *time.Location, last *lastRun) (v verdict, slot, next time.Time) {
 	if !j.daily() {
 		if last != nil {
-			if again := last.started.Add(j.Every); now.Before(again) {
+			if again := last.started.Add(j.intervalAfter(last.status)); now.Before(again) {
 				return notDue, time.Time{}, again
 			}
 		}

@@ -23,24 +23,35 @@ const (
 	StockSnapshot       = "inventory.daily_stock_snapshot"
 	LateFees            = "sales.late_fees"
 	ScheduledReports    = "reports.scheduled_runs"
+	ExpireLots          = "inventory.expire_lots"
+	FuturePartitions    = "platform.future_partitions"
 )
 
 // RepostBatch is how many queued reposts one run of the repost job processes.
 const RepostBatch = 200
 
-// Standard returns the jobs every worker runs. The manufacturing module has no scheduled jobs.
+// Standard returns the jobs every worker runs. The manufacturing module has no scheduled jobs. The
+// future-partitions job runs monthly; all others run at least daily.
 func Standard(pool *pgxpool.Pool) []jobs.Job {
 	inv := &inventory.Service{Pool: pool}
 	sal := &sales.Service{Pool: pool}
 	return []jobs.Job{
 		{
-			// The repost queue belongs to the tenant (requests of all its companies), and each repost
-			// must run in its own top-level transaction (acct.journal_line_guard), so this job opens
-			// its own transactions.
-			Name: RepostQueue, Scope: jobs.PerTenant, Every: 5 * time.Minute,
+			// Each company works through its own repost requests, so one company's backlog does not
+			// hold up another's. Each repost must run in its own top-level transaction
+			// (acct.journal_line_guard), so this job opens its own transactions.
+			Name: RepostQueue, Scope: jobs.PerCompany, Every: 5 * time.Minute,
 			Func: func(ctx context.Context, r jobs.Run) (int64, error) {
-				n, err := inventory.RunRepostQueue(ctx, r.Pool, RepostBatch)
+				n, err := inventory.RunRepostQueueForCompany(ctx, r.Pool, r.CompanyID, RepostBatch)
 				return int64(n), err
+			},
+		},
+		{
+			// Lots past their expiry date are marked expired shortly after midnight in the company's
+			// timezone, so no automatic pick takes them; one notification lists those with stock.
+			Name: ExpireLots, Scope: jobs.PerCompany, DailyAt: "00:10",
+			Tx: func(ctx context.Context, tx pgx.Tx, r jobs.Run) (int64, error) {
+				return inventory.ExpireLots(ctx, tx, r.CompanyID, r.Date())
 			},
 		},
 		{
@@ -79,6 +90,16 @@ func Standard(pool *pgxpool.Pool) []jobs.Job {
 			Func: func(ctx context.Context, r jobs.Run) (int64, error) {
 				n, err := reports.RunDue(ctx, r.Pool, r.Now)
 				return int64(n), err
+			},
+		},
+		{
+			// Monthly partitions for the next 24 months of every partitioned table (KNOWN-ISSUES #11).
+			// The function only creates what is missing, so the run is cheap; a failed run (a lock
+			// not granted, or rows already in a DEFAULT partition) retries after an hour.
+			Name: FuturePartitions, Scope: jobs.Global, Every: 30 * 24 * time.Hour, RetryAfter: time.Hour,
+			Func: func(ctx context.Context, r jobs.Run) (int64, error) {
+				rs, err := EnsureFuturePartitions(ctx, r.Pool, PartitionMonthsAhead)
+				return createdCount(rs), err
 			},
 		},
 	}

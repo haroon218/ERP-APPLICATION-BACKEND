@@ -66,6 +66,9 @@ type Posted struct {
 	Move     Move
 	Value    dec.Decimal // signed like Qty
 	UnitCost dec.Decimal
+	// Warning is set when the move took its balance below zero under the "warn" policy. It is also
+	// in the context's collector (WithWarnings) and emitted as EventStockNegative.
+	Warning *Warning
 }
 
 // Cost returns the absolute value of the move.
@@ -88,7 +91,8 @@ type pool struct {
 //  1. Cost pools of all items involved are created if missing and locked in (item, lot) order, which
 //     serialises concurrent postings of the same item and cannot deadlock.
 //  2. Each move is costed in order, so a later move in the same call sees the effect of earlier ones.
-//  3. The balance row is updated; with the "block" policy a move that would make it negative fails.
+//  3. The balance row is updated; with the "block" policy a move that would make it negative fails,
+//     with "warn" it passes and returns a Warning (Posted.Warning, WithWarnings, EventStockNegative).
 //  4. The move row is inserted. Pools are saved at the end.
 func Post(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, moves []Move) ([]Posted, error) {
 	id, ok := tenancy.From(ctx)
@@ -226,6 +230,7 @@ func Post(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, moves []Move) ([]
 		}
 
 		// 3. Balance.
+		var warn *Warning
 		if !m.Qty.IsZero() || !m.Qty2.IsZero() {
 			var current dec.Decimal
 			err := tx.QueryRow(ctx, `
@@ -238,6 +243,12 @@ func Post(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, moves []Move) ([]
 			if settings.NegativeStock == "block" && current.Add(m.Qty).IsNegative() {
 				return nil, &apperr.Error{Status: 409, Code: "insufficient_stock", Title: "Not enough stock",
 					Detail: fmt.Sprintf("%s: %s %s in stock, %s needed", it.Name, current.String(), it.BaseUomCode, m.Qty.Neg().String())}
+			}
+			if settings.NegativeStock == "warn" && m.Qty.IsNegative() && current.Add(m.Qty).IsNegative() {
+				var werr error
+				if warn, werr = warnNegative(ctx, tx, it, m, current); werr != nil {
+					return nil, werr
+				}
 			}
 			// The pool lock above serialises writers of this item, so update-then-insert is safe.
 			// (An upsert would run the no-negative CHECK on the proposed insert row first.)
@@ -278,7 +289,7 @@ func Post(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, moves []Move) ([]
 				return nil, err
 			}
 		}
-		out = append(out, Posted{ID: moveID, Move: m, Value: value, UnitCost: unit})
+		out = append(out, Posted{ID: moveID, Move: m, Value: value, UnitCost: unit, Warning: warn})
 	}
 
 	for _, p := range pools {
@@ -404,49 +415,12 @@ type LotAlloc struct {
 }
 
 // AllocateLots chooses which lots an outgoing quantity comes from: earliest expiry first, then
-// oldest lot (FEFO, falling back to FIFO). For an item without lot tracking it returns one
-// allocation with no lot. It fails when stock is short and the company blocks negative stock.
+// oldest lot (FEFO, falling back to FIFO), skipping lots that are quarantined, blocked (on hold)
+// or expired by status. For an item without lot tracking it returns one allocation with no lot.
+// It fails with insufficient_stock when those lots are short. AllocateLotsWith (lot_pick.go) also
+// skips lots past their expiry date as of the document date.
 func AllocateLots(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, item Item, warehouseID uuid.UUID, state string, qty dec.Decimal) ([]LotAlloc, error) {
-	if item.Tracking != "lot" {
-		return []LotAlloc{{LotID: uuid.Nil, Qty: qty}}, nil
-	}
-	if state == "" {
-		state = StateAvailable
-	}
-	rows, err := tx.Query(ctx, `
-		SELECT b.lot_id, b.qty FROM inventory.stock_balances b JOIN inventory.lots l ON l.id = b.lot_id
-		WHERE b.company_id = $1 AND b.item_id = $2 AND b.warehouse_id = $3 AND b.state = $4 AND b.qty > 0 AND l.status = 'ok'
-		ORDER BY l.expiry_date NULLS LAST, l.created_at, l.id FOR UPDATE OF b`, companyID, item.ID, warehouseID, state)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []LotAlloc
-	need := qty
-	for rows.Next() {
-		var lot uuid.UUID
-		var have dec.Decimal
-		if err := rows.Scan(&lot, &have); err != nil {
-			return nil, err
-		}
-		if !need.IsPositive() {
-			continue
-		}
-		take := have
-		if need.LessThan(have) {
-			take = need
-		}
-		out = append(out, LotAlloc{LotID: lot, Qty: take})
-		need = need.Sub(take)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	if need.IsPositive() {
-		return nil, &apperr.Error{Status: 409, Code: "insufficient_stock", Title: "Not enough stock",
-			Detail: fmt.Sprintf("%s: %s %s short", item.Name, need.String(), item.BaseUomCode)}
-	}
-	return out, nil
+	return AllocateLotsWith(ctx, tx, companyID, item, warehouseID, state, qty, LotPick{})
 }
 
 // OnHand returns the quantity of an item in a warehouse and state, across lots.

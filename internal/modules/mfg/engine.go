@@ -105,6 +105,19 @@ type TransformInput struct {
 	// (the labor of a kit that is unpacked).
 	LossBasis dec.Decimal `json:"-"`
 	LossRole  string      `json:"-"`
+	// Standard values the stock outputs of one item at a standard cost instead of their share of
+	// the actual cost (standard costing of a work order). Nil: actual costing.
+	Standard *StandardCosting `json:"-"`
+}
+
+// StandardCosting values the good (non-waste) outputs of ItemID at UnitCost per base unit. The
+// difference to their actual share of the cost is posted to Role (default production_variance)
+// in the same journal: a debit when actual cost was higher than standard (unfavourable), a credit
+// when it was lower. A UnitCost that is not positive leaves the outputs at actual cost.
+type StandardCosting struct {
+	ItemID   uuid.UUID
+	UnitCost dec.Decimal
+	Role     string
 }
 
 // ResultInput is one consumed line as posted.
@@ -130,18 +143,21 @@ type ResultOutput struct {
 
 // Result is a posted transformation.
 type Result struct {
-	ID         uuid.UUID      `json:"id"`
-	DocNo      string         `json:"doc_no"`
-	Kind       string         `json:"kind"`
-	JournalID  uuid.UUID      `json:"journal_id"`
-	InputCost  dec.Decimal    `json:"input_cost"`
-	ChargeCost dec.Decimal    `json:"charge_cost"`
-	OutputCost dec.Decimal    `json:"output_cost"`
-	WasteCost  dec.Decimal    `json:"waste_cost"`
-	LossCost   dec.Decimal    `json:"loss_cost"`
-	YieldPct   dec.Decimal    `json:"yield_pct"`
-	Inputs     []ResultInput  `json:"inputs"`
-	Outputs    []ResultOutput `json:"outputs"`
+	ID         uuid.UUID   `json:"id"`
+	DocNo      string      `json:"doc_no"`
+	Kind       string      `json:"kind"`
+	JournalID  uuid.UUID   `json:"journal_id"`
+	InputCost  dec.Decimal `json:"input_cost"`
+	ChargeCost dec.Decimal `json:"charge_cost"`
+	OutputCost dec.Decimal `json:"output_cost"`
+	WasteCost  dec.Decimal `json:"waste_cost"`
+	LossCost   dec.Decimal `json:"loss_cost"`
+	// Variance is actual minus standard cost of outputs valued at standard (TransformInput.Standard),
+	// posted to production variance: positive is unfavourable. Zero under actual costing.
+	Variance dec.Decimal    `json:"variance"`
+	YieldPct dec.Decimal    `json:"yield_pct"`
+	Inputs   []ResultInput  `json:"inputs"`
+	Outputs  []ResultOutput `json:"outputs"`
 }
 
 // Transform posts a transformation document in one transaction.
@@ -226,8 +242,10 @@ func minDec(a, b dec.Decimal) dec.Decimal {
 	return b
 }
 
-// resolveInput converts an input line to base units and chooses lots (FEFO) when none is given.
-func resolveInput(ctx context.Context, tx pgx.Tx, companyID, warehouseID uuid.UUID, l InputLine) ([]resolvedInput, error) {
+// resolveInput converts an input line to base units and chooses lots (FEFO) when none is given:
+// only ok lots (not quarantined, on hold or expired) that have not passed their expiry date on the
+// document date.
+func resolveInput(ctx context.Context, tx pgx.Tx, companyID, warehouseID uuid.UUID, date time.Time, l InputLine) ([]resolvedInput, error) {
 	if !l.Qty.IsPositive() {
 		return nil, apperr.Validation("bad_qty", "quantities must be greater than zero")
 	}
@@ -296,8 +314,9 @@ func resolveInput(ctx context.Context, tx pgx.Tx, companyID, warehouseID uuid.UU
 	rows, err := tx.Query(ctx, `
 		SELECT b.lot_id, b.qty, b.qty2, coalesce(l.avg_qty2_per_qty, 0)
 		FROM inventory.stock_balances b JOIN inventory.lots l ON l.id = b.lot_id
-		WHERE b.company_id = $1 AND b.item_id = $2 AND b.warehouse_id = $3 AND b.bin_id = $4 AND b.state = $5 AND b.qty > 0 AND l.status = 'ok'
-		ORDER BY l.expiry_date NULLS LAST, l.created_at, l.id`, companyID, item.ID, warehouseID, uuid.Nil, state)
+		WHERE b.company_id = $1 AND b.item_id = $2 AND b.warehouse_id = $3 AND b.bin_id = $4 AND b.state = $5 AND b.qty > 0
+		  AND l.status = 'ok' AND (l.expiry_date IS NULL OR l.expiry_date >= $6::date)
+		ORDER BY l.expiry_date NULLS LAST, l.created_at, l.id`, companyID, item.ID, warehouseID, uuid.Nil, state, date)
 	if err != nil {
 		return nil, err
 	}
@@ -418,7 +437,7 @@ func TransformTx(ctx context.Context, tx pgx.Tx, in TransformInput) (Result, err
 
 	var ins []resolvedInput
 	for _, l := range in.Inputs {
-		rs, err := resolveInput(ctx, tx, in.CompanyID, in.WarehouseID, l)
+		rs, err := resolveInput(ctx, tx, in.CompanyID, in.WarehouseID, date, l)
 		if err != nil {
 			return Result{}, err
 		}
@@ -635,6 +654,25 @@ func TransformTx(ctx context.Context, tx pgx.Tx, in TransformInput) (Result, err
 		}
 	}
 
+	// 4b. Standard costing: the good outputs of the standard item are valued at standard; what their
+	// actual share was above (or below) that is the variance.
+	variance := dec.Zero
+	varianceRole := roleProductionVariance
+	if sc := in.Standard; sc != nil && sc.UnitCost.IsPositive() {
+		if sc.Role != "" {
+			varianceRole = sc.Role
+		}
+		for i := range outs {
+			o := &outs[i]
+			if !o.stock() || o.item.ID != sc.ItemID {
+				continue
+			}
+			std := dec.Money(sc.UnitCost.Mul(o.qty))
+			variance = variance.Add(o.share.Sub(std))
+			o.share = std
+		}
+	}
+
 	// 5. Produce the outputs at their share.
 	var prodMoves []inventory.Move
 	outputCost, wasteCost := dec.Zero, dec.Zero
@@ -735,6 +773,12 @@ func TransformTx(ctx context.Context, tx pgx.Tx, in TransformInput) (Result, err
 		}
 	}
 	lines = append(lines, acct.Dr(lossRole, lossShare))
+	switch {
+	case variance.IsPositive():
+		lines = append(lines, acct.Dr(varianceRole, variance).WithMemo("Production variance (actual above standard)"))
+	case variance.IsNegative():
+		lines = append(lines, acct.Cr(varianceRole, variance.Neg()).WithMemo("Production variance (actual below standard)"))
+	}
 	for _, r := range ins {
 		lines = append(lines, acct.Cr(acct.RoleInventory, r.cost).WithItem(r.item.ID, r.item.CategoryID))
 	}
@@ -789,13 +833,14 @@ func TransformTx(ctx context.Context, tx pgx.Tx, in TransformInput) (Result, err
 	}
 	lossCost := lossShare.Add(lossCharges)
 	if _, err := tx.Exec(ctx, `
-		UPDATE mfg.transformations SET input_cost = $2, charge_cost = $3, output_cost = $4, waste_cost = $5, loss_cost = $6, yield_pct = $7, journal_id = $8
-		WHERE id = $1`, tid, inputCost, capCharges.Add(lossCharges), outputCost, wasteCost, lossCost, yield, nullUUID(journalID)); err != nil {
+		UPDATE mfg.transformations SET input_cost = $2, charge_cost = $3, output_cost = $4, waste_cost = $5, loss_cost = $6, yield_pct = $7, journal_id = $8,
+			variance = $9
+		WHERE id = $1`, tid, inputCost, capCharges.Add(lossCharges), outputCost, wasteCost, lossCost, yield, nullUUID(journalID), variance); err != nil {
 		return Result{}, err
 	}
 
 	res := Result{ID: tid, DocNo: docNo, Kind: in.Kind, JournalID: journalID, InputCost: inputCost, ChargeCost: capCharges.Add(lossCharges),
-		OutputCost: outputCost, WasteCost: wasteCost, LossCost: lossCost, YieldPct: yield}
+		OutputCost: outputCost, WasteCost: wasteCost, LossCost: lossCost, Variance: variance, YieldPct: yield}
 	for _, r := range ins {
 		res.Inputs = append(res.Inputs, ResultInput{ItemID: r.item.ID, LotID: r.lotID, Qty: r.qty, Qty2: r.qty2, UnitCost: r.unitCost, Cost: r.cost})
 	}

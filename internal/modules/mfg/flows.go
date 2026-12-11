@@ -14,10 +14,18 @@ import (
 	"github.com/erp/erp/internal/shared/dec"
 )
 
-// ComponentLot picks the lot a component is taken from during an assembly.
+// ComponentLot picks a lot a component is taken from during an assembly. A component may be
+// given several times, to take it from several lots:
+//
+//   - with Qty (in the component's base unit) the lot gives up to that much, in the order given,
+//     until the recipe's need is met; picked quantities beyond the need are not consumed;
+//   - without Qty the lot gives whatever the lots with a quantity do not cover (the old one-lot
+//     form: one entry without Qty takes the whole need from that lot);
+//   - what is still missing is taken first-expiring-first from the other lots.
 type ComponentLot struct {
-	ItemID uuid.UUID `json:"item_id"`
-	LotID  uuid.UUID `json:"lot_id"`
+	ItemID uuid.UUID   `json:"item_id"`
+	LotID  uuid.UUID   `json:"lot_id"`
+	Qty    dec.Decimal `json:"qty"`
 }
 
 // AssembleInput is the Quick Assembly screen: pick the product, enter the quantity.
@@ -80,9 +88,12 @@ func assembleTx(ctx context.Context, tx pgx.Tx, in AssembleInput, depth int) (Re
 		return Result{}, apperr.Validation("virtual_combo", "a virtual combo holds no stock: its components are deducted when it is sold")
 	}
 	ratio := dec.Div(in.Qty, bom.OutputQty)
-	lots := map[uuid.UUID]uuid.UUID{}
+	lots := map[uuid.UUID][]ComponentLot{}
 	for _, c := range in.ComponentLots {
-		lots[c.ItemID] = c.LotID
+		if c.Qty.IsNegative() {
+			return Result{}, apperr.Validation("bad_qty", "a component lot quantity cannot be negative")
+		}
+		lots[c.ItemID] = append(lots[c.ItemID], c)
 	}
 	inputs := make([]InputLine, 0, len(bom.Lines))
 	for _, l := range bom.Lines {
@@ -92,7 +103,11 @@ func assembleTx(ctx context.Context, tx pgx.Tx, in AssembleInput, depth int) (Re
 				return Result{}, err
 			}
 		}
-		inputs = append(inputs, InputLine{ItemID: l.ItemID, LotID: lots[l.ItemID], Qty: need, Uom: l.UomCode})
+		lines, err := componentInputs(ctx, tx, l, need, lots[l.ItemID])
+		if err != nil {
+			return Result{}, err
+		}
+		inputs = append(inputs, lines...)
 	}
 	charges := make([]ChargeLine, 0, len(bom.Charges)+len(in.ExtraCharges))
 	for _, c := range bom.Charges {
@@ -104,6 +119,51 @@ func assembleTx(ctx context.Context, tx pgx.Tx, in AssembleInput, depth int) (Re
 		Inputs: inputs, Charges: charges, Notes: in.Notes,
 		Outputs: []OutputLine{{ItemID: in.ItemID, LotNo: in.LotNo, Qty: in.Qty, Qty2: in.Qty2, ExpiryDate: in.ExpiryDate}},
 	})
+}
+
+// componentInputs turns the need of one recipe line into input lines, taking the lots given for the
+// component (see ComponentLot).
+func componentInputs(ctx context.Context, tx pgx.Tx, l BomLine, need dec.Decimal, given []ComponentLot) ([]InputLine, error) {
+	rest := uuid.Nil // the lot without a quantity: it covers what the others do not
+	restGiven := false
+	var withQty []ComponentLot
+	for _, c := range given {
+		switch {
+		case c.Qty.IsPositive():
+			withQty = append(withQty, c)
+		case !restGiven:
+			rest, restGiven = c.LotID, true
+		}
+	}
+	if len(withQty) == 0 {
+		return []InputLine{{ItemID: l.ItemID, LotID: rest, Qty: need, Uom: l.UomCode}}, nil
+	}
+	// Lot quantities are in the component's base unit: convert the recipe's need to it.
+	comp, err := inventory.GetItem(ctx, tx, l.ItemID)
+	if err != nil {
+		return nil, err
+	}
+	conv, err := inventory.ToBase(ctx, tx, comp, comp.StdQty2PerQty, need, l.UomID)
+	if err != nil {
+		return nil, err
+	}
+	left := conv.Qty
+	var out []InputLine
+	for _, c := range withQty {
+		if !left.IsPositive() {
+			break
+		}
+		take := c.Qty
+		if left.LessThan(take) {
+			take = left
+		}
+		out = append(out, InputLine{ItemID: l.ItemID, LotID: c.LotID, Qty: take})
+		left = left.Sub(take)
+	}
+	if left.IsPositive() {
+		out = append(out, InputLine{ItemID: l.ItemID, LotID: rest, Qty: left})
+	}
+	return out, nil
 }
 
 // subAssemble makes the missing quantity of a component that has a recipe of its own.

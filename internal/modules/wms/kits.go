@@ -88,15 +88,22 @@ type Kitter interface {
 // MfgKitter assembles kits with the default recipe of the kit item (mfg.AssembleTx).
 type MfgKitter struct{}
 
-// AssembleKit implements Kitter.
+// AssembleKit implements Kitter. Every picked lot is passed with its picked quantity, so a
+// component picked from several lots is consumed from those lots.
 func (MfgKitter) AssembleKit(ctx context.Context, tx pgx.Tx, o KitOrder) (KitResult, error) {
 	var lots []mfg.ComponentLot
-	seen := map[uuid.UUID]bool{}
+	at := map[itemLot]int{}
 	for _, c := range o.Components {
-		if c.LotID != uuid.Nil && !seen[c.ItemID] {
-			seen[c.ItemID] = true
-			lots = append(lots, mfg.ComponentLot{ItemID: c.ItemID, LotID: c.LotID})
+		if c.LotID == uuid.Nil || !c.Qty.IsPositive() {
+			continue
 		}
+		k := itemLot{c.ItemID, c.LotID}
+		if i, ok := at[k]; ok {
+			lots[i].Qty = lots[i].Qty.Add(c.Qty)
+			continue
+		}
+		at[k] = len(lots)
+		lots = append(lots, mfg.ComponentLot{ItemID: c.ItemID, LotID: c.LotID, Qty: c.Qty})
 	}
 	res, err := mfg.AssembleTx(ctx, tx, mfg.AssembleInput{CompanyID: o.CompanyID, WarehouseID: o.WarehouseID, Date: o.Date, ItemID: o.KitItemID,
 		Qty: o.Qty, ComponentLots: lots, Notes: "Kit " + o.KitDocNo})

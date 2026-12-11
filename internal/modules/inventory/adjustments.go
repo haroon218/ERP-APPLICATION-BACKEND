@@ -574,7 +574,10 @@ func postAdjustmentTx(ctx context.Context, tx pgx.Tx, docID uuid.UUID, approved 
 		out := l.qty.Neg()
 		allocs := []LotAlloc{{LotID: l.lot, Qty: out}}
 		if it.Tracking == "lot" && l.lot == uuid.Nil {
-			if allocs, err = AllocateLots(ctx, tx, companyID, it, warehouseID, StateAvailable, out); err != nil {
+			// Lots past their expiry date on the document date are left alone, except by an expiry
+			// write-off, which is what removes them.
+			pick := LotPick{AsOf: date, IncludeExpired: l.reasonRole == acct.RoleLossExpiry}
+			if allocs, err = AllocateLotsWith(ctx, tx, companyID, it, warehouseID, StateAvailable, out, pick); err != nil {
 				return err
 			}
 		}

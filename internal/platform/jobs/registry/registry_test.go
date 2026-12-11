@@ -116,9 +116,16 @@ func TestStandardJobsAndLateFeeOnce(t *testing.T) {
 		t.Fatalf("same moment: %+v", r)
 	}
 
-	// The next day every job runs again; the installment already carries its fee.
+	// The next day every daily and shorter job runs again (the monthly partition job does not); the
+	// installment already carries its fee.
+	monthly := 0
+	for _, j := range std {
+		if j.Every > 24*time.Hour {
+			monthly++
+		}
+	}
 	c.Add(24 * time.Hour)
-	if r := tick(t, sched); r.Ran != len(std) || r.Failed != 0 {
+	if r := tick(t, sched); r.Ran != len(std)-monthly || r.Failed != 0 {
 		t.Fatalf("day 2: %+v", r)
 	}
 	f.AssertInvariants()

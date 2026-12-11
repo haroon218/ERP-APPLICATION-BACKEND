@@ -11,6 +11,7 @@ import (
 	"github.com/erp/erp/internal/modules/acct"
 	"github.com/erp/erp/internal/modules/inventory"
 	"github.com/erp/erp/internal/platform/audit"
+	"github.com/erp/erp/internal/platform/events"
 	"github.com/erp/erp/internal/platform/tenancy"
 	"github.com/erp/erp/internal/shared/apperr"
 	"github.com/erp/erp/internal/shared/dec"
@@ -29,6 +30,22 @@ const (
 )
 
 var sixty = dec.I(60)
+
+// Work order events (outbox). Payloads: WorkOrder for created, cancelled, materials_issued,
+// output_reported, done and closed; WorkOrderReleased and WorkOrderCompleted below.
+const (
+	EventWorkOrderCreated   = "mfg.work_order.created"
+	EventWorkOrderReleased  = "mfg.work_order.released"  // the warehouse can pick the materials
+	EventWorkOrderCompleted = "mfg.work_order.completed" // every output report: the warehouse can put the goods away
+	EventWorkOrderDone      = "mfg.work_order.done"      // production finished (also sent as completed)
+	EventWorkOrderClosed    = "mfg.work_order.closed"
+)
+
+// Costing methods of a work order (mfg.work_orders.costing).
+const (
+	CostingActual   = "actual"   // output carries what it actually cost
+	CostingStandard = "standard" // output enters stock at standard; the difference goes to Production Variance
+)
 
 // WorkCenterInput is a machine or work station. Rates are per hour.
 type WorkCenterInput struct {
@@ -132,6 +149,9 @@ type WorkOrderInput struct {
 	PlannedEnd       *time.Time `json:"planned_end"`
 	SalesOrderLineID uuid.UUID  `json:"sales_order_line_id"`
 	Notes            string     `json:"notes"`
+	// Costing is actual or standard. Empty: standard when the product is valued at standard
+	// (its valuation method, or the company's), actual otherwise.
+	Costing string `json:"costing"`
 }
 
 // WorkOrderMaterial is a component requirement of a work order, in the recipe's unit.
@@ -154,26 +174,30 @@ type WorkOrderOperation struct {
 
 // WorkOrder is a production order with its requirements and progress.
 type WorkOrder struct {
-	ID           uuid.UUID            `json:"id"`
-	CompanyID    uuid.UUID            `json:"company_id"`
-	DocNo        string               `json:"doc_no"`
-	Date         time.Time            `json:"date"`
-	ItemID       uuid.UUID            `json:"item_id"`
-	BomID        uuid.UUID            `json:"bom_id"`
-	RoutingID    uuid.UUID            `json:"routing_id"`
-	WarehouseID  uuid.UUID            `json:"warehouse_id"`
-	QtyPlanned   dec.Decimal          `json:"qty_planned"`
-	QtyDone      dec.Decimal          `json:"qty_done"`
-	QtyScrap     dec.Decimal          `json:"qty_scrap"`
-	Status       string               `json:"status"`
-	Backflush    bool                 `json:"backflush"`
-	WipIssued    dec.Decimal          `json:"wip_issued"`
-	WipRelieved  dec.Decimal          `json:"wip_relieved"`
-	StandardCost dec.Decimal          `json:"standard_cost"` // for the planned quantity
-	ActualCost   dec.Decimal          `json:"actual_cost"`
-	Variance     dec.Decimal          `json:"variance"` // actual − standard for the quantity made
-	Materials    []WorkOrderMaterial  `json:"materials"`
-	Operations   []WorkOrderOperation `json:"operations"`
+	ID           uuid.UUID   `json:"id"`
+	CompanyID    uuid.UUID   `json:"company_id"`
+	DocNo        string      `json:"doc_no"`
+	Date         time.Time   `json:"date"`
+	ItemID       uuid.UUID   `json:"item_id"`
+	BomID        uuid.UUID   `json:"bom_id"`
+	RoutingID    uuid.UUID   `json:"routing_id"`
+	WarehouseID  uuid.UUID   `json:"warehouse_id"`
+	QtyPlanned   dec.Decimal `json:"qty_planned"`
+	QtyDone      dec.Decimal `json:"qty_done"`
+	QtyScrap     dec.Decimal `json:"qty_scrap"`
+	Status       string      `json:"status"`
+	Backflush    bool        `json:"backflush"`
+	WipIssued    dec.Decimal `json:"wip_issued"`
+	WipRelieved  dec.Decimal `json:"wip_relieved"`
+	StandardCost dec.Decimal `json:"standard_cost"` // for the planned quantity
+	ActualCost   dec.Decimal `json:"actual_cost"`
+	Variance     dec.Decimal `json:"variance"` // actual − standard for the quantity made
+	Costing      string      `json:"costing"`
+	// VariancePosted is what the work order has posted to Production Variance: completion
+	// variances under standard costing, and unused work in progress on close.
+	VariancePosted dec.Decimal          `json:"variance_posted"`
+	Materials      []WorkOrderMaterial  `json:"materials"`
+	Operations     []WorkOrderOperation `json:"operations"`
 }
 
 // CreateWorkOrder plans a work order: it explodes the recipe into material requirements, copies the
@@ -204,6 +228,10 @@ func (s *Service) CreateWorkOrder(ctx context.Context, in WorkOrderInput) (WorkO
 		if in.RoutingID == uuid.Nil {
 			in.RoutingID = bom.RoutingID
 		}
+		costing, itemStd, err := workOrderCosting(ctx, tx, in.CompanyID, in.ItemID, in.Costing)
+		if err != nil {
+			return err
+		}
 		date := dateOrToday(in.Date)
 		woID := ids.New()
 		docNo, err := numbering.Next(ctx, tx, in.CompanyID, WorkOrderSource, "WO")
@@ -212,10 +240,10 @@ func (s *Service) CreateWorkOrder(ctx context.Context, in WorkOrderInput) (WorkO
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO mfg.work_orders (id, tenant_id, company_id, doc_no, doc_date, item_id, bom_id, routing_id, warehouse_id, qty_planned,
-				planned_start, planned_end, sales_order_line_id, backflush, notes, created_by, updated_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16)`,
+				planned_start, planned_end, sales_order_line_id, backflush, notes, created_by, updated_by, costing)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $16, $17)`,
 			woID, id.TenantID, in.CompanyID, docNo, date, in.ItemID, bom.ID, nullUUID(in.RoutingID), in.WarehouseID, in.Qty,
-			in.PlannedStart, in.PlannedEnd, nullUUID(in.SalesOrderLineID), !in.ManualIssue, nullStr(in.Notes), nullUUID(id.UserID)); err != nil {
+			in.PlannedStart, in.PlannedEnd, nullUUID(in.SalesOrderLineID), !in.ManualIssue, nullStr(in.Notes), nullUUID(id.UserID), costing); err != nil {
 			return fmt.Errorf("mfg: insert work order: %w", err)
 		}
 		ratio := dec.Div(in.Qty, bom.OutputQty)
@@ -282,6 +310,11 @@ func (s *Service) CreateWorkOrder(ctx context.Context, in WorkOrderInput) (WorkO
 				}
 			}
 		}
+		// Under standard costing the item's own standard cost, when it has one, is the standard the
+		// output enters stock at, so the work order's standard and variance use it too.
+		if costing == CostingStandard && itemStd.IsPositive() {
+			std = dec.Money(itemStd.Mul(in.Qty))
+		}
 		if _, err := tx.Exec(ctx, `UPDATE mfg.work_orders SET standard_cost = $2 WHERE id = $1`, woID, std); err != nil {
 			return err
 		}
@@ -297,12 +330,12 @@ func loadWorkOrder(ctx context.Context, tx pgx.Tx, woID uuid.UUID, lock bool) (W
 	var w WorkOrder
 	var routing *uuid.UUID
 	q := `SELECT id, company_id, doc_no, doc_date, item_id, bom_id, routing_id, warehouse_id, qty_planned, qty_done, qty_scrap, status, backflush,
-		wip_issued, wip_relieved, standard_cost, actual_cost, variance FROM mfg.work_orders WHERE id = $1`
+		wip_issued, wip_relieved, standard_cost, actual_cost, variance, costing, variance_posted FROM mfg.work_orders WHERE id = $1`
 	if lock {
 		q += ` FOR UPDATE`
 	}
 	err := tx.QueryRow(ctx, q, woID).Scan(&w.ID, &w.CompanyID, &w.DocNo, &w.Date, &w.ItemID, &w.BomID, &routing, &w.WarehouseID, &w.QtyPlanned, &w.QtyDone, &w.QtyScrap,
-		&w.Status, &w.Backflush, &w.WipIssued, &w.WipRelieved, &w.StandardCost, &w.ActualCost, &w.Variance)
+		&w.Status, &w.Backflush, &w.WipIssued, &w.WipRelieved, &w.StandardCost, &w.ActualCost, &w.Variance, &w.Costing, &w.VariancePosted)
 	if err == pgx.ErrNoRows {
 		return w, apperr.NotFound("work order")
 	}
@@ -394,7 +427,18 @@ func (s *Service) setStatus(ctx context.Context, woID uuid.UUID, status, action 
 		if status == "cancelled" {
 			action = audit.ActionCancel
 		}
-		return record(ctx, tx, "mfg.work_order", woID, action, w, out, "mfg.work_order."+status)
+		if status != "released" {
+			return record(ctx, tx, "mfg.work_order", woID, action, w, out, "mfg.work_order."+status)
+		}
+		// Release: the event carries the materials to pick, in base units, for the warehouse.
+		picks, err := releasePicks(ctx, tx, woID)
+		if err != nil {
+			return err
+		}
+		if err := record(ctx, tx, "mfg.work_order", woID, action, w, out, ""); err != nil {
+			return err
+		}
+		return events.Emit(ctx, tx, EventWorkOrderReleased, "mfg.work_order", woID, WorkOrderReleased{WorkOrder: out, Picks: picks})
 	})
 	return out, err
 }
@@ -447,7 +491,7 @@ func (s *Service) IssueMaterials(ctx context.Context, in IssueInput) (WorkOrder,
 			if !ok {
 				return apperr.Validation("not_a_material", "the item is not a material of this work order")
 			}
-			rs, err := resolveInput(ctx, tx, w.CompanyID, w.WarehouseID, InputLine{ItemID: l.ItemID, LotID: l.LotID, Qty: l.Qty, Uom: uom})
+			rs, err := resolveInput(ctx, tx, w.CompanyID, w.WarehouseID, date, InputLine{ItemID: l.ItemID, LotID: l.LotID, Qty: l.Qty, Uom: uom})
 			if err != nil {
 				return err
 			}
@@ -575,7 +619,7 @@ func (s *Service) CompleteWorkOrder(ctx context.Context, in CompleteInput) (Resu
 		share := dec.Div(n, w.QtyPlanned)
 
 		t := TransformInput{CompanyID: w.CompanyID, WarehouseID: w.WarehouseID, Date: in.Date, Kind: KindWorkOrder, BomID: w.BomID,
-			WorkOrderID: w.ID, AllocMethod: in.AllocMethod, Notes: w.DocNo}
+			WorkOrderID: w.ID, AllocMethod: in.AllocMethod, Notes: w.DocNo, Standard: standardFor(w)}
 		if w.Backflush {
 			for _, m := range w.Materials {
 				take := dec.Qty(m.QtyRequired.Mul(share))
@@ -672,18 +716,25 @@ func (s *Service) CompleteWorkOrder(ctx context.Context, in CompleteInput) (Resu
 		if res, err = TransformTx(ctx, tx, t); err != nil {
 			return err
 		}
+		// Materials issued by hand reach the output only through work in progress: link their lots
+		// to the output lots so the output traces back to them.
+		if err := linkIssuedLots(ctx, tx, w, res, relief); err != nil {
+			return err
+		}
 
 		status := "in_progress"
 		if final {
 			status = "done"
 		}
 		done := w.QtyDone.Add(in.Qty)
-		actual := w.ActualCost.Add(res.OutputCost).Add(res.WasteCost).Add(res.LossCost)
+		// Under standard costing the output entered stock at standard and res.Variance (already in
+		// the completion's journal) is the rest of what it actually cost.
+		actual := w.ActualCost.Add(res.OutputCost).Add(res.Variance).Add(res.WasteCost).Add(res.LossCost)
 		variance := dec.Money(actual.Sub(w.StandardCost.Mul(dec.Div(done, w.QtyPlanned))))
 		if _, err = tx.Exec(ctx, `
 			UPDATE mfg.work_orders SET qty_done = $2, qty_scrap = qty_scrap + $3, wip_relieved = wip_relieved + $4, actual_cost = $5, variance = $6,
-				status = $7, updated_at = now(), updated_by = $8, version = version + 1 WHERE id = $1`,
-			w.ID, done, in.ScrapQty, relief, actual, variance, status, nullUUID(id.UserID)); err != nil {
+				status = $7, updated_at = now(), updated_by = $8, version = version + 1, variance_posted = variance_posted + $9 WHERE id = $1`,
+			w.ID, done, in.ScrapQty, relief, actual, variance, status, nullUUID(id.UserID), res.Variance); err != nil {
 			return err
 		}
 		after, err := loadWorkOrder(ctx, tx, w.ID, false)
@@ -692,9 +743,20 @@ func (s *Service) CompleteWorkOrder(ctx context.Context, in CompleteInput) (Resu
 		}
 		event := "mfg.work_order.output_reported"
 		if final {
-			event = "mfg.work_order.done"
+			event = EventWorkOrderDone
 		}
-		return record(ctx, tx, "mfg.work_order", w.ID, audit.ActionPost, w, after, event)
+		if err := record(ctx, tx, "mfg.work_order", w.ID, audit.ActionPost, w, after, event); err != nil {
+			return err
+		}
+		// Every output report also tells the warehouse what came into stock, for putaway.
+		outs, err := completedOutputs(ctx, tx, w, res)
+		if err != nil {
+			return err
+		}
+		return events.Emit(ctx, tx, EventWorkOrderCompleted, "mfg.work_order", w.ID, WorkOrderCompleted{
+			WorkOrderID: w.ID, CompanyID: w.CompanyID, WarehouseID: w.WarehouseID, DocNo: w.DocNo, ItemID: w.ItemID,
+			TransformationID: res.ID, TransformationNo: res.DocNo, Date: dateOrToday(in.Date), QtyGood: in.Qty, QtyScrap: in.ScrapQty,
+			Final: final, Status: status, Costing: w.Costing, Variance: res.Variance, Outputs: outs})
 	})
 	return res, err
 }
@@ -721,7 +783,7 @@ func (s *Service) CloseWorkOrder(ctx context.Context, woID uuid.UUID, date time.
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE mfg.work_orders SET status = 'closed', wip_relieved = wip_issued, actual_cost = actual_cost + $2, variance = variance + $2,
-				updated_at = now(), version = version + 1 WHERE id = $1`, woID, left); err != nil {
+				variance_posted = variance_posted + $2, updated_at = now(), version = version + 1 WHERE id = $1`, woID, left); err != nil {
 			return err
 		}
 		if out, err = loadWorkOrder(ctx, tx, woID, false); err != nil {
@@ -792,7 +854,7 @@ func (s *Service) SendSubcontract(ctx context.Context, in SubcontractInput) (Sub
 		lineNo := 0
 		var moves []inventory.Move
 		for _, m := range in.Materials {
-			rs, err := resolveInput(ctx, tx, in.CompanyID, in.WarehouseID, m)
+			rs, err := resolveInput(ctx, tx, in.CompanyID, in.WarehouseID, date, m)
 			if err != nil {
 				return err
 			}

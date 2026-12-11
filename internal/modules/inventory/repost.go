@@ -232,9 +232,30 @@ func EnqueueRepostIfBackdated(ctx context.Context, tx pgx.Tx, companyID uuid.UUI
 	return true, EnqueueRepost(ctx, tx, companyID, poolID, date)
 }
 
-// RunRepostQueue processes up to limit pending repost requests of the tenant in ctx, each in its
-// own transaction, and returns how many succeeded. A failed request is marked failed with its error.
+// RunRepostQueue processes up to limit pending repost requests of the tenant in ctx (all its
+// companies), each in its own transaction, and returns how many succeeded. A failed request is
+// marked failed with its error.
 func RunRepostQueue(ctx context.Context, pool *pgxpool.Pool, limit int) (int, error) {
+	return runRepostQueue(ctx, pool, uuid.Nil, limit)
+}
+
+// RunRepostQueueForCompany is RunRepostQueue for the requests of one company only, so a job can
+// run it per company.
+func RunRepostQueueForCompany(ctx context.Context, pool *pgxpool.Pool, companyID uuid.UUID, limit int) (int, error) {
+	if companyID == uuid.Nil {
+		return 0, apperr.Validation("company_required", "a company is required")
+	}
+	return runRepostQueue(ctx, pool, companyID, limit)
+}
+
+func runRepostQueue(ctx context.Context, pool *pgxpool.Pool, companyID uuid.UUID, limit int) (int, error) {
+	claim := `SELECT id, cost_pool_id, from_date FROM inventory.repost_queue WHERE status = 'pending'`
+	var claimArgs []any
+	if companyID != uuid.Nil {
+		claim += ` AND company_id = $1`
+		claimArgs = append(claimArgs, companyID)
+	}
+	claim += ` ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED`
 	done := 0
 	for i := 0; i < limit; i++ {
 		// The repost runs in the job's own transaction, not in a savepoint: its journal must get its
@@ -245,9 +266,7 @@ func RunRepostQueue(ctx context.Context, pool *pgxpool.Pool, limit int) (int, er
 		runErr := tenancy.WithTx(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 			var poolID uuid.UUID
 			var from time.Time
-			err := tx.QueryRow(ctx, `
-				SELECT id, cost_pool_id, from_date FROM inventory.repost_queue WHERE status = 'pending'
-				ORDER BY created_at LIMIT 1 FOR UPDATE SKIP LOCKED`).Scan(&jobID, &poolID, &from)
+			err := tx.QueryRow(ctx, claim, claimArgs...).Scan(&jobID, &poolID, &from)
 			if err == pgx.ErrNoRows {
 				return nil
 			}

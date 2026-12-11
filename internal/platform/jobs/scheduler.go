@@ -332,7 +332,7 @@ func (s *Scheduler) runUnit(ctx context.Context, u unit, now time.Time) outcome 
 		log.Error("jobs: could not record the end of the run", "run_id", c.runID.String(), "error", err.Error())
 	}
 	next := c.next // interval: now + Every; daily: the next day's slot
-	if runErr != nil && u.job.daily() {
+	if runErr != nil && (u.job.daily() || u.job.RetryAfter > 0) {
 		if retry := now.Add(u.job.retryAfter()); retry.Before(next) {
 			next = retry
 		}
