@@ -102,6 +102,10 @@ var specialPermissions = []string{
 	"audit.log.view",
 	// mfg (session 5 round 1)
 	"mfg.mrp.convert",
+	// pos (session 5 round 1)
+	"pos.return.no_receipt",
+	"pos.stored_value.manage",
+	"pos.fiscal.manage",
 }
 
 var (

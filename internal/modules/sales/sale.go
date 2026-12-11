@@ -84,6 +84,10 @@ type SaleInput struct {
 	// ClientUUID makes the sale idempotent (offline POS): the same id posts once.
 	ClientUUID uuid.UUID  `json:"client_uuid"`
 	OfflineAt  *time.Time `json:"offline_at"`
+	// Defer, set by posting code only, takes the lines of the sale's journal and returns the ones to
+	// post with the sale now; it keeps the others itself (the POS posting mode shift_close summarises
+	// them in one journal at the close of the shift, ADR-0020). Nil posts every line.
+	Defer func(lines []acct.Line) ([]acct.Line, error) `json:"-"`
 
 	salesOrderID   uuid.UUID
 	approvalNoteID uuid.UUID
@@ -405,9 +409,11 @@ func (s *Service) CreateSaleTx(ctx context.Context, tx pgx.Tx, in SaleInput) (Sa
 			if amt.IsZero() {
 				continue
 			}
-			role, err := acct.MethodRole(t.Method)
-			if err != nil {
-				return out, err
+			role := t.Role
+			if role == "" {
+				if role, err = acct.MethodRole(t.Method); err != nil {
+					return out, err
+				}
 			}
 			money = append(money, acct.Dr(role, amt))
 			walk = append(walk, walkTender{t, amt})
@@ -417,9 +423,15 @@ func (s *Service) CreateSaleTx(ctx context.Context, tx pgx.Tx, in SaleInput) (Sa
 			return out, apperr.Validation("walkin_must_pay_in_full", "a sale without a customer must be paid in full: total %s, %s still unpaid. Choose a customer to sell on credit.", total.StringFixed(2), left.StringFixed(2))
 		}
 	}
+	journalLines := append(money, jl...)
+	if in.Defer != nil {
+		if journalLines, err = in.Defer(journalLines); err != nil {
+			return out, err
+		}
+	}
 	journalID, err := acct.Post(ctx, tx, acct.Journal{
 		CompanyID: in.CompanyID, Date: date, SourceType: SrcInvoice, SourceID: env.invoiceID, Memo: "Sale " + docNo,
-		Lines: append(money, jl...),
+		Lines: journalLines,
 	})
 	if err != nil {
 		return out, err
@@ -508,7 +520,7 @@ func (s *Service) CreateSaleTx(ctx context.Context, tx pgx.Tx, in SaleInput) (Sa
 			}
 			pin := acct.PaymentInput{
 				CompanyID: in.CompanyID, Date: date, Direction: "in", PartyID: cust.ID, Method: t.Method, Amount: amt,
-				Reference: t.Reference, SourceType: SrcInvoice, SourceID: env.invoiceID, Allocations: allocs,
+				Reference: t.Reference, SourceType: SrcInvoice, SourceID: env.invoiceID, Allocations: allocs, Role: t.Role,
 			}
 			// With no allocation at all (nothing is open) PostPayment allocates oldest-first, finds
 			// nothing, and keeps the whole tender as an advance.

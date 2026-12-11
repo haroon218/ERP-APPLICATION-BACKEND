@@ -109,7 +109,7 @@ func (s *Service) createReturnTx(ctx context.Context, tx pgx.Tx, in ReturnInput)
 		return out, apperr.Validation("bad_state", "returned goods go to available, damaged or qc")
 	}
 	switch in.RefundMethod {
-	case "", "credit_account", "cash", "bank":
+	case "", "credit_account", "cash", "bank", RefundStoreCredit, RefundExchange:
 	default:
 		return out, apperr.Validation("bad_refund_method", "refund method must be credit_account, cash or bank")
 	}
@@ -397,7 +397,7 @@ func (s *Service) createReturnTx(ctx context.Context, tx pgx.Tx, in ReturnInput)
 			jl = append(jl, acct.Cr(acct.RoleAR, total.Sub(refund)).WithParty(partyID))
 		}
 		if refund.IsPositive() {
-			role, err := acct.MethodRole(refundMethod)
+			role, err := refundRole(refundMethod)
 			if err != nil {
 				return out, err
 			}

@@ -104,6 +104,17 @@ func (s *Service) Routes() chi.Router {
 		}
 		return out, err
 	}))
+	r.With(anySync).Get("/customers", get(func(r *http.Request) (any, error) {
+		limit, err := httpx.Limit(r, 500, 2000)
+		if err != nil {
+			return nil, err
+		}
+		var cur CustomerCursor
+		if _, err := httpx.DecodeCursor(r, &cur); err != nil {
+			return nil, err
+		}
+		return s.Customers(r.Context(), cur, limit)
+	}))
 
 	// Shifts.
 	r.With(auth.Require(PermShiftOpen)).Post("/shifts", post(http.StatusCreated, func(r *http.Request, in OpenShiftInput) (any, error) {
@@ -175,12 +186,93 @@ func (s *Service) Routes() chi.Router {
 		return map[string]any{"invoice_id": id, "status": "cancelled"}, nil
 	}))
 	// A cashier without pos.return.create returns with a supervisor's override token.
-	r.With(auth.RequireAny(PermReturnCreate, PermSaleCreate)).Post("/returns", post(http.StatusCreated, func(r *http.Request, in ReturnInput) (any, error) {
+	r.With(auth.RequireAny(PermReturnCreate, PermSaleCreate, PermReturnNoReceipt)).Post("/returns", post(http.StatusCreated, func(r *http.Request, in ReturnInput) (any, error) {
 		out, err := s.Return(r.Context(), in)
 		if !canSeeCost(r.Context()) {
 			out.CostTotal = dec.Zero
 		}
 		return out, err
+	}))
+	// Exchange: a return and a new sale in one cart (ADR-0020).
+	r.With(auth.Require(PermSaleCreate)).Post("/exchanges", post(http.StatusCreated, func(r *http.Request, in ExchangeInput) (any, error) {
+		out, err := s.Exchange(r.Context(), in)
+		if !canSeeCost(r.Context()) {
+			out.Return.CostTotal = dec.Zero
+			if out.Sale != nil {
+				sale := hideCost(r.Context(), *out.Sale)
+				out.Sale = &sale
+			}
+		}
+		return out, err
+	}))
+
+	// Stored value: gift cards, store-credit vouchers, loyalty points (ADR-0020).
+	r.With(auth.Require(PermSaleCreate)).Post("/gift-cards", post(http.StatusCreated, func(r *http.Request, in GiftCardSaleInput) (any, error) {
+		return s.SellGiftCard(r.Context(), in)
+	}))
+	r.With(anyPOS).Get("/gift-cards/{code}", get(func(r *http.Request) (any, error) {
+		return s.GetCard(r.Context(), chi.URLParam(r, "code"))
+	}))
+	r.With(auth.Require(PermStoredValueManage)).Post("/gift-cards/{code}/status", post(http.StatusOK, func(r *http.Request, in CardStatusInput) (any, error) {
+		in.Code = chi.URLParam(r, "code")
+		return s.SetCardStatus(r.Context(), in)
+	}))
+	r.With(anyPOS).Get("/loyalty/program", get(func(r *http.Request) (any, error) {
+		return s.GetLoyaltyProgram(r.Context())
+	}))
+	r.With(auth.Require(PermStoredValueManage)).Put("/loyalty/program", post(http.StatusOK, func(r *http.Request, in LoyaltyProgram) (any, error) {
+		return s.SaveLoyaltyProgram(r.Context(), in)
+	}))
+	r.With(anyPOS).Get("/loyalty/accounts/{customer_id}", get(func(r *http.Request) (any, error) {
+		id, err := httpx.PathUUID(r, "customer_id")
+		if err != nil {
+			return nil, err
+		}
+		return s.GetLoyaltyAccount(r.Context(), id)
+	}))
+
+	// Fiscal integration: FBR, ZATCA or the mock (ADR-0021).
+	anyFiscal := auth.RequireAny(PermFiscalManage, PermShiftView)
+	r.With(anyFiscal).Get("/fiscal/settings", get(func(r *http.Request) (any, error) {
+		return s.GetFiscalSettings(r.Context())
+	}))
+	r.With(auth.Require(PermFiscalManage)).Put("/fiscal/settings", post(http.StatusOK, func(r *http.Request, in FiscalSettingsInput) (any, error) {
+		return s.SaveFiscalSettings(r.Context(), in)
+	}))
+	r.With(anyFiscal).Get("/fiscal/submissions", get(func(r *http.Request) (any, error) {
+		limit, err := httpx.Limit(r, 50, 200)
+		if err != nil {
+			return nil, err
+		}
+		f := FiscalFilter{Status: r.URL.Query().Get("status"), Limit: limit}
+		var cur FiscalCursor
+		ok, err := httpx.DecodeCursor(r, &cur)
+		if err != nil {
+			return nil, err
+		}
+		if ok {
+			f.After = &cur
+		}
+		items, next, err := s.ListFiscal(r.Context(), f)
+		page := httpx.Page[FiscalSubmission]{Items: items}
+		if next != nil {
+			page.NextCursor = httpx.EncodeCursor(next)
+		}
+		return page, err
+	}))
+	r.With(auth.Require(PermFiscalManage)).Post("/fiscal/submissions/{id}/retry", post(http.StatusOK, func(r *http.Request, _ struct{}) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.RetryFiscal(r.Context(), id)
+	}))
+	r.With(anyPOS).Get("/receipts/{id}/fiscal", get(func(r *http.Request) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.ReceiptFiscal(r.Context(), id)
 	}))
 
 	// Held carts.

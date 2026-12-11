@@ -159,12 +159,16 @@ var Tenders = []TenderMethod{
 	{Method: "wallet", Name: "Wallet", NeedsReference: true},
 	{Method: "bank", Name: "Bank transfer", NeedsReference: true},
 	{Method: "cheque", Name: "Cheque", NeedsReference: true},
+	// Stored value (ADR-0020): the reference is the card or voucher number; points need a customer.
+	{Method: TenderGiftCard, Name: "Gift card", NeedsReference: true},
+	{Method: TenderStoreCredit, Name: "Store credit", NeedsReference: true},
+	{Method: TenderPoints, Name: "Loyalty points"},
 }
 
 // cashierPerms are the permissions the register checks locally (buttons, limits).
 var cashierPerms = []string{
 	PermSaleCreate, PermSaleVoid, PermReturnCreate, PermDiscountOverride, PermShiftOpen, PermShiftClose, PermShiftView,
-	PermApproveVariance, PermCashMove, PermDrawerOpen, PermConflictResolve,
+	PermApproveVariance, PermCashMove, PermDrawerOpen, PermConflictResolve, PermReturnNoReceipt, PermStoredValueManage,
 	sales.PermPriceOverride, sales.PermPriceBelowMin, sales.PermDiscountApply, sales.PermSellOnCredit, sales.PermOverrideCredit,
 	sales.PermProfitView,
 }

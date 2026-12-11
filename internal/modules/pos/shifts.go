@@ -35,16 +35,21 @@ type Shift struct {
 	CountedCash       *dec.Decimal `json:"counted_cash"`
 	Variance          *dec.Decimal `json:"variance"`
 	VarianceJournalID *uuid.UUID   `json:"variance_journal_id"`
-	Version           int          `json:"version"`
+	// PostingMode is the company's posting mode when the shift opened: per_sale, or shift_close
+	// (revenue and money summarised in one journal at close, ADR-0020).
+	PostingMode string `json:"posting_mode"`
+	// JournalID is the summary journal posted at close (shift_close).
+	JournalID *uuid.UUID `json:"journal_id"`
+	Version   int        `json:"version"`
 }
 
 const shiftCols = `id, company_id, terminal_id, shift_no, status, business_date, opening_float, opened_at, opened_by, closed_at, closed_by,
-	expected_cash, counted_cash, variance, variance_journal_id, version`
+	expected_cash, counted_cash, variance, variance_journal_id, posting_mode, journal_id, version`
 
 func scanShift(row pgx.Row) (Shift, error) {
 	var s Shift
 	err := row.Scan(&s.ID, &s.CompanyID, &s.TerminalID, &s.ShiftNo, &s.Status, &s.BusinessDate, &s.OpeningFloat, &s.OpenedAt, &s.OpenedBy,
-		&s.ClosedAt, &s.ClosedBy, &s.ExpectedCash, &s.CountedCash, &s.Variance, &s.VarianceJournalID, &s.Version)
+		&s.ClosedAt, &s.ClosedBy, &s.ExpectedCash, &s.CountedCash, &s.Variance, &s.VarianceJournalID, &s.PostingMode, &s.JournalID, &s.Version)
 	return s, err
 }
 
@@ -116,11 +121,15 @@ func (s *Service) OpenShift(ctx context.Context, in OpenShiftInput) (Shift, erro
 		if open > 0 {
 			return apperr.Conflict("shift_already_open", "this terminal already has an open shift; close it first")
 		}
+		mode, err := companyPostingMode(ctx, tx, id.CompanyID)
+		if err != nil {
+			return err
+		}
 		shiftID := ids.New()
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO pos.shifts (id, tenant_id, company_id, terminal_id, shift_no, business_date, opening_float, opened_by, notes)
-			VALUES ($1, $2, $3, $4, (SELECT coalesce(max(shift_no), 0) + 1 FROM pos.shifts WHERE terminal_id = $4), $5, $6, $7, $8)`,
-			shiftID, id.TenantID, id.CompanyID, in.TerminalID, date, dec.Money(in.OpeningFloat), nullUUID(id.UserID), nullStr(in.Notes)); err != nil {
+			INSERT INTO pos.shifts (id, tenant_id, company_id, terminal_id, shift_no, business_date, opening_float, opened_by, notes, posting_mode)
+			VALUES ($1, $2, $3, $4, (SELECT coalesce(max(shift_no), 0) + 1 FROM pos.shifts WHERE terminal_id = $4), $5, $6, $7, $8, $9)`,
+			shiftID, id.TenantID, id.CompanyID, in.TerminalID, date, dec.Money(in.OpeningFloat), nullUUID(id.UserID), nullStr(in.Notes), mode); err != nil {
 			return err
 		}
 		if out, err = lockShift(ctx, tx, id.CompanyID, shiftID, ""); err != nil {
@@ -194,6 +203,14 @@ type Report struct {
 	ReturnsTotal dec.Decimal `json:"returns_total"`
 	CashRefunds  dec.Decimal `json:"cash_refunds"`
 	OtherRefunds dec.Decimal `json:"other_refunds"`
+	// NoReceiptReturns counts returns taken without a receipt (in Returns too).
+	NoReceiptReturns int `json:"no_receipt_returns"`
+	// Exchanges: returns settled against a new sale in the same cart; the credit beyond the new sale
+	// is paid out in cash (in CashRefunds) or as store credit (in OtherRefunds).
+	Exchanges int `json:"exchanges"`
+	// GiftCardsSold is the value of gift cards sold; GiftCardCash the part paid in cash (in the drawer).
+	GiftCardsSold dec.Decimal `json:"gift_cards_sold"`
+	GiftCardCash  dec.Decimal `json:"gift_card_cash"`
 
 	Tenders    []TenderTotal   `json:"tenders"`
 	Categories []CategoryTotal `json:"categories"`
@@ -218,7 +235,7 @@ type Report struct {
 // report builds the figures of a shift from the sales ledger. Receipts are sales.invoices rows with
 // the shift's id; cancelled ones count as voids and bring in no money.
 //
-//	expected cash = opening float + cash sales − cash refunds + cash in − cash out − drops
+//	expected cash = opening float + cash sales + gift cards sold for cash − cash refunds + cash in − cash out − drops
 func report(ctx context.Context, tx pgx.Tx, sh Shift, kind string) (Report, error) {
 	r := Report{Kind: kind, ShiftID: sh.ID, ShiftNo: sh.ShiftNo, TerminalID: sh.TerminalID, Status: sh.Status, BusinessDate: sh.BusinessDate,
 		OpenedAt: sh.OpenedAt, ClosedAt: sh.ClosedAt, GeneratedAt: time.Now().UTC(), OpeningFloat: sh.OpeningFloat,
@@ -303,9 +320,18 @@ func report(ctx context.Context, tx pgx.Tx, sh Shift, kind string) (Report, erro
 
 	if err := tx.QueryRow(ctx, `
 		SELECT count(*), coalesce(sum(total), 0),
-			coalesce(sum(refunded) FILTER (WHERE refund_method = 'cash'), 0),
-			coalesce(sum(refunded) FILTER (WHERE refund_method <> 'cash'), 0)
-		FROM pos.shift_returns WHERE shift_id = $1`, sh.ID).Scan(&r.Returns, &r.ReturnsTotal, &r.CashRefunds, &r.OtherRefunds); err != nil {
+			coalesce(sum(refunded) FILTER (WHERE refund_method = 'cash'), 0)
+				+ coalesce((SELECT sum(x.refunded) FROM pos.exchanges x WHERE x.shift_id = $1 AND x.refund_method = 'cash'), 0),
+			coalesce(sum(refunded) FILTER (WHERE refund_method NOT IN ('cash', 'exchange')), 0)
+				+ coalesce((SELECT sum(x.refunded) FROM pos.exchanges x WHERE x.shift_id = $1 AND x.refund_method <> 'cash'), 0),
+			count(*) FILTER (WHERE no_receipt),
+			(SELECT count(*) FROM pos.exchanges x WHERE x.shift_id = $1)
+		FROM pos.shift_returns WHERE shift_id = $1`, sh.ID).Scan(&r.Returns, &r.ReturnsTotal, &r.CashRefunds, &r.OtherRefunds, &r.NoReceiptReturns, &r.Exchanges); err != nil {
+		return r, err
+	}
+	if err := tx.QueryRow(ctx, `
+		SELECT coalesce(sum(amount), 0), coalesce(sum(amount) FILTER (WHERE method = 'cash'), 0)
+		FROM pos.gift_card_txns WHERE shift_id = $1 AND kind = 'issue' AND method IS NOT NULL`, sh.ID).Scan(&r.GiftCardsSold, &r.GiftCardCash); err != nil {
 		return r, err
 	}
 	if err := tx.QueryRow(ctx, `
@@ -320,7 +346,7 @@ func report(ctx context.Context, tx pgx.Tx, sh Shift, kind string) (Report, erro
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM pos.drawer_opens WHERE shift_id = $1`, sh.ID).Scan(&r.DrawerOpens); err != nil {
 		return r, err
 	}
-	r.ExpectedCash = r.OpeningFloat.Add(r.CashSales).Sub(r.CashRefunds).Add(r.CashIn).Sub(r.CashOut).Sub(r.Drops)
+	r.ExpectedCash = r.OpeningFloat.Add(r.CashSales).Add(r.GiftCardCash).Sub(r.CashRefunds).Add(r.CashIn).Sub(r.CashOut).Sub(r.Drops)
 	return r, nil
 }
 
@@ -471,6 +497,13 @@ func (s *Service) CloseShift(ctx context.Context, in CloseShiftInput) (CloseResu
 				return err
 			}
 		}
+		// shift_close: the revenue and counter money of the shift's receipts in one journal.
+		var summaryID uuid.UUID
+		if sh.PostingMode == PostingShiftClose {
+			if summaryID, err = postShiftSummary(ctx, tx, sh, rep.TerminalCode); err != nil {
+				return err
+			}
+		}
 		rep.Status = "closed"
 		now := time.Now().UTC()
 		rep.ClosedAt = &now
@@ -486,9 +519,10 @@ func (s *Service) CloseShift(ctx context.Context, in CloseShiftInput) (CloseResu
 		if _, err := tx.Exec(ctx, `
 			UPDATE pos.shifts SET status = 'closed', closed_at = $2, closed_by = $3, expected_cash = $4, counted_cash = $5, variance = $6,
 				denominations = $7, variance_journal_id = $8, variance_approved_by = $9, z_report = $10,
-				notes = coalesce($11, notes), version = version + 1
+				notes = coalesce($11, notes), journal_id = $12, version = version + 1
 			WHERE id = $1`,
-			sh.ID, now, nullUUID(id.UserID), rep.ExpectedCash, counted, variance, denoms, nullUUID(journalID), approvedBy, zjson, nullStr(in.Notes)); err != nil {
+			sh.ID, now, nullUUID(id.UserID), rep.ExpectedCash, counted, variance, denoms, nullUUID(journalID), approvedBy, zjson, nullStr(in.Notes),
+			nullUUID(summaryID)); err != nil {
 			return err
 		}
 		if out.Shift, err = lockShift(ctx, tx, id.CompanyID, sh.ID, ""); err != nil {

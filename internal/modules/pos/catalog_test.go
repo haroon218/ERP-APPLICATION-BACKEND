@@ -106,7 +106,7 @@ func TestRegisterBootstrapAndCatalogFeed(t *testing.T) {
 	if boot.Terminal.ID != sh.term.ID || boot.Company.ID != f.CompanyID || boot.OpenShift != nil {
 		t.Fatalf("bootstrap header %+v %+v %+v", boot.Terminal, boot.Company, boot.OpenShift)
 	}
-	if len(boot.Tenders) != 5 || boot.Tenders[0].Method != "cash" || !boot.Tenders[0].GivesChange {
+	if len(boot.Tenders) != 8 || boot.Tenders[0].Method != "cash" || !boot.Tenders[0].GivesChange {
 		t.Fatalf("tenders %+v", boot.Tenders)
 	}
 	if !boot.Cashier.Permissions[pos.PermSaleCreate] || !boot.Cashier.Permissions[pos.PermDiscountOverride] {

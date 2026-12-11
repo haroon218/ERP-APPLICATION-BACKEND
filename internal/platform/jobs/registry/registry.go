@@ -11,6 +11,7 @@ import (
 
 	"github.com/erp/erp/internal/modules/inventory"
 	"github.com/erp/erp/internal/modules/mfg"
+	"github.com/erp/erp/internal/modules/pos"
 	"github.com/erp/erp/internal/modules/reports"
 	"github.com/erp/erp/internal/modules/sales"
 	"github.com/erp/erp/internal/modules/wms"
@@ -29,6 +30,7 @@ const (
 	FuturePartitions    = "platform.future_partitions"
 	Replenishment       = "wms.replenishment"
 	MRP                 = mfg.MRPJob
+	FiscalSubmissions   = "pos.fiscal_submissions"
 )
 
 // RepostBatch is how many queued reposts one run of the repost job processes.
@@ -100,6 +102,15 @@ func Standard(pool *pgxpool.Pool) []jobs.Job {
 			Name: MRP, Scope: jobs.PerCompany, DailyAt: "02:00",
 			Tx: func(ctx context.Context, tx pgx.Tx, r jobs.Run) (int64, error) {
 				return mfg.RunScheduledMRP(ctx, tx, r.CompanyID, r.Date())
+			},
+		},
+		{
+			// POS receipts queued for the tax authority (ADR-0021) are sent outside any transaction; a
+			// failed submission waits for its backoff. A company without fiscal settings returns at once.
+			Name: FiscalSubmissions, Scope: jobs.PerCompany, Every: time.Minute,
+			Func: func(ctx context.Context, r jobs.Run) (int64, error) {
+				n, err := pos.SubmitFiscalDue(ctx, r.Pool, r.CompanyID, r.Now)
+				return int64(n), err
 			},
 		},
 		{

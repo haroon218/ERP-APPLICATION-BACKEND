@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/erp/erp/internal/modules/acct"
 	"github.com/erp/erp/internal/modules/inventory"
 	"github.com/erp/erp/internal/modules/mfg"
 	"github.com/erp/erp/internal/modules/sales"
@@ -232,7 +233,8 @@ type SaleResult struct {
 }
 
 type sellOpts struct {
-	offline bool // the receipt came through /pos/sync
+	offline  bool // the receipt came through /pos/sync
+	exchange bool // the new half of an exchange: the "exchange" tender is the return's credit
 }
 
 // Sell posts a receipt in one transaction.
@@ -303,7 +305,11 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 	var nonCash []sales.Tender
 	for i, t := range in.Tenders {
 		switch t.Method {
-		case "", "cash", "card", "wallet", "bank", "cheque":
+		case "", "cash", "card", "wallet", "bank", "cheque", TenderGiftCard, TenderStoreCredit, TenderPoints:
+		case sales.RefundExchange:
+			if !opt.exchange {
+				return out, apperr.Validation("bad_payment_method", "tender %d: an exchange is taken through /pos/exchanges", i+1)
+			}
 		default:
 			return out, apperr.Validation("bad_payment_method", "tender %d: unknown payment method %q", i+1, t.Method)
 		}
@@ -321,7 +327,11 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 		if !amt.IsPositive() {
 			return out, apperr.Validation("amount_required", "tender %d: enter the %s amount", i+1, t.Method)
 		}
-		nonCash = append(nonCash, sales.Tender{Method: t.Method, Amount: amt, Reference: t.Reference})
+		nt := sales.Tender{Method: t.Method, Amount: amt, Reference: t.Reference}
+		if t.Method == sales.RefundExchange {
+			nt.Role = acct.RolePOSClearing
+		}
+		nonCash = append(nonCash, nt)
 		nonCashSum = nonCashSum.Add(amt)
 	}
 
@@ -408,11 +418,24 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 	}
 	sellCtx := withPerms(ctx, grants...)
 
+	// Gift cards, store credit and points: checked and locked now, taken off once the receipt posts.
+	sv, nonCash, err := prepareStoredValue(ctx, tx, id.CompanyID, in.CustomerID, postDate, nonCash)
+	if err != nil {
+		return out, err
+	}
+
 	base := sales.SaleInput{
 		CompanyID: id.CompanyID, Kind: "pos", CustomerID: in.CustomerID, WarehouseID: warehouseID, SalespersonID: in.SalespersonID,
 		ShiftID: sh.ID, DocDate: postDate.Format("2006-01-02"), DueDateStr: in.DueDate, Lines: in.Lines,
 		OverrideCredit: in.OverrideCredit || (lenient && in.CustomerID != uuid.Nil), Notes: in.Notes,
 		ClientUUID: in.ClientUUID, OfflineAt: in.OfflineAt,
+	}
+	// shift_close: revenue and counter money wait for the shift's summary journal. A receipt posted
+	// on another date (offline, moved out of a closed period) or into a closed shift posts in full.
+	var def *deferral
+	if sh.Status == "open" && sh.PostingMode == PostingShiftClose && postDate.Format(time.DateOnly) == sh.BusinessDate.Format(time.DateOnly) {
+		def = &deferral{}
+		base.Defer = def.fn
 	}
 	post := func(t pgx.Tx, si sales.SaleInput) (sales.SaleResult, error) {
 		r, err := s.Sales.CreateSaleTx(sellCtx, t, si)
@@ -491,6 +514,14 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 		if res, err = post(tx, base); err != nil {
 			return out, err
 		}
+	}
+	if def != nil {
+		if err := writeShiftPostings(ctx, tx, sh, sales.SrcInvoice, res.ID, def.lines, 1); err != nil {
+			return out, err
+		}
+	}
+	if err := applyStoredValue(ctx, tx, sh, sv, in.CustomerID, res); err != nil {
+		return out, err
 	}
 
 	// Line discounts above the register's limit (any discount, for a cashier who may give none)
@@ -663,12 +694,29 @@ func (s *Service) Void(ctx context.Context, in VoidInput) error {
 		if sh.Status != "open" {
 			return apperr.Conflict("shift_closed", "only receipts of the open shift can be voided; take a return instead")
 		}
+		var exchanges int
+		if err := tx.QueryRow(ctx, `SELECT count(*) FROM pos.exchanges WHERE invoice_id = $1`, in.InvoiceID).Scan(&exchanges); err != nil {
+			return err
+		}
+		if exchanges > 0 {
+			return apperr.Conflict("exchange_receipt", "this receipt is the new half of an exchange; take a return instead")
+		}
 		approval, err := checkOrOverride(ctx, tx, PermSaleVoid, in.OverrideToken, in.InvoiceID, total,
 			"override_required", "voiding a receipt needs a supervisor's approval")
 		if err != nil {
 			return err
 		}
 		if err := s.Sales.CancelInvoice(ctx, sales.CancelInput{CompanyID: id.CompanyID, InvoiceID: in.InvoiceID, Date: sh.BusinessDate, Reason: "POS void: " + in.Reason}); err != nil {
+			return err
+		}
+		// shift_close: the receipt's lines waiting for the summary are taken back out.
+		if sh.PostingMode == PostingShiftClose {
+			if err := reverseShiftPostings(ctx, tx, sh, in.InvoiceID); err != nil {
+				return err
+			}
+		}
+		// Gift cards and points it was paid with come back; points it earned go.
+		if err := reverseStoredValue(ctx, tx, sh, in.InvoiceID, sh.BusinessDate); err != nil {
 			return err
 		}
 		var approvedBy, overrideID *uuid.UUID
@@ -685,152 +733,6 @@ func (s *Service) Void(ctx context.Context, in VoidInput) error {
 			"invoice_id": in.InvoiceID, "shift_id": sh.ID, "reason": in.Reason, "total": total.String(), "approved_by": approvedBy,
 		})
 	})
-}
-
-// ---------------------------------------------------------------------------------------------
-// Returns
-
-// ReturnLine is part of a receipt line coming back. Give the line by id or by its number on the
-// receipt. Qty is in the item's base unit.
-type ReturnLine struct {
-	InvoiceLineID uuid.UUID   `json:"invoice_line_id"`
-	LineNo        int         `json:"line_no"`
-	Qty           dec.Decimal `json:"qty"`
-}
-
-// ReturnInput is a return at the counter against a receipt.
-type ReturnInput struct {
-	ShiftID   uuid.UUID    `json:"shift_id"`
-	ReceiptNo string       `json:"receipt_no"` // the receipt's doc_no, as printed
-	InvoiceID uuid.UUID    `json:"invoice_id"`
-	Lines     []ReturnLine `json:"lines"`
-	// RefundMethod: walk-in receipts are refunded in cash by default; a customer's receipt keeps the
-	// credit on the account unless "cash" or "bank" is chosen.
-	RefundMethod string `json:"refund_method"`
-	ToState      string `json:"to_state"`
-	Reason       string `json:"reason"`
-	// OverrideToken is a supervisor's approval for a cashier without pos.return.create: action
-	// pos.return.create, document the receipt's invoice id, amount the return's total. Without it
-	// the return fails with 403 override_required and fields saying what to ask for.
-	OverrideToken string `json:"override_token"`
-}
-
-// ReturnResult is the posted return and how it was settled.
-type ReturnResult struct {
-	sales.ReturnResult
-	ShiftID      uuid.UUID  `json:"shift_id"`
-	InvoiceID    uuid.UUID  `json:"invoice_id"`
-	RefundMethod string     `json:"refund_method"`
-	ApprovedBy   *uuid.UUID `json:"approved_by,omitempty"`
-}
-
-// Return takes goods back against a receipt in an open shift. Stock comes back at the cost it was
-// sold at; a cash refund comes out of the drawer, so it cannot exceed the cash expected in it.
-// A cashier without pos.return.create needs a supervisor's token for the return's total; the
-// total is only known once the return is computed, so the token is consumed after it, in the same
-// transaction.
-func (s *Service) Return(ctx context.Context, in ReturnInput) (ReturnResult, error) {
-	var out ReturnResult
-	if len(in.Lines) == 0 {
-		return out, apperr.Validation("no_lines", "choose at least one line to return")
-	}
-	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
-		id, err := who(ctx)
-		if err != nil {
-			return err
-		}
-		sh, err := lockShift(ctx, tx, id.CompanyID, in.ShiftID, "FOR SHARE")
-		if err != nil {
-			return err
-		}
-		if err := requireOpen(sh); err != nil {
-			return err
-		}
-		invoiceID := in.InvoiceID
-		if invoiceID == uuid.Nil {
-			if in.ReceiptNo == "" {
-				return apperr.Validation("receipt_required", "scan the receipt or type its number")
-			}
-			err := tx.QueryRow(ctx, `SELECT id FROM sales.invoice_keys WHERE company_id = $1 AND doc_no = $2`, id.CompanyID, in.ReceiptNo).Scan(&invoiceID)
-			if err == pgx.ErrNoRows {
-				return apperr.NotFound("receipt " + in.ReceiptNo)
-			}
-			if err != nil {
-				return err
-			}
-		}
-		// The key registry gives the invoice date, so one monthly partition is read (ADR-0010).
-		var docDate time.Time
-		var customerID *uuid.UUID
-		err = tx.QueryRow(ctx, `
-			SELECT i.doc_date, i.customer_id FROM sales.invoices i
-			WHERE i.id = $1 AND i.company_id = $2 AND i.doc_date = (SELECT k.doc_date FROM sales.invoice_keys k WHERE k.id = $1)`,
-			invoiceID, id.CompanyID).Scan(&docDate, &customerID)
-		if err == pgx.ErrNoRows {
-			return apperr.NotFound("receipt")
-		}
-		if err != nil {
-			return err
-		}
-		lines := make([]sales.ReturnLine, len(in.Lines))
-		for i, l := range in.Lines {
-			lineID := l.InvoiceLineID
-			if lineID == uuid.Nil {
-				err := tx.QueryRow(ctx, `SELECT id FROM sales.invoice_lines WHERE invoice_id = $1 AND doc_date = $2 AND line_no = $3`,
-					invoiceID, docDate, l.LineNo).Scan(&lineID)
-				if err == pgx.ErrNoRows {
-					return apperr.Validation("line_not_found", "line %d is not on this receipt", l.LineNo)
-				}
-				if err != nil {
-					return err
-				}
-			}
-			lines[i] = sales.ReturnLine{InvoiceLineID: lineID, Qty: l.Qty}
-		}
-		method := in.RefundMethod
-		if method == "" && customerID == nil {
-			method = "cash"
-		}
-		rep, err := report(ctx, tx, sh, "x")
-		if err != nil {
-			return err
-		}
-		res, err := s.Sales.CreateReturn(ctx, sales.ReturnInput{
-			CompanyID: id.CompanyID, InvoiceID: invoiceID, Date: sh.BusinessDate, Lines: lines, RefundMethod: method, ToState: in.ToState, Reason: in.Reason,
-		})
-		if err != nil {
-			return err
-		}
-		approval, err := checkOrOverride(ctx, tx, PermReturnCreate, in.OverrideToken, invoiceID, res.Total,
-			"override_required", "a return needs a supervisor's approval")
-		if err != nil {
-			return err
-		}
-		var approvedBy, overrideID *uuid.UUID
-		if approval != nil {
-			approvedBy, overrideID = &approval.SupervisorID, &approval.ID
-		}
-		if !res.Refunded.IsPositive() {
-			method = "credit_account"
-		} else if method == "" || method == "credit_account" {
-			method = "cash"
-		}
-		if method == "cash" && res.Refunded.GreaterThan(rep.ExpectedCash) {
-			return apperr.Conflict("insufficient_cash", "the drawer should hold %s; a cash refund of %s is not possible", rep.ExpectedCash.StringFixed(2), res.Refunded.StringFixed(2))
-		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO pos.shift_returns (return_id, tenant_id, company_id, shift_id, invoice_id, refund_method, total, refunded, approved_by, override_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-			res.ID, id.TenantID, id.CompanyID, sh.ID, invoiceID, method, res.Total, res.Refunded, approvedBy, overrideID); err != nil {
-			return err
-		}
-		out = ReturnResult{ReturnResult: res, ShiftID: sh.ID, InvoiceID: invoiceID, RefundMethod: method, ApprovedBy: approvedBy}
-		return record(ctx, tx, SrcShift, sh.ID, audit.ActionPost, EventReturnTaken, map[string]any{
-			"return_id": res.ID, "shift_id": sh.ID, "invoice_id": invoiceID, "refund_method": method, "refunded": res.Refunded.String(),
-			"approved_by": approvedBy,
-		})
-	})
-	return out, err
 }
 
 // ---------------------------------------------------------------------------------------------

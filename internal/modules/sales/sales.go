@@ -136,7 +136,30 @@ type Tender struct {
 	Method    string      `json:"method"` // cash, bank, card, cheque, wallet
 	Amount    dec.Decimal `json:"amount"`
 	Reference string      `json:"reference"`
+	// Role, set by posting code only, is the account role the tender debits instead of its method's
+	// (a POS receipt paid from stored value or with the credit of an exchange, ADR-0020).
+	Role string `json:"-"`
 }
+
+// refundRole is the account role a refund is paid from: the method's money account, the stored
+// value liability for a store-credit voucher, or the POS clearing account for the credit of a
+// return used in an exchange in the same cart (ADR-0020).
+func refundRole(method string) (string, error) {
+	switch method {
+	case RefundStoreCredit:
+		return acct.RoleStoredValue, nil
+	case RefundExchange:
+		return acct.RolePOSClearing, nil
+	}
+	return acct.MethodRole(method)
+}
+
+// Refund methods that do not pay money out: a store-credit voucher is issued (the POS records the
+// voucher), or the credit pays for a new sale in the same cart (a POS exchange).
+const (
+	RefundStoreCredit = "store_credit"
+	RefundExchange    = "exchange"
+)
 
 // customer is the part of a customer the posting code needs.
 type customer struct {
