@@ -29,6 +29,9 @@ import (
 // Service exposes warehouse use cases. Each method runs in one transaction.
 type Service struct {
 	Pool *pgxpool.Pool
+	// Deliverer posts the sales delivery when a shipment of a sales order ships. Nil: shipments
+	// ship the cartons only.
+	Deliverer Deliverer
 }
 
 func (s *Service) tx(ctx context.Context, fn func(ctx context.Context, tx pgx.Tx) error) error {

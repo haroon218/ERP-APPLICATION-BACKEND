@@ -809,6 +809,7 @@ func SuggestBin(ctx context.Context, tx pgx.Tx, warehouseID uuid.UUID, item inve
 
 // PutawayLine is stock to put away.
 type PutawayLine struct {
+	LineID uuid.UUID   `json:"line_id"` // optional: the document line (GRN line, transfer line) stored on the task
 	ItemID uuid.UUID   `json:"item_id"`
 	LotID  uuid.UUID   `json:"lot_id"`
 	Qty    dec.Decimal `json:"qty"`
@@ -884,7 +885,7 @@ func CreatePutawayTasksTx(ctx context.Context, tx pgx.Tx, in PutawayInput) ([]Ta
 			}
 			t := Task{CompanyID: in.CompanyID, WarehouseID: in.WarehouseID, Type: TaskPutaway, ItemID: l.ItemID, LotID: l.LotID,
 				FromBinID: in.FromBinID, ToBinID: sg.Bin.ID, SuggestedBinID: sg.Bin.ID, Qty: sg.Qty, Qty2: part2,
-				SourceType: in.SourceType, SourceID: in.SourceID}
+				SourceType: in.SourceType, SourceID: in.SourceID, SourceLineID: l.LineID}
 			if _, err := insertTask(ctx, tx, &t); err != nil {
 				return nil, err
 			}

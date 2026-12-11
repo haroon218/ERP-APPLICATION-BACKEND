@@ -55,9 +55,14 @@ const (
 	PermDashboard       = "reports.wms.view"
 )
 
-// Mount registers the warehouse routes under /wms. It satisfies httpx.Module.
+// Mount registers the warehouse routes under /wms and the warehouse event consumers on the API's
+// bus (the API runs an outbox dispatcher too). It satisfies httpx.Module.
 func Mount(r chi.Router, d httpx.Deps) {
-	r.Mount("/wms", (&Service{Pool: d.Pool}).Routes())
+	s := &Service{Pool: d.Pool, Deliverer: SalesDeliverer}
+	if d.Bus != nil {
+		s.Subscribe(d.Bus)
+	}
+	r.Mount("/wms", s.Routes())
 }
 
 // Routes returns the warehouse API. Handlers decode, check the permission, call one use case and

@@ -18,6 +18,7 @@ import (
 	"github.com/erp/erp/internal/platform/db"
 	"github.com/erp/erp/internal/platform/events"
 	"github.com/erp/erp/internal/platform/httpx"
+	"github.com/erp/erp/internal/wiring"
 )
 
 func main() {
@@ -57,6 +58,7 @@ func run(log *slog.Logger) error {
 
 	c := cache.NewMemory(0)
 	bus := events.NewInProcess()
+	wiring.Subscribe(bus, pool)
 	authSvc, err := auth.NewService(pool, cfg.JWTSecret, cfg.AccessTTL, cfg.RefreshTTL, c)
 	if err != nil {
 		return err

@@ -85,10 +85,11 @@ type allocation struct {
 
 type binLot struct{ bin, item, lot uuid.UUID }
 
-// allocate finds bins to take qty of an item from: pick faces first, then the earliest expiry,
-// then walking order. Stock already promised to open pick and replenishment tasks, stock in
-// frozen bins and lots that are not released are left out. taken carries what earlier lines of the
-// same request have claimed. It returns what could not be covered.
+// allocate finds bins to take qty of an item from: the earliest expiry first (FEFO), then pick
+// faces, then walking order. Stock already promised to open pick and replenishment tasks, stock in
+// frozen bins, lots that are not released (quarantine, hold) and lots past their expiry date are
+// left out. taken carries what earlier lines of the same request have claimed. It returns what
+// could not be covered.
 func allocate(ctx context.Context, tx pgx.Tx, companyID, warehouseID, itemID, lotID uuid.UUID, qty dec.Decimal, binTypes []string, taken map[binLot]dec.Decimal) ([]allocation, dec.Decimal, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT s.bin_id, b.path, s.lot_id, s.qty, s.qty2,
@@ -101,7 +102,8 @@ func allocate(ctx context.Context, tx pgx.Tx, companyID, warehouseID, itemID, lo
 		WHERE s.company_id = $1 AND s.warehouse_id = $2 AND s.item_id = $3 AND s.state = 'available' AND s.qty > 0
 		  AND ($4 = `+zeroUUID+` OR s.lot_id = $4) AND b.bin_type = ANY($5)
 		  AND b.level = 'bin' AND NOT b.frozen AND b.deleted_at IS NULL AND coalesce(l.status, 'ok') = 'ok'
-		ORDER BY (b.bin_type = 'pick') DESC, l.expiry_date NULLS LAST, b.pick_sequence, b.code, s.lot_id
+		  AND (l.expiry_date IS NULL OR l.expiry_date >= CURRENT_DATE)
+		ORDER BY l.expiry_date NULLS LAST, (b.bin_type = 'pick') DESC, b.pick_sequence, b.code, s.lot_id
 		FOR UPDATE OF s`, companyID, warehouseID, itemID, lotID, binTypes)
 	if err != nil {
 		return nil, qty, err
@@ -542,29 +544,46 @@ type Shipment struct {
 	TotalWeight dec.Decimal `json:"total_weight"`
 	PODRef      string      `json:"pod_ref"`
 	ReceivedBy  string      `json:"received_by"`
+	// DeliveryID and DeliveryDocNo are the sales delivery the shipment posted (zero when none).
+	DeliveryID    uuid.UUID `json:"delivery_id"`
+	DeliveryDocNo string    `json:"delivery_doc_no"`
 }
 
-// Ship dispatches cartons: they become "shipped" and leave their staging bin. The stock ledger is
-// not touched here: the delivery note of the sales module posts the sale, in this transaction or
-// right after.
+// Ship dispatches cartons: they become "shipped" and leave their staging bin. For a sales order,
+// when a Deliverer is set, the sales delivery is posted in the same transaction (stock out at
+// cost, with BinsHandled); otherwise the delivery is posted in sales afterwards.
 func (s *Service) Ship(ctx context.Context, in ShipInput) (Shipment, error) {
 	var out Shipment
 	err := s.tx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		out, err = ShipTx(ctx, tx, in)
+		out, err = ShipTx(ctx, tx, in, s.Deliverer)
 		return err
 	})
 	return out, err
 }
 
-// ShipTx is Ship inside the caller's transaction.
-func ShipTx(ctx context.Context, tx pgx.Tx, in ShipInput) (Shipment, error) {
+// ShipTx is Ship inside the caller's transaction. d may be nil.
+func ShipTx(ctx context.Context, tx pgx.Tx, in ShipInput, d Deliverer) (Shipment, error) {
 	id, ok := tenancy.From(ctx)
 	if !ok {
 		return Shipment{}, tenancy.ErrNoIdentity
 	}
 	if len(in.PackageIDs) == 0 {
 		return Shipment{}, apperr.Validation("no_packages", "a shipment needs at least one carton")
+	}
+	deliver := d != nil && in.SourceType == SourceSalesOrder && in.SourceID != uuid.Nil
+	if deliver {
+		var wh uuid.UUID
+		err := tx.QueryRow(ctx, `SELECT warehouse_id FROM sales.sales_orders WHERE id = $1 AND company_id = $2`, in.SourceID, in.CompanyID).Scan(&wh)
+		if err == pgx.ErrNoRows {
+			return Shipment{}, apperr.NotFound("sales order")
+		}
+		if err != nil {
+			return Shipment{}, err
+		}
+		if wh != in.WarehouseID {
+			return Shipment{}, apperr.Validation("wrong_warehouse", "the sales order is delivered from another warehouse")
+		}
 	}
 	docNo, err := numbering.Next(ctx, tx, in.CompanyID, "wms.shipment", "SHP")
 	if err != nil {
@@ -578,6 +597,11 @@ func ShipTx(ctx context.Context, tx pgx.Tx, in ShipInput) (Shipment, error) {
 		nullStr(in.VehicleNo), nullStr(in.TrackingNo), nullUUID(id.UserID)); err != nil {
 		return out, err
 	}
+	type carton struct {
+		id, bin uuid.UUID
+		lines   []PackLine
+	}
+	var cartons []carton
 	for _, pid := range in.PackageIDs {
 		var status string
 		var binID uuid.UUID
@@ -594,29 +618,55 @@ func ShipTx(ctx context.Context, tx pgx.Tx, in ShipInput) (Shipment, error) {
 			return out, apperr.Conflict("package_not_packed", "a carton of this shipment is already %s", status)
 		}
 		out.TotalWeight = out.TotalWeight.Add(weight)
-		if binID != uuid.Nil {
-			b, err := stockBin(ctx, tx, binID)
+		rows, err := tx.Query(ctx, `SELECT item_id, lot_id, qty, qty2 FROM wms.package_lines WHERE package_id = $1 ORDER BY line_no`, pid)
+		if err != nil {
+			return out, err
+		}
+		c := carton{id: pid, bin: binID}
+		for rows.Next() {
+			var l PackLine
+			if err := rows.Scan(&l.ItemID, &l.LotID, &l.Qty, &l.Qty2); err != nil {
+				rows.Close()
+				return out, err
+			}
+			c.lines = append(c.lines, l)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return out, err
+		}
+		cartons = append(cartons, c)
+	}
+	// Shipped quantities per item and lot, in first-seen order.
+	var shipped []PackLine
+	at := map[binLot]int{}
+	var items []uuid.UUID
+	for _, c := range cartons {
+		for _, l := range c.lines {
+			k := binLot{item: l.ItemID, lot: l.LotID}
+			i, seen := at[k]
+			if !seen {
+				i = len(shipped)
+				at[k] = i
+				shipped = append(shipped, PackLine{ItemID: l.ItemID, LotID: l.LotID})
+				items = append(items, l.ItemID)
+			}
+			shipped[i].Qty, shipped[i].Qty2 = shipped[i].Qty.Add(l.Qty), shipped[i].Qty2.Add(l.Qty2)
+		}
+	}
+	if deliver {
+		// The staging bins change before the delivery posts: lock the ledger first (lock order).
+		if err := lockPools(ctx, tx, in.CompanyID, items); err != nil {
+			return out, err
+		}
+	}
+	for _, c := range cartons {
+		if c.bin != uuid.Nil {
+			b, err := stockBin(ctx, tx, c.bin)
 			if err != nil {
 				return out, err
 			}
-			rows, err := tx.Query(ctx, `SELECT item_id, lot_id, qty, qty2 FROM wms.package_lines WHERE package_id = $1 ORDER BY line_no`, pid)
-			if err != nil {
-				return out, err
-			}
-			var lines []PackLine
-			for rows.Next() {
-				var l PackLine
-				if err := rows.Scan(&l.ItemID, &l.LotID, &l.Qty, &l.Qty2); err != nil {
-					rows.Close()
-					return out, err
-				}
-				lines = append(lines, l)
-			}
-			rows.Close()
-			if err := rows.Err(); err != nil {
-				return out, err
-			}
-			for _, l := range lines {
+			for _, l := range c.lines {
 				if err := binAdd(ctx, tx, in.CompanyID, b, l.ItemID, l.LotID, "available", l.Qty.Neg(), l.Qty2.Neg()); err != nil {
 					return out, err
 				}
@@ -624,8 +674,29 @@ func ShipTx(ctx context.Context, tx pgx.Tx, in ShipInput) (Shipment, error) {
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE wms.packages SET status = 'shipped', shipment_id = $2, tracking_no = coalesce($3, tracking_no), updated_at = now(), version = version + 1
-			WHERE id = $1`, pid, out.ID, nullStr(in.TrackingNo)); err != nil {
+			WHERE id = $1`, c.id, out.ID, nullStr(in.TrackingNo)); err != nil {
 			return out, err
+		}
+	}
+	if deliver {
+		lines, err := deliveryLines(ctx, tx, in.SourceID, shipped)
+		if err != nil {
+			return out, err
+		}
+		ref, err := d.DeliverShipment(ctx, tx, ShipmentDelivery{CompanyID: in.CompanyID, OrderID: in.SourceID, ShipmentID: out.ID, ShipmentNo: out.DocNo,
+			Date: in.Date, Lines: lines})
+		if err != nil {
+			return out, err
+		}
+		out.DeliveryID, out.DeliveryDocNo = ref.ID, ref.DocNo
+		if _, err := tx.Exec(ctx, `UPDATE wms.shipments SET delivery_id = $2, delivery_doc_no = $3 WHERE id = $1`, out.ID, nullUUID(ref.ID), nullStr(ref.DocNo)); err != nil {
+			return out, err
+		}
+		// The delivery must have taken out of the ledger what left the bins.
+		for _, l := range shipped {
+			if err := assertBinned(ctx, tx, in.CompanyID, in.WarehouseID, l.ItemID, l.LotID, "available"); err != nil {
+				return out, err
+			}
 		}
 	}
 	return out, record(ctx, tx, "wms.shipment", out.ID, audit.ActionPost, map[string]any{"shipment": out, "input": in}, EventShipmentShipped)
@@ -668,8 +739,10 @@ func (s *Service) GetShipment(ctx context.Context, shipmentID uuid.UUID) (Shipme
 	err := s.tx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		err := tx.QueryRow(ctx, `
 			SELECT s.id, s.doc_no, s.status, coalesce(s.carrier, ''), coalesce(s.tracking_no, ''), coalesce(s.pod_ref, ''), coalesce(s.received_by, ''),
-			       (SELECT coalesce(sum(p.weight), 0) FROM wms.packages p WHERE p.shipment_id = s.id)
-			FROM wms.shipments s WHERE s.id = $1`, shipmentID).Scan(&out.ID, &out.DocNo, &out.Status, &out.Carrier, &out.TrackingNo, &out.PODRef, &out.ReceivedBy, &out.TotalWeight)
+			       (SELECT coalesce(sum(p.weight), 0) FROM wms.packages p WHERE p.shipment_id = s.id),
+			       coalesce(s.delivery_id, `+zeroUUID+`), coalesce(s.delivery_doc_no, '')
+			FROM wms.shipments s WHERE s.id = $1`, shipmentID).Scan(&out.ID, &out.DocNo, &out.Status, &out.Carrier, &out.TrackingNo, &out.PODRef, &out.ReceivedBy, &out.TotalWeight,
+			&out.DeliveryID, &out.DeliveryDocNo)
 		if err == pgx.ErrNoRows {
 			return apperr.NotFound("shipment")
 		}

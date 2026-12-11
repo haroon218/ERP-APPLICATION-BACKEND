@@ -29,6 +29,7 @@ import (
 	"github.com/erp/erp/internal/platform/events"
 	"github.com/erp/erp/internal/platform/jobs"
 	"github.com/erp/erp/internal/platform/jobs/registry"
+	"github.com/erp/erp/internal/wiring"
 )
 
 // subscribers lists functions that register event handlers on the bus.
@@ -69,6 +70,7 @@ func run(log *slog.Logger) error {
 	defer pool.Close()
 
 	bus := events.NewInProcess()
+	wiring.Subscribe(bus, pool)
 	for _, sub := range subscribers {
 		sub(bus)
 	}
