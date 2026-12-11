@@ -26935,6 +26935,524 @@
         }
       }
     },
+    "/api/v1/pos/customers": {
+      "get": {
+        "tags": [
+          "pos"
+        ],
+        "summary": "Customer delta feed for offline registers (keyset by change)",
+        "operationId": "getPosCustomers",
+        "description": "An empty cursor starts a full pass; removed lists parties that are no longer customers.\n\nPermission: pos.catalog.sync, pos.sale.create or pos.register.manage.",
+        "x-permission": "pos.catalog.sync, pos.sale.create or pos.register.manage",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.CustomerPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/exchanges": {
+      "post": {
+        "tags": [
+          "pos"
+        ],
+        "summary": "Exchange: a return and a new sale in one cart, settled net",
+        "operationId": "postPosExchanges",
+        "description": "The return's credit pays the new sale (tender exchange); the rest is paid out in cash or as a store-credit voucher. Cost fields are zero without sales.profit.view.\n\nPermission: pos.sale.create.",
+        "x-permission": "pos.sale.create",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/pos.ExchangeInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.ExchangeResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/gift-cards": {
+      "post": {
+        "tags": [
+          "pos"
+        ],
+        "summary": "Sell a gift card",
+        "operationId": "postPosGiftCards",
+        "description": "Dr the tender's account / Cr Stored value (2400).\n\nPermission: pos.sale.create.",
+        "x-permission": "pos.sale.create",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/pos.GiftCardSaleInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.StoredValueCard"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/gift-cards/{code}": {
+      "get": {
+        "tags": [
+          "pos"
+        ],
+        "summary": "Gift card or store-credit voucher by its number (balance check)",
+        "operationId": "getPosGiftCardsByCode",
+        "description": "Permission: any POS permission.",
+        "x-permission": "any POS permission",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.StoredValueCard"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/gift-cards/{code}/status": {
+      "post": {
+        "tags": [
+          "pos"
+        ],
+        "summary": "Block or unblock a card",
+        "operationId": "postPosGiftCardsByCodeStatus",
+        "description": "Permission: pos.stored_value.manage.",
+        "x-permission": "pos.stored_value.manage",
+        "parameters": [
+          {
+            "name": "code",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/pos.CardStatusInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.StoredValueCard"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/loyalty/program": {
+      "get": {
+        "tags": [
+          "pos"
+        ],
+        "summary": "The loyalty programme",
+        "operationId": "getPosLoyaltyProgram",
+        "description": "Permission: any POS permission.",
+        "x-permission": "any POS permission",
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.LoyaltyProgram"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "pos"
+        ],
+        "summary": "Create or change the loyalty programme",
+        "operationId": "putPosLoyaltyProgram",
+        "description": "Version 0 creates it. A new point value revalues the points already earned.\n\nPermission: pos.stored_value.manage.",
+        "x-permission": "pos.stored_value.manage",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/pos.LoyaltyProgram"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.LoyaltyProgram"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/loyalty/accounts/{customer_id}": {
+      "get": {
+        "tags": [
+          "pos"
+        ],
+        "summary": "A customer's loyalty points",
+        "operationId": "getPosLoyaltyAccountsByCustomerId",
+        "description": "Permission: any POS permission.",
+        "x-permission": "any POS permission",
+        "parameters": [
+          {
+            "name": "customer_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.LoyaltyAccount"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/fiscal/settings": {
+      "get": {
+        "tags": [
+          "pos"
+        ],
+        "summary": "The company's fiscal provider (FBR, ZATCA or mock)",
+        "operationId": "getPosFiscalSettings",
+        "description": "Credentials are never returned; has_credentials says whether they are set.\n\nPermission: pos.fiscal.manage or pos.shift.view.",
+        "x-permission": "pos.fiscal.manage or pos.shift.view",
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.FiscalSettings"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "pos"
+        ],
+        "summary": "Set up the fiscal provider",
+        "operationId": "putPosFiscalSettings",
+        "description": "Version 0 creates the settings. Leave credentials out to keep the stored ones. A new provider or POS ID starts a new invoice chain.\n\nPermission: pos.fiscal.manage.",
+        "x-permission": "pos.fiscal.manage",
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/pos.FiscalSettingsInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.FiscalSettings"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/fiscal/submissions": {
+      "get": {
+        "tags": [
+          "pos"
+        ],
+        "summary": "Fiscal submissions of receipts, newest first",
+        "operationId": "getPosFiscalSubmissions",
+        "description": "Permission: pos.fiscal.manage or pos.shift.view.",
+        "x-permission": "pos.fiscal.manage or pos.shift.view",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/pos.FiscalSubmission"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/fiscal/submissions/{id}/retry": {
+      "post": {
+        "tags": [
+          "pos"
+        ],
+        "summary": "Send a pending or failed submission again now",
+        "operationId": "postPosFiscalSubmissionsByIdRetry",
+        "description": "A failed submission starts its attempts over.\n\nPermission: pos.fiscal.manage.",
+        "x-permission": "pos.fiscal.manage",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.FiscalSubmission"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/receipts/{id}/fiscal": {
+      "get": {
+        "tags": [
+          "pos"
+        ],
+        "summary": "A receipt's fiscal number and QR payload",
+        "operationId": "getPosReceiptsByIdFiscal",
+        "description": "Permission: any POS permission.",
+        "x-permission": "any POS permission",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.FiscalSubmission"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/api/v1/reports/{report}": {
       "get": {
         "tags": [
@@ -38008,6 +38526,20 @@
           }
         }
       },
+      "pos.CardStatusInput": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        }
+      },
       "pos.CashMovement": {
         "type": "object",
         "properties": {
@@ -38572,6 +39104,32 @@
           }
         }
       },
+      "pos.CustomerPage": {
+        "type": "object",
+        "properties": {
+          "full": {
+            "type": "boolean"
+          },
+          "customers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/pos.FeedCustomer"
+            }
+          },
+          "removed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          },
+          "next_cursor": {
+            "type": "string"
+          },
+          "has_more": {
+            "type": "boolean"
+          }
+        }
+      },
       "pos.Denomination": {
         "type": "object",
         "properties": {
@@ -38635,6 +39193,72 @@
           }
         }
       },
+      "pos.ExchangeInput": {
+        "type": "object",
+        "properties": {
+          "shift_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "return": {
+            "$ref": "#/components/schemas/pos.ReturnInput"
+          },
+          "sale": {
+            "$ref": "#/components/schemas/pos.SaleInput"
+          },
+          "refund_method": {
+            "type": "string"
+          }
+        }
+      },
+      "pos.ExchangeResult": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "shift_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "return": {
+            "$ref": "#/components/schemas/pos.ReturnResult"
+          },
+          "sale": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/pos.SaleResult"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "credit": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "applied": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "refunded": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "refund_method": {
+            "type": "string"
+          },
+          "net_due": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "voucher": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/pos.StoredValueCard"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "pos.FailedItem": {
         "type": "object",
         "properties": {
@@ -38674,6 +39298,237 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          }
+        }
+      },
+      "pos.FeedCustomer": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "phone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "whatsapp": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tax_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "price_list_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "credit_limit": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "credit_days": {
+            "type": "integer"
+          },
+          "credit_policy": {
+            "type": "string"
+          },
+          "balance": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "loyalty_points": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "loyalty_value": {
+            "$ref": "#/components/schemas/Decimal"
+          }
+        }
+      },
+      "pos.FiscalSettings": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "pos_id": {
+            "type": "string"
+          },
+          "seller_name": {
+            "type": "string"
+          },
+          "seller_tax_id": {
+            "type": "string"
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "max_attempts": {
+            "type": "integer"
+          },
+          "has_credentials": {
+            "type": "boolean"
+          },
+          "chain_counter": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "pos.FiscalSettingsInput": {
+        "type": "object",
+        "properties": {
+          "provider": {
+            "type": "string"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "pos_id": {
+            "type": "string"
+          },
+          "seller_name": {
+            "type": "string"
+          },
+          "seller_tax_id": {
+            "type": "string"
+          },
+          "credentials": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "max_attempts": {
+            "type": "integer"
+          },
+          "version": {
+            "type": "integer"
+          }
+        }
+      },
+      "pos.FiscalSubmission": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "invoice_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "doc_no": {
+            "type": "string"
+          },
+          "doc_date": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "provider": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "attempts": {
+            "type": "integer"
+          },
+          "next_attempt_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "fiscal_no": {
+            "type": "string"
+          },
+          "qr": {
+            "type": "string"
+          },
+          "invoice_hash": {
+            "type": "string"
+          },
+          "counter": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "last_error": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "submitted_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "pos.GiftCardSaleInput": {
+        "type": "object",
+        "properties": {
+          "shift_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "code": {
+            "type": "string"
+          },
+          "amount": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "method": {
+            "type": "string"
+          },
+          "reference": {
+            "type": "string"
+          },
+          "customer_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "expires_on": {
+            "type": "string"
           }
         }
       },
@@ -38820,6 +39675,46 @@
           }
         }
       },
+      "pos.LoyaltyAccount": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "points": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "value": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "point_value": {
+            "$ref": "#/components/schemas/Decimal"
+          }
+        }
+      },
+      "pos.LoyaltyProgram": {
+        "type": "object",
+        "properties": {
+          "points_per_unit": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "point_value": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "min_redeem_points": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "revalued": {
+            "$ref": "#/components/schemas/Decimal"
+          }
+        }
+      },
       "pos.OpenShiftInput": {
         "type": "object",
         "properties": {
@@ -38920,6 +39815,18 @@
             "$ref": "#/components/schemas/Decimal"
           },
           "other_refunds": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "no_receipt_returns": {
+            "type": "integer"
+          },
+          "exchanges": {
+            "type": "integer"
+          },
+          "gift_cards_sold": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "gift_card_cash": {
             "$ref": "#/components/schemas/Decimal"
           },
           "tenders": {
@@ -39036,6 +39943,18 @@
               "$ref": "#/components/schemas/pos.ReturnLine"
             }
           },
+          "no_receipt": {
+            "type": "boolean"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/sales.NoInvoiceReturnLine"
+            }
+          },
+          "customer_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
           "refund_method": {
             "type": "string"
           },
@@ -39110,6 +40029,19 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "no_receipt": {
+            "type": "boolean"
+          },
+          "voucher": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/pos.StoredValueCard"
               },
               {
                 "type": "null"
@@ -39388,6 +40320,76 @@
                 "type": "null"
               }
             ]
+          },
+          "posting_mode": {
+            "type": "string"
+          },
+          "journal_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "type": "integer"
+          }
+        }
+      },
+      "pos.StoredValueCard": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "customer_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "issued_amount": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "balance": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "status": {
+            "type": "string"
+          },
+          "expires_on": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "shift_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "issued_at": {
+            "type": "string",
+            "format": "date-time"
           },
           "version": {
             "type": "integer"
