@@ -45375,6 +45375,16 @@
           },
           "qty": {
             "$ref": "#/components/schemas/Decimal"
+          },
+          "qty2": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Decimal"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -45443,6 +45453,15 @@
             "$ref": "#/components/schemas/Decimal"
           },
           "loss_value": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "weight_lines": {
+            "type": "integer"
+          },
+          "weight_gain_value": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "weight_loss_value": {
             "$ref": "#/components/schemas/Decimal"
           }
         }
@@ -45522,6 +45541,26 @@
             ]
           },
           "counted_qty": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Decimal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "system_qty2": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Decimal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "counted_qty2": {
             "anyOf": [
               {
                 "$ref": "#/components/schemas/Decimal"

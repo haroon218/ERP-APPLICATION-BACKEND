@@ -28303,6 +28303,10 @@ components:
           "$ref": "#/components/schemas/UUID"
         qty:
           "$ref": "#/components/schemas/Decimal"
+        qty2:
+          anyOf:
+            - "$ref": "#/components/schemas/Decimal"
+            - type: "null"
     wms.CountInput:
       type: "object"
       properties:
@@ -28348,6 +28352,12 @@ components:
         gain_value:
           "$ref": "#/components/schemas/Decimal"
         loss_value:
+          "$ref": "#/components/schemas/Decimal"
+        weight_lines:
+          type: "integer"
+        weight_gain_value:
+          "$ref": "#/components/schemas/Decimal"
+        weight_loss_value:
           "$ref": "#/components/schemas/Decimal"
     wms.CountRow:
       type: "object"
@@ -28398,6 +28408,14 @@ components:
             - "$ref": "#/components/schemas/Decimal"
             - type: "null"
         counted_qty:
+          anyOf:
+            - "$ref": "#/components/schemas/Decimal"
+            - type: "null"
+        system_qty2:
+          anyOf:
+            - "$ref": "#/components/schemas/Decimal"
+            - type: "null"
+        counted_qty2:
           anyOf:
             - "$ref": "#/components/schemas/Decimal"
             - type: "null"

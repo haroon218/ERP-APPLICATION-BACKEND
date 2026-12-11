@@ -120,8 +120,8 @@ func (s *Service) CreateCount(ctx context.Context, in CountInput) (Count, error)
 			return err
 		}
 		tag, err := tx.Exec(ctx, `
-			INSERT INTO wms.count_lines (id, tenant_id, count_id, line_no, bin_id, item_id, lot_id, system_qty)
-			SELECT gen_random_uuid(), $1, $2, row_number() OVER (ORDER BY b.pick_sequence, b.code, s.item_id, s.lot_id), s.bin_id, s.item_id, s.lot_id, s.qty
+			INSERT INTO wms.count_lines (id, tenant_id, count_id, line_no, bin_id, item_id, lot_id, system_qty, system_qty2)
+			SELECT gen_random_uuid(), $1, $2, row_number() OVER (ORDER BY b.pick_sequence, b.code, s.item_id, s.lot_id), s.bin_id, s.item_id, s.lot_id, s.qty, s.qty2
 			FROM wms.bin_stock s JOIN wms.bins b ON b.id = s.bin_id
 			WHERE s.company_id = $3 AND s.warehouse_id = $4 AND s.state = 'available' AND s.qty > 0
 			  AND (cardinality($5::uuid[]) = 0 OR s.bin_id = ANY($5)) AND (cardinality($6::uuid[]) = 0 OR s.item_id = ANY($6))`,
@@ -133,11 +133,13 @@ func (s *Service) CreateCount(ctx context.Context, in CountInput) (Count, error)
 		if in.Kind == "full" {
 			// Stock that is in the ledger but in no bin is counted too.
 			tag, err := tx.Exec(ctx, `
-				INSERT INTO wms.count_lines (id, tenant_id, count_id, line_no, item_id, lot_id, system_qty)
-				SELECT gen_random_uuid(), $1, $2, $5 + row_number() OVER (ORDER BY u.item_id, u.lot_id), u.item_id, u.lot_id, u.qty
+				INSERT INTO wms.count_lines (id, tenant_id, count_id, line_no, item_id, lot_id, system_qty, system_qty2)
+				SELECT gen_random_uuid(), $1, $2, $5 + row_number() OVER (ORDER BY u.item_id, u.lot_id), u.item_id, u.lot_id, u.qty, u.qty2
 				FROM (SELECT b.item_id, b.lot_id,
 				             sum(b.qty) - coalesce((SELECT sum(s.qty) FROM wms.bin_stock s WHERE s.company_id = $3 AND s.warehouse_id = $4
-				                                    AND s.item_id = b.item_id AND s.lot_id = b.lot_id AND s.state = 'available'), 0) AS qty
+				                                    AND s.item_id = b.item_id AND s.lot_id = b.lot_id AND s.state = 'available'), 0) AS qty,
+				             sum(b.qty2) - coalesce((SELECT sum(s.qty2) FROM wms.bin_stock s WHERE s.company_id = $3 AND s.warehouse_id = $4
+				                                    AND s.item_id = b.item_id AND s.lot_id = b.lot_id AND s.state = 'available'), 0) AS qty2
 				      FROM inventory.stock_balances b
 				      WHERE b.company_id = $3 AND b.warehouse_id = $4 AND b.state = 'available'
 				      GROUP BY b.item_id, b.lot_id) u
@@ -221,6 +223,12 @@ func (s *Service) StartCount(ctx context.Context, countID uuid.UUID) error {
 			ELSE
 				coalesce((SELECT sum(b.qty) FROM inventory.stock_balances b WHERE b.company_id = $2 AND b.warehouse_id = $3 AND b.item_id = l.item_id AND b.lot_id = l.lot_id AND b.state = 'available'), 0)
 				- coalesce((SELECT sum(s.qty) FROM wms.bin_stock s WHERE s.company_id = $2 AND s.warehouse_id = $3 AND s.item_id = l.item_id AND s.lot_id = l.lot_id AND s.state = 'available'), 0)
+			END,
+			system_qty2 = CASE WHEN l.bin_id <> `+zeroUUID+` THEN
+				coalesce((SELECT s.qty2 FROM wms.bin_stock s WHERE s.bin_id = l.bin_id AND s.item_id = l.item_id AND s.lot_id = l.lot_id AND s.state = 'available'), 0)
+			ELSE
+				coalesce((SELECT sum(b.qty2) FROM inventory.stock_balances b WHERE b.company_id = $2 AND b.warehouse_id = $3 AND b.item_id = l.item_id AND b.lot_id = l.lot_id AND b.state = 'available'), 0)
+				- coalesce((SELECT sum(s.qty2) FROM wms.bin_stock s WHERE s.company_id = $2 AND s.warehouse_id = $3 AND s.item_id = l.item_id AND s.lot_id = l.lot_id AND s.state = 'available'), 0)
 			END
 			WHERE l.count_id = $1`, countID, c.companyID, c.warehouseID); err != nil {
 			return err
@@ -282,7 +290,10 @@ type CountSheetLine struct {
 	LotNo      string       `json:"lot_no"`
 	SystemQty  *dec.Decimal `json:"system_qty"` // nil on a blind count
 	CountedQty *dec.Decimal `json:"counted_qty"`
-	Status     string       `json:"status"`
+	// SystemQty2 and CountedQty2 are the second measure of a dual-unit item (ADR-0023).
+	SystemQty2  *dec.Decimal `json:"system_qty2,omitempty"` // nil on a blind count and for single-unit items
+	CountedQty2 *dec.Decimal `json:"counted_qty2,omitempty"`
+	Status      string       `json:"status"`
 }
 
 // CountSheet returns the lines of a count in walking order. A blind count hides system quantities.
@@ -297,7 +308,8 @@ func (s *Service) CountSheet(ctx context.Context, countID uuid.UUID) ([]CountShe
 			return err
 		}
 		rows, err := tx.Query(ctx, `
-			SELECT l.id, l.bin_id, coalesce(b.code, ''), l.item_id, i.code, i.name, l.lot_id, coalesce(lt.lot_no, ''), l.system_qty, coalesce(l.recount_qty, l.counted_qty), l.status
+			SELECT l.id, l.bin_id, coalesce(b.code, ''), l.item_id, i.code, i.name, l.lot_id, coalesce(lt.lot_no, ''), l.system_qty, coalesce(l.recount_qty, l.counted_qty), l.status,
+				i.track_mode = 'dual', l.system_qty2, CASE WHEN l.recount_qty IS NOT NULL THEN l.recount_qty2 ELSE l.counted_qty2 END
 			FROM wms.count_lines l
 			JOIN inventory.items i ON i.id = l.item_id
 			LEFT JOIN wms.bins b ON b.id = l.bin_id
@@ -309,12 +321,17 @@ func (s *Service) CountSheet(ctx context.Context, countID uuid.UUID) ([]CountShe
 		defer rows.Close()
 		for rows.Next() {
 			var l CountSheetLine
-			var system dec.Decimal
-			if err := rows.Scan(&l.LineID, &l.BinID, &l.BinCode, &l.ItemID, &l.ItemCode, &l.ItemName, &l.LotID, &l.LotNo, &system, &l.CountedQty, &l.Status); err != nil {
+			var system, system2 dec.Decimal
+			var dual bool
+			if err := rows.Scan(&l.LineID, &l.BinID, &l.BinCode, &l.ItemID, &l.ItemCode, &l.ItemName, &l.LotID, &l.LotNo, &system, &l.CountedQty, &l.Status,
+				&dual, &system2, &l.CountedQty2); err != nil {
 				return err
 			}
 			if !blind {
 				l.SystemQty = &system
+				if dual {
+					l.SystemQty2 = &system2
+				}
 			}
 			out = append(out, l)
 		}
@@ -331,6 +348,9 @@ type CountEntry struct {
 	ItemID  uuid.UUID   `json:"item_id"`
 	LotID   uuid.UUID   `json:"lot_id"`
 	Qty     dec.Decimal `json:"qty"`
+	// Qty2 is the second measure found of a dual-unit item (pieces and weight: whichever is not
+	// the stock unit). Nil: not measured; the second measure then follows at the standard ratio.
+	Qty2 *dec.Decimal `json:"qty2"`
 }
 
 // RecordCount stores a counted quantity and returns the status of the line: "counted" when it is
@@ -340,7 +360,7 @@ func (s *Service) RecordCount(ctx context.Context, in CountEntry) (string, error
 	var status string
 	err := s.tx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		id, _ := tenancy.From(ctx)
-		if in.Qty.IsNegative() {
+		if in.Qty.IsNegative() || (in.Qty2 != nil && in.Qty2.IsNegative()) {
 			return apperr.Validation("bad_qty", "a counted quantity cannot be negative")
 		}
 		c, err := lockCount(ctx, tx, in.CountID)
@@ -388,21 +408,30 @@ func (s *Service) RecordCount(ctx context.Context, in CountEntry) (string, error
 		case err != nil:
 			return err
 		}
+		if in.Qty2 != nil {
+			var dual bool
+			if err := tx.QueryRow(ctx, `SELECT i.track_mode = 'dual' FROM wms.count_lines l JOIN inventory.items i ON i.id = l.item_id WHERE l.id = $1`, lineID).Scan(&dual); err != nil {
+				return err
+			}
+			if !dual {
+				return apperr.Validation("not_dual_unit", "this item is counted in one unit only: leave the second quantity out")
+			}
+		}
 		variance := in.Qty.Sub(system)
 		switch status {
 		case "final":
 			return apperr.Conflict("line_final", "this line was already counted twice")
 		case "recount":
 			status = "final"
-			_, err = tx.Exec(ctx, `UPDATE wms.count_lines SET recount_qty = $2, variance = $3, status = 'final', counted_by = $4, counted_at = now() WHERE id = $1`,
-				lineID, in.Qty, variance, nullUUID(id.UserID))
+			_, err = tx.Exec(ctx, `UPDATE wms.count_lines SET recount_qty = $2, recount_qty2 = $5, variance = $3, status = 'final', counted_by = $4, counted_at = now() WHERE id = $1`,
+				lineID, in.Qty, variance, nullUUID(id.UserID), in.Qty2)
 		default:
 			status = "counted"
 			if variance.Abs().GreaterThan(system.Mul(c.tolerance).Div(hundred)) {
 				status = "recount"
 			}
-			_, err = tx.Exec(ctx, `UPDATE wms.count_lines SET counted_qty = $2, variance = $3, status = $4, counted_by = $5, counted_at = now() WHERE id = $1`,
-				lineID, in.Qty, variance, status, nullUUID(id.UserID))
+			_, err = tx.Exec(ctx, `UPDATE wms.count_lines SET counted_qty = $2, counted_qty2 = $6, variance = $3, status = $4, counted_by = $5, counted_at = now() WHERE id = $1`,
+				lineID, in.Qty, variance, status, nullUUID(id.UserID), in.Qty2)
 		}
 		if err != nil {
 			return err
@@ -414,7 +443,7 @@ func (s *Service) RecordCount(ctx context.Context, in CountEntry) (string, error
 		if err != nil {
 			return err
 		}
-		return record(ctx, tx, "wms.count", in.CountID, audit.ActionUpdate, map[string]any{"line_id": lineID, "qty": in.Qty, "status": status}, "")
+		return record(ctx, tx, "wms.count", in.CountID, audit.ActionUpdate, map[string]any{"line_id": lineID, "qty": in.Qty, "qty2": in.Qty2, "status": status}, "")
 	})
 	return status, err
 }
@@ -427,11 +456,25 @@ type CountPosting struct {
 	LossQty   dec.Decimal `json:"loss_qty"`
 	GainValue dec.Decimal `json:"gain_value"` // Dr Inventory / Cr Inventory Gain
 	LossValue dec.Decimal `json:"loss_value"` // Dr Loss - Shrinkage / Cr Inventory
+	// Dual-unit lines counted in both measures (ADR-0023): weight found beyond what the piece
+	// variance explains. When the weight is the stock unit it is valued and posted to Weight
+	// Variance; when it is only the second measure it moves without value.
+	WeightLines     int         `json:"weight_lines"`
+	WeightGainValue dec.Decimal `json:"weight_gain_value"` // Dr Inventory / Cr Weight Variance
+	WeightLossValue dec.Decimal `json:"weight_loss_value"` // Dr Weight Variance / Cr Inventory
 }
 
 // PostCount books the variances of a finished count: surplus comes in at the current average cost
 // (Dr Inventory, Cr Inventory Gain), shortage goes out at cost (Dr Loss - Theft and Shrinkage,
 // Cr Inventory). Bin stock is set to what was counted and the bins are released.
+//
+// A dual-unit line counted in both measures (pieces and weight) is split in two (ADR-0023): the
+// piece variance at the line's own weight per piece is a gain or loss as above; the weight found
+// beyond that is a weight variance. When the item is stocked by weight, that weight is valued
+// (from the pool, or at the average cost for a gain) and posted to Weight Variance; when the
+// weight is the item's second measure only qty2 moves, without value. Either way the line's
+// second measure becomes what was counted, the lot's average is recomputed and the variance is
+// recorded in inventory.weight_variances.
 func (s *Service) PostCount(ctx context.Context, countID uuid.UUID, date time.Time) (CountPosting, error) {
 	var out CountPosting
 	err := s.tx(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -452,18 +495,21 @@ func (s *Service) PostCount(ctx context.Context, countID uuid.UUID, date time.Ti
 		}
 		type line struct {
 			id, bin, item, lot uuid.UUID
-			variance           dec.Decimal
+			sys, cnt, sys2     dec.Decimal
+			cnt2               *dec.Decimal // second measure counted; nil when only the stock quantity was
 		}
 		rows, err := tx.Query(ctx, `
-			SELECT id, bin_id, item_id, lot_id, coalesce(recount_qty, counted_qty) - system_qty FROM wms.count_lines
-			WHERE count_id = $1 AND coalesce(recount_qty, counted_qty) <> system_qty ORDER BY line_no`, countID)
+			SELECT id, bin_id, item_id, lot_id, system_qty, coalesce(recount_qty, counted_qty), system_qty2, q2
+			FROM (SELECT l.*, CASE WHEN l.recount_qty IS NOT NULL THEN l.recount_qty2 ELSE l.counted_qty2 END AS q2 FROM wms.count_lines l WHERE l.count_id = $1) x
+			WHERE coalesce(recount_qty, counted_qty) <> system_qty OR (q2 IS NOT NULL AND q2 <> system_qty2)
+			ORDER BY line_no`, countID)
 		if err != nil {
 			return err
 		}
 		var lines []line
 		for rows.Next() {
 			var l line
-			if err := rows.Scan(&l.id, &l.bin, &l.item, &l.lot, &l.variance); err != nil {
+			if err := rows.Scan(&l.id, &l.bin, &l.item, &l.lot, &l.sys, &l.cnt, &l.sys2, &l.cnt2); err != nil {
 				rows.Close()
 				return err
 			}
@@ -486,52 +532,94 @@ func (s *Service) PostCount(ctx context.Context, countID uuid.UUID, date time.Ti
 					return err
 				}
 			}
-			qty2 := dec.Qty(l.variance.Mul(item.StdQty2PerQty))
-			move := inventory.Move{Date: date, ItemID: l.item, LotID: l.lot, WarehouseID: c.warehouseID, State: inventory.StateAvailable,
-				Qty: l.variance, Qty2: qty2, SourceType: "wms.count", SourceID: countID, SourceLineID: l.id, BinsHandled: true}
-			var value dec.Decimal // signed like the variance
-			if l.variance.IsPositive() {
-				cost, err := inventory.AvgCost(ctx, tx, c.companyID, item, l.lot)
-				if err != nil {
-					return err
+			base := inventory.Move{Date: date, ItemID: l.item, LotID: l.lot, WarehouseID: c.warehouseID, State: inventory.StateAvailable,
+				SourceType: "wms.count", SourceID: countID, SourceLineID: l.id, BinsHandled: true}
+			// adjust books qty (with qty2) as a count gain or loss and returns its value, signed.
+			adjust := func(qty, qty2 dec.Decimal) (dec.Decimal, error) {
+				if qty.IsZero() {
+					return dec.Zero, nil
 				}
-				v := dec.Money(l.variance.Mul(cost))
-				move.MoveType, move.Value = "adjust_in", &v
-				if _, err := inventory.Post(ctx, tx, c.companyID, []inventory.Move{move}); err != nil {
-					return err
-				}
-				if l.bin != uuid.Nil {
-					if err := binAdd(ctx, tx, c.companyID, b, l.item, l.lot, "available", l.variance, qty2); err != nil {
-						return err
+				move := base
+				move.Qty, move.Qty2 = qty, qty2
+				if qty.IsPositive() {
+					cost, err := inventory.AvgCost(ctx, tx, c.companyID, item, l.lot)
+					if err != nil {
+						return dec.Zero, err
 					}
+					v := dec.Money(qty.Mul(cost))
+					move.MoveType, move.Value = "adjust_in", &v
+					if _, err := inventory.Post(ctx, tx, c.companyID, []inventory.Move{move}); err != nil {
+						return dec.Zero, err
+					}
+					out.GainQty, out.GainValue = out.GainQty.Add(qty), out.GainValue.Add(v)
+					if v.IsPositive() {
+						journal = append(journal, acct.Dr(acct.RoleInventory, v).WithItem(item.ID, item.CategoryID), acct.Cr(acct.RoleInventoryGain, v).WithItem(item.ID, item.CategoryID))
+					}
+					return v, nil
 				}
-				value = v
-				out.GainQty, out.GainValue = out.GainQty.Add(l.variance), out.GainValue.Add(v)
-				if v.IsPositive() {
-					journal = append(journal, acct.Dr(acct.RoleInventory, v).WithItem(item.ID, item.CategoryID), acct.Cr(acct.RoleInventoryGain, v).WithItem(item.ID, item.CategoryID))
-				}
-			} else {
 				move.MoveType = "adjust_out"
 				posted, err := inventory.Post(ctx, tx, c.companyID, []inventory.Move{move})
 				if err != nil {
+					return dec.Zero, err
+				}
+				v := posted[0].Cost()
+				out.LossQty, out.LossValue = out.LossQty.Add(qty.Neg()), out.LossValue.Add(v)
+				if v.IsPositive() {
+					journal = append(journal, acct.Dr(acct.RoleLossShrinkage, v).WithItem(item.ID, item.CategoryID), acct.Cr(acct.RoleInventory, v).WithItem(item.ID, item.CategoryID))
+				}
+				return v.Neg(), nil
+			}
+
+			variance := l.cnt.Sub(l.sys)
+			qty2 := dec.Qty(variance.Mul(item.StdQty2PerQty)) // the second measure at the standard ratio
+			var value dec.Decimal                             // signed like the variance
+			var weightDiff, weightValue *dec.Decimal
+			if l.cnt2 == nil || !item.Dual() {
+				if value, err = adjust(variance, qty2); err != nil {
 					return err
 				}
-				if l.bin != uuid.Nil {
-					if err := binAdd(ctx, tx, c.companyID, b, l.item, l.lot, "available", l.variance, qty2); err != nil {
+			} else {
+				w, err := countWeightVariance(ctx, tx, c.companyID, item, l.lot, l.sys, l.cnt, l.sys2, *l.cnt2, adjust, base, &journal)
+				if err != nil {
+					return err
+				}
+				value, qty2, weightDiff, weightValue = w.value, w.qty2, &w.diff, &w.signedValue
+				if w.posted {
+					out.WeightLines++
+					if w.signedValue.IsPositive() {
+						out.WeightGainValue = out.WeightGainValue.Add(w.signedValue)
+					} else {
+						out.WeightLossValue = out.WeightLossValue.Add(w.signedValue.Neg())
+					}
+					if _, err := tx.Exec(ctx, `
+						INSERT INTO inventory.weight_variances (id, tenant_id, company_id, doc_date, item_id, lot_id, source_type, source_id, source_line_id,
+							expected_qty2, actual_qty2, diff_qty2, value)
+						VALUES ($1, $2, $3, $4, $5, $6, 'wms.count', $7, $8, $9, $10, $11, $12)`,
+						ids.New(), id.TenantID, c.companyID, date, item.ID, l.lot, countID, l.id, w.expected, w.actual, w.diff, w.signedValue.Abs()); err != nil {
 						return err
 					}
 				}
-				v := posted[0].Cost()
-				value = v.Neg()
-				out.LossQty, out.LossValue = out.LossQty.Add(l.variance.Neg()), out.LossValue.Add(v)
-				if v.IsPositive() {
-					journal = append(journal, acct.Dr(acct.RoleLossShrinkage, v).WithItem(item.ID, item.CategoryID), acct.Cr(acct.RoleInventory, v).WithItem(item.ID, item.CategoryID))
+			}
+			if l.bin != uuid.Nil {
+				if err := binAdd(ctx, tx, c.companyID, b, l.item, l.lot, "available", variance, qty2); err != nil {
+					return err
+				}
+			}
+			if item.Dual() && l.lot != uuid.Nil {
+				if _, err := tx.Exec(ctx, `
+					UPDATE inventory.lots lt SET avg_qty2_per_qty = coalesce((
+						SELECT round(sum(b.qty2) / nullif(sum(b.qty), 0), 10) FROM inventory.stock_balances b
+						WHERE b.lot_id = lt.id AND b.qty > 0), lt.avg_qty2_per_qty)
+					WHERE lt.id = $1`, l.lot); err != nil {
+					return err
 				}
 			}
 			if err := assertBinned(ctx, tx, c.companyID, c.warehouseID, l.item, l.lot, "available"); err != nil {
 				return err
 			}
-			if _, err := tx.Exec(ctx, `UPDATE wms.count_lines SET variance = $2, variance_value = $3 WHERE id = $1`, l.id, l.variance, value); err != nil {
+			if _, err := tx.Exec(ctx, `
+				UPDATE wms.count_lines SET variance = $2, variance_value = $3, variance_qty2 = $4, weight_variance = $5, weight_variance_value = $6
+				WHERE id = $1`, l.id, variance, value, qty2, weightDiff, weightValue); err != nil {
 				return err
 			}
 			out.Adjusted++
