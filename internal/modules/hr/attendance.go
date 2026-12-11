@@ -4,7 +4,9 @@ import (
 	"context"
 	"encoding/json"
 	"math"
+	"net"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -304,6 +306,48 @@ type geofence struct {
 	RadiusM float64 `json:"radius_m"`
 }
 
+// branchPunchSettings are the attendance settings of a branch (core.branches.settings): the
+// geofence for mobile check-ins and the networks web punches may come from.
+type branchPunchSettings struct {
+	Geofence    *geofence `json:"geofence"`
+	IPAllowList []string  `json:"ip_allow_list"` // addresses ("198.51.100.7") or networks ("203.0.113.0/24")
+}
+
+func loadBranchPunchSettings(ctx context.Context, tx pgx.Tx, branchID *uuid.UUID) (branchPunchSettings, error) {
+	var st branchPunchSettings
+	if branchID == nil {
+		return st, nil
+	}
+	var raw []byte
+	if err := tx.QueryRow(ctx, `SELECT settings FROM core.branches WHERE id = $1`, *branchID).Scan(&raw); err != nil && err != pgx.ErrNoRows {
+		return st, err
+	}
+	_ = json.Unmarshal(raw, &st)
+	return st, nil
+}
+
+// ipAllowed reports whether ip is one of the listed addresses or inside one of the listed networks.
+// An empty or malformed address is never allowed.
+func ipAllowed(ip string, list []string) bool {
+	addr := net.ParseIP(strings.TrimSpace(ip))
+	if addr == nil {
+		return false
+	}
+	for _, entry := range list {
+		entry = strings.TrimSpace(entry)
+		if strings.Contains(entry, "/") {
+			if _, network, err := net.ParseCIDR(entry); err == nil && network.Contains(addr) {
+				return true
+			}
+			continue
+		}
+		if allowed := net.ParseIP(entry); allowed != nil && allowed.Equal(addr) {
+			return true
+		}
+	}
+	return false
+}
+
 // distanceMeters is the great-circle distance between two points. Floats are fine here: this is
 // geometry, not money or quantity.
 func distanceMeters(lat1, lng1, lat2, lng2 float64) float64 {
@@ -368,25 +412,30 @@ func punchTx(ctx context.Context, tx pgx.Tx, id tenancy.Identity, in PunchInput)
 		return out, apperr.Validation("employee_exited", "this employee has left and cannot punch")
 	}
 	switch in.Source {
-	case "biometric", "web":
+	case "biometric":
+	case "web":
+		// Optional IP allow-list of the employee's branch (docs/12 §2.1): a web punch from any other
+		// network is refused. The address is the server's view of the caller, never the body's.
+		st, err := loadBranchPunchSettings(ctx, tx, branchID)
+		if err != nil {
+			return out, err
+		}
+		if len(st.IPAllowList) > 0 && !ipAllowed(in.IP, st.IPAllowList) {
+			return out, apperr.Forbidden("ip_not_allowed", "web punches for this branch are accepted only from the branch's own network")
+		}
 	case "mobile":
 		if in.Lat == nil || in.Lng == nil {
 			return out, apperr.Validation("location_required", "a mobile check-in needs a location")
 		}
-		if branchID != nil {
-			var raw []byte
-			if err := tx.QueryRow(ctx, `SELECT settings FROM core.branches WHERE id = $1`, *branchID).Scan(&raw); err != nil && err != pgx.ErrNoRows {
-				return out, err
-			}
-			var st struct {
-				Geofence *geofence `json:"geofence"`
-			}
-			_ = json.Unmarshal(raw, &st)
-			if st.Geofence != nil && st.Geofence.RadiusM > 0 &&
-				distanceMeters(*in.Lat, *in.Lng, st.Geofence.Lat, st.Geofence.Lng) > st.Geofence.RadiusM {
-				out.NeedsApproval = true
-				out.Flags = append(out.Flags, "outside_geofence")
-			}
+		// Outside the branch geofence the punch is stored but waits for approval (docs/12 §2.1).
+		st, err := loadBranchPunchSettings(ctx, tx, branchID)
+		if err != nil {
+			return out, err
+		}
+		if st.Geofence != nil && st.Geofence.RadiusM > 0 &&
+			distanceMeters(*in.Lat, *in.Lng, st.Geofence.Lat, st.Geofence.Lng) > st.Geofence.RadiusM {
+			out.NeedsApproval = true
+			out.Flags = append(out.Flags, "outside_geofence")
 		}
 	case "kiosk":
 		var ok bool
