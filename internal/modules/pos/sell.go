@@ -440,9 +440,24 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 				conflicts = append(conflicts, newConflict(ConflictDiscountLimit, o.i+1, in.Lines[o.i].ItemID, map[string]any{
 					"discount": o.discount.String(), "pct": dec.Money(o.pct).String(), "limit_pct": limit}))
 			}
-		} else if _, err := checkOrOverride(ctx, tx, PermDiscountOverride, toks.take(ctx, PermDiscountOverride), in.ClientUUID, overAmt,
-			"discount_over_limit", "a discount over "+limit+"% needs a supervisor"); err != nil {
-			return out, err
+		} else {
+			o, err := checkOrOverride(ctx, tx, PermDiscountOverride, toks.take(ctx, PermDiscountOverride), in.ClientUUID, overAmt,
+				"discount_over_limit", "a discount over "+limit+"% needs a supervisor")
+			if err != nil {
+				return out, err
+			}
+			// A cashier who holds pos.discount.override approves their own discount: auth writes no
+			// override row then, so each line over the limit is audited here (a supervisor's token is
+			// audited by auth).
+			if o == nil {
+				for _, ol := range overs {
+					if err := audit.Write(ctx, tx, sales.SrcInvoice, res.ID, audit.ActionOverride, nil, map[string]any{
+						"line": ol.i + 1, "discount": ol.discount.String(), "limit_pct": limit, "approved_by": id.UserID,
+					}); err != nil {
+						return out, err
+					}
+				}
+			}
 		}
 	}
 
