@@ -16,6 +16,7 @@ import (
 	"github.com/erp/erp/internal/modules/templates"
 	"github.com/erp/erp/internal/modules/wms"
 	"github.com/erp/erp/internal/platform/httpx"
+	"github.com/erp/erp/internal/wiring"
 )
 
 // businessModules lists the route sets of the business modules, mounted under /api/v1 behind
@@ -42,6 +43,9 @@ var businessModules = []httpx.Module{
 // Every new company gets the default chart of accounts and the default units, reason codes and
 // category, inside the company-creation transaction.
 func init() {
+	// A shipment of a sales order posts its sales delivery in the shipment's transaction.
+	wms.SalesDeliverer = wiring.NewSalesDeliverer()
+
 	core.RegisterCompanySeeder("acct", acct.SeedCompany)
 	core.RegisterCompanySeeder("inventory", inventory.SeedCompany)
 

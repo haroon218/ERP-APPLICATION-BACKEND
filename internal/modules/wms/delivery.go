@@ -46,9 +46,9 @@ type Deliverer interface {
 	DeliverShipment(ctx context.Context, tx pgx.Tx, d ShipmentDelivery) (DeliveryRef, error)
 }
 
-// SalesDeliverer is the Deliverer of the HTTP API. It stays nil until the sales module exports a
-// delivery that runs in the caller's transaction (sales.DeliverOrderTx); until then a shipment of a
-// sales order ships the cartons and the delivery is posted in sales, as before.
+// SalesDeliverer is the Deliverer of the HTTP API, set by the API server to wiring's adapter over
+// sales.DeliverOrderTx. Nil (as in this package's own tests) ships the cartons only, and the
+// delivery is posted in sales.
 var SalesDeliverer Deliverer
 
 // deliveryLines spreads shipped quantities over the open lines of a sales order, in line order.
