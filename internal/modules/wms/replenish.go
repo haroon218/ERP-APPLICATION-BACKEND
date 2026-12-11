@@ -194,3 +194,38 @@ func (s *Service) CrossDock(ctx context.Context, in CrossDockInput) (Task, error
 	})
 	return out, err
 }
+
+// RunReplenishmentForCompany runs RunReplenishmentTx for every warehouse of a company that has
+// active replenishment rules, in the caller's transaction, and returns how many tasks it created.
+// The scheduled job wms.replenishment calls it every few minutes per company; the unique index on
+// open replenishment tasks keeps it from racing with POST /wms/replenishment/run.
+func RunReplenishmentForCompany(ctx context.Context, tx pgx.Tx, companyID uuid.UUID) (int64, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT DISTINCT r.warehouse_id FROM wms.replenishment_rules r
+		WHERE r.company_id = $1 AND r.is_active ORDER BY r.warehouse_id`, companyID)
+	if err != nil {
+		return 0, err
+	}
+	var warehouses []uuid.UUID
+	for rows.Next() {
+		var w uuid.UUID
+		if err := rows.Scan(&w); err != nil {
+			rows.Close()
+			return 0, err
+		}
+		warehouses = append(warehouses, w)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, err
+	}
+	var n int64
+	for _, w := range warehouses {
+		tasks, err := RunReplenishmentTx(ctx, tx, companyID, w)
+		if err != nil {
+			return n, err
+		}
+		n += int64(len(tasks))
+	}
+	return n, nil
+}

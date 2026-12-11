@@ -142,8 +142,11 @@ func (s *Service) AssignTask(ctx context.Context, taskID, userID uuid.UUID) erro
 		if err != nil {
 			return err
 		}
-		if t.Status == "in_progress" && t.AssignedTo != userID {
-			return apperr.Conflict("task_in_progress", "this task is being worked on")
+		if t.Status == "in_progress" {
+			if t.AssignedTo != userID {
+				return apperr.Conflict("task_in_progress", "this task is being worked on")
+			}
+			return nil // already with this worker, who has started it: keep it in progress
 		}
 		status := "assigned"
 		if userID == uuid.Nil {
@@ -452,4 +455,68 @@ func tasksWhere(ctx context.Context, tx pgx.Tx, where string, args ...any) ([]Ta
 		out = append(out, t)
 	}
 	return out, rows.Err()
+}
+
+// PullNextTask gives the calling worker their next task in a warehouse. A task the worker already
+// holds (in progress first, then assigned) comes back first; otherwise the most urgent unassigned
+// open task (priority, then age) is claimed for them. Tasks of waves that are not released are
+// left out. types limits the task types (empty: all). found is false when there is no work.
+//
+// The claim reads with FOR UPDATE SKIP LOCKED: workers pulling at the same moment each lock a
+// different row instead of queueing on the same one, so no task is handed out twice.
+func (s *Service) PullNextTask(ctx context.Context, warehouseID uuid.UUID, types []string) (out Task, found bool, err error) {
+	if types == nil {
+		types = []string{}
+	}
+	err = s.tx(ctx, func(ctx context.Context, tx pgx.Tx) error {
+		id, ok := tenancy.From(ctx)
+		if !ok || id.UserID == uuid.Nil {
+			return tenancy.ErrNoIdentity
+		}
+		const released = `(t.wave_id IS NULL OR EXISTS (SELECT 1 FROM wms.waves w WHERE w.id = t.wave_id AND w.status = 'released'))`
+		typed := func(p string) string {
+			return `(cardinality(` + p + `::text[]) = 0 OR t.task_type = ANY(` + p + `::text[]))`
+		}
+		t, err := scanTask(tx.QueryRow(ctx, `
+			SELECT `+taskCols+` FROM wms.tasks t
+			WHERE t.warehouse_id = $1 AND t.assigned_to = $2 AND t.status IN ('assigned','in_progress') AND `+typed("$3")+` AND `+released+`
+			ORDER BY t.status = 'in_progress' DESC, t.priority, t.created_at, t.id
+			LIMIT 1`, warehouseID, id.UserID, types))
+		if err == nil {
+			out, found = t, true
+			return nil
+		}
+		if err != pgx.ErrNoRows {
+			return err
+		}
+		t, err = scanTask(tx.QueryRow(ctx, `
+			SELECT `+taskCols+` FROM wms.tasks t
+			WHERE t.warehouse_id = $1 AND t.status = 'open' AND t.assigned_to IS NULL AND `+typed("$2")+` AND `+released+`
+			ORDER BY t.priority, t.created_at, t.id
+			LIMIT 1
+			FOR UPDATE OF t SKIP LOCKED`, warehouseID, types))
+		if err == pgx.ErrNoRows {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE wms.tasks SET assigned_to = $2, status = 'assigned', updated_at = now(), version = version + 1 WHERE id = $1`,
+			t.ID, id.UserID); err != nil {
+			return err
+		}
+		if err := record(ctx, tx, "wms.task", t.ID, audit.ActionUpdate, map[string]any{"assigned_to": id.UserID, "status": "assigned", "pulled": true}, ""); err != nil {
+			return err
+		}
+		out, err = GetTask(ctx, tx, t.ID)
+		found = err == nil
+		return err
+	})
+	return out, found, err
+}
+
+// PullInput is the body of POST /wms/tasks/next.
+type PullInput struct {
+	WarehouseID uuid.UUID `json:"warehouse_id"`
+	TaskTypes   []string  `json:"task_types"` // optional: only these task types
 }

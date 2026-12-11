@@ -12,6 +12,7 @@ import (
 	"github.com/erp/erp/internal/modules/inventory"
 	"github.com/erp/erp/internal/modules/reports"
 	"github.com/erp/erp/internal/modules/sales"
+	"github.com/erp/erp/internal/modules/wms"
 	"github.com/erp/erp/internal/platform/jobs"
 )
 
@@ -25,6 +26,7 @@ const (
 	ScheduledReports    = "reports.scheduled_runs"
 	ExpireLots          = "inventory.expire_lots"
 	FuturePartitions    = "platform.future_partitions"
+	Replenishment       = "wms.replenishment"
 )
 
 // RepostBatch is how many queued reposts one run of the repost job processes.
@@ -81,6 +83,14 @@ func Standard(pool *pgxpool.Pool) []jobs.Job {
 			Tx: func(ctx context.Context, _ pgx.Tx, r jobs.Run) (int64, error) {
 				fees, err := sal.ChargeLateFees(ctx, r.CompanyID, r.Date()) // joins the job's transaction
 				return int64(len(fees)), err
+			},
+		},
+		{
+			// Pick faces below their minimum get a replenishment task from bulk or reserve. A face never
+			// has two open tasks (unique index), so a run that overlaps a manual run creates nothing twice.
+			Name: Replenishment, Scope: jobs.PerCompany, Every: 5 * time.Minute,
+			Tx: func(ctx context.Context, tx pgx.Tx, r jobs.Run) (int64, error) {
+				return wms.RunReplenishmentForCompany(ctx, tx, r.CompanyID)
 			},
 		},
 		{

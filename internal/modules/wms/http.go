@@ -160,6 +160,25 @@ func (s *Service) Routes() chi.Router {
 		}
 		noContent(w, r, err)
 	})
+	// Pull the next task: the caller's own open task, else the most urgent unassigned one is
+	// claimed for them. 204 when there is no work.
+	r.With(auth.Require(PermTaskExecute)).Post("/tasks/next", func(w http.ResponseWriter, r *http.Request) {
+		var in PullInput
+		if err := httpx.Decode(w, r, &in); err != nil {
+			httpx.Error(w, r, err)
+			return
+		}
+		if err := s.ownWarehouse(r.Context(), companyOf(r), in.WarehouseID); err != nil {
+			httpx.Error(w, r, err)
+			return
+		}
+		t, found, err := s.PullNextTask(r.Context(), in.WarehouseID, in.TaskTypes)
+		if err != nil || !found {
+			noContent(w, r, err)
+			return
+		}
+		httpx.JSON(w, http.StatusOK, t)
+	})
 	r.With(auth.Require(PermTaskRead)).Get("/scan/bin", get(func(r *http.Request) (any, error) {
 		wh, err := s.warehouseParam(r)
 		if err != nil {
@@ -196,6 +215,20 @@ func (s *Service) Routes() chi.Router {
 		in.CompanyID = companyOf(r)
 		return s.CreateBin(r.Context(), in)
 	}))
+	// Turn WMS on for a warehouse: creates the missing system bins RECV, QC, STAGE and DMG.
+	r.With(auth.Require(PermBinCreate)).Post("/warehouses/{id}/setup", func(w http.ResponseWriter, r *http.Request) {
+		wh, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			httpx.Error(w, r, err)
+			return
+		}
+		bins, err := s.SetupWarehouse(r.Context(), companyOf(r), wh)
+		if err != nil {
+			httpx.Error(w, r, err)
+			return
+		}
+		httpx.JSON(w, http.StatusOK, list(bins))
+	})
 	r.With(auth.Require(PermCountFreeze)).Post("/bins/freeze", post(http.StatusNoContent, func(r *http.Request, in struct {
 		WarehouseID uuid.UUID   `json:"warehouse_id"`
 		BinIDs      []uuid.UUID `json:"bin_ids"`
