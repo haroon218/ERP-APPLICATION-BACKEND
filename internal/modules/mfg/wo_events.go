@@ -19,6 +19,9 @@ type MaterialPick struct {
 	Tracking string      `json:"tracking"` // none, lot or serial: a lot item is picked by lot (FEFO)
 	Qty      dec.Decimal `json:"qty"`      // required minus issued, in the base unit
 	Uom      string      `json:"uom"`      // base unit code
+	// Reserved is how much of Qty the work order holds in the warehouse (ADR-0014); less than Qty
+	// when the warehouse is short.
+	Reserved dec.Decimal `json:"reserved"`
 }
 
 // WorkOrderReleased is the payload of mfg.work_order.released: the work order as it is now, plus

@@ -427,14 +427,15 @@ func (s *Service) setStatus(ctx context.Context, woID uuid.UUID, status, action 
 		if status == "cancelled" {
 			action = audit.ActionCancel
 		}
+		// Release reserves the materials still to issue; cancel gives the reservations back.
+		picks, err := syncReservations(ctx, tx, woID, status)
+		if err != nil {
+			return err
+		}
 		if status != "released" {
 			return record(ctx, tx, "mfg.work_order", woID, action, w, out, "mfg.work_order."+status)
 		}
 		// Release: the event carries the materials to pick, in base units, for the warehouse.
-		picks, err := releasePicks(ctx, tx, woID)
-		if err != nil {
-			return err
-		}
 		if err := record(ctx, tx, "mfg.work_order", woID, action, w, out, ""); err != nil {
 			return err
 		}
@@ -521,6 +522,10 @@ func (s *Service) IssueMaterials(ctx context.Context, in IssueInput) (WorkOrder,
 			return err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE mfg.work_orders SET wip_issued = wip_issued + $2, status = 'in_progress', updated_at = now(), version = version + 1 WHERE id = $1`, w.ID, total); err != nil {
+			return err
+		}
+		// What was issued no longer needs holding; the rest stays reserved.
+		if _, err := syncReservations(ctx, tx, w.ID, "in_progress"); err != nil {
 			return err
 		}
 		if out, err = loadWorkOrder(ctx, tx, w.ID, false); err != nil {
@@ -735,6 +740,10 @@ func (s *Service) CompleteWorkOrder(ctx context.Context, in CompleteInput) (Resu
 			UPDATE mfg.work_orders SET qty_done = $2, qty_scrap = qty_scrap + $3, wip_relieved = wip_relieved + $4, actual_cost = $5, variance = $6,
 				status = $7, updated_at = now(), updated_by = $8, version = version + 1, variance_posted = variance_posted + $9 WHERE id = $1`,
 			w.ID, done, in.ScrapQty, relief, actual, variance, status, nullUUID(id.UserID), res.Variance); err != nil {
+			return err
+		}
+		// Backflushed materials are consumed; a finished order holds nothing any more.
+		if _, err := syncReservations(ctx, tx, w.ID, status); err != nil {
 			return err
 		}
 		after, err := loadWorkOrder(ctx, tx, w.ID, false)
