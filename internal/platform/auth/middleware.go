@@ -36,8 +36,9 @@ func WithScope(ctx context.Context, s Scope) context.Context {
 	return context.WithValue(ctx, scopeKey{}, s)
 }
 
-// Authenticate verifies the bearer token, resolves the active company from X-Company-Id, loads the
-// caller's permissions and scope, and puts a tenancy.Identity in the request context.
+// Authenticate verifies the bearer credential (an access token, or an API key: see apikey.go),
+// resolves the active company from X-Company-Id, loads the caller's permissions and scope, and puts
+// a tenancy.Identity in the request context.
 //
 // Without X-Company-Id the identity has no company and carries the union of all the user's
 // permissions: enough for tenant-level endpoints (who am I, list my companies). Endpoints that work
@@ -50,7 +51,20 @@ func (s *Service) Authenticate(next http.Handler) http.Handler {
 			httpx.Error(w, r, apperr.Unauthorized("Send the access token in the Authorization header."))
 			return
 		}
-		tenantID, userID, sess, err := s.parseAccess(strings.TrimSpace(h[7:]))
+		credential := strings.TrimSpace(h[7:])
+		if IsAPIKey(credential) {
+			ctx, err := s.authenticateAPIKey(r, credential)
+			if err != nil {
+				if ae, ok := err.(*apperr.Error); ok && ae.Status == http.StatusUnauthorized {
+					w.Header().Set("WWW-Authenticate", `Bearer realm="erp", error="invalid_token"`)
+				}
+				httpx.Error(w, r, err)
+				return
+			}
+			next.ServeHTTP(w, r.WithContext(ctx))
+			return
+		}
+		tenantID, userID, sess, err := s.parseAccess(credential)
 		if err != nil {
 			w.Header().Set("WWW-Authenticate", `Bearer realm="erp", error="invalid_token"`)
 			httpx.Error(w, r, err)
@@ -102,6 +116,10 @@ func Check(ctx context.Context, perm string) error {
 // Require is middleware that rejects callers without the permission.
 func Require(perm string) func(http.Handler) http.Handler {
 	noteRequired(perm)
+	return require(perm)
+}
+
+func require(perm string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if err := Check(r.Context(), perm); err != nil {
@@ -116,6 +134,10 @@ func Require(perm string) func(http.Handler) http.Handler {
 // RequireAny is middleware that accepts callers holding at least one of the permissions.
 func RequireAny(perms ...string) func(http.Handler) http.Handler {
 	noteRequired(perms...)
+	return requireAny(perms...)
+}
+
+func requireAny(perms ...string) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			id, ok := tenancy.From(r.Context())

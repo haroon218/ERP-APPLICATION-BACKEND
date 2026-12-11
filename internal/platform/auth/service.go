@@ -87,6 +87,8 @@ type accessClaims struct {
 type Session struct {
 	ID  uuid.UUID // refresh-token family; uuid.Nil for tokens issued before sessions were recorded
 	AMR []string
+	// APIKey is set when the request authenticated with an API key instead of a sign-in.
+	APIKey *APIKeyCaller
 }
 
 // HasOTP reports whether the session passed a second factor.

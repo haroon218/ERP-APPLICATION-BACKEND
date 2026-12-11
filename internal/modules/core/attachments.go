@@ -699,7 +699,7 @@ func (s *Service) OpenAttachmentByLink(ctx context.Context, token string) (Attac
 
 func (h *HTTP) mountAttachments(r chi.Router) {
 	r.Route("/attachments", func(r chi.Router) {
-		r.Use(auth.RequireCompany)
+		r.Use(auth.RequireCompany, requireSomeView)
 		// View and upload permissions depend on the record kind (?entity=), checked by the service.
 		r.Get("/", h.listAttachments)
 		r.Post("/", h.uploadAttachment)
@@ -712,7 +712,30 @@ func (h *HTTP) mountAttachments(r chi.Router) {
 
 // MountPublic registers routes that need no access token: signed file downloads.
 func (h *HTTP) MountPublic(r chi.Router) {
-	r.Get("/files/{token}", h.downloadByLink)
+	r.With(auth.Public).Get("/files/{token}", h.downloadByLink) // the signed token is the credential
+}
+
+// requireSomeView refuses a caller who can view no kind of record at all before the record kind is
+// known (deny by default); the service then checks the kind's own permission.
+func requireSomeView(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id, ok := tenancy.From(r.Context())
+		if !ok {
+			httpx.Error(w, r, tenancy.ErrNoIdentity)
+			return
+		}
+		if id.Permissions != nil && !id.Permissions[PermAll] {
+			for p, on := range id.Permissions {
+				if on && strings.HasSuffix(p, ".view") {
+					next.ServeHTTP(w, r)
+					return
+				}
+			}
+			httpx.Error(w, r, apperr.Forbidden("forbidden", "You do not have permission to see attachments."))
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func attachmentTarget(r *http.Request) (string, uuid.UUID, error) {

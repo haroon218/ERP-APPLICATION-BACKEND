@@ -17,6 +17,7 @@ import (
 	"github.com/erp/erp/internal/platform/events"
 	"github.com/erp/erp/internal/platform/storage"
 	"github.com/erp/erp/internal/platform/tenancy"
+	"github.com/erp/erp/internal/platform/webhook"
 	"github.com/erp/erp/internal/shared/apperr"
 	"github.com/erp/erp/internal/shared/ids"
 )
@@ -29,6 +30,8 @@ type Service struct {
 	Files storage.Store
 	// MaxUploadBytes limits one attachment; 0 means DefaultMaxUploadBytes.
 	MaxUploadBytes int64
+	// Resolver resolves webhook host names for the SSRF check; nil uses the system resolver.
+	Resolver webhook.Resolver
 }
 
 func isUnique(err error) bool {

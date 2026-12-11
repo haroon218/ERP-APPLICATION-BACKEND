@@ -102,6 +102,7 @@ func Post(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, moves []Move) ([]
 	if len(moves) == 0 {
 		return nil, nil
 	}
+	tenancy.MarkPosting(ctx, moves[0].SourceType) // posting duration metric (erp_posting_duration_seconds)
 	settings, err := LoadSettings(ctx, tx, companyID)
 	if err != nil {
 		return nil, err

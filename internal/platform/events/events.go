@@ -23,8 +23,10 @@ import (
 
 // Event is one published fact.
 type Event struct {
-	ID            uuid.UUID       `json:"id"`
-	TenantID      uuid.UUID       `json:"tenant_id"`
+	ID       uuid.UUID `json:"id"`
+	TenantID uuid.UUID `json:"tenant_id"`
+	// CompanyID is the active company of the transaction that emitted the event (uuid.Nil when it had none).
+	CompanyID     uuid.UUID       `json:"company_id"`
 	Type          string          `json:"type"`
 	AggregateType string          `json:"aggregate_type"`
 	AggregateID   uuid.UUID       `json:"aggregate_id"`
@@ -48,9 +50,9 @@ func Emit(ctx context.Context, tx pgx.Tx, eventType, aggregateType string, aggre
 		body = b
 	}
 	_, err := tx.Exec(ctx, `
-		INSERT INTO core.outbox (id, tenant_id, event_type, aggregate_type, aggregate_id, payload)
-		VALUES ($1, $2, $3, $4, $5, $6)`,
-		ids.New(), id.TenantID, eventType, aggregateType, aggregateID, body)
+		INSERT INTO core.outbox (id, tenant_id, company_id, event_type, aggregate_type, aggregate_id, payload)
+		VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+		ids.New(), id.TenantID, nullUUID(id.CompanyID), eventType, aggregateType, aggregateID, body)
 	return err
 }
 
@@ -164,7 +166,7 @@ func (d *Dispatcher) dispatchTenant(ctx context.Context, tenantID uuid.UUID) (in
 	tctx := tenancy.WithIdentity(ctx, tenancy.Identity{TenantID: tenantID})
 	err := tenancy.WithTx(tctx, d.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			SELECT id, tenant_id, event_type, aggregate_type, aggregate_id, payload, occurred_at
+			SELECT id, tenant_id, coalesce(company_id, '00000000-0000-0000-0000-000000000000'), event_type, aggregate_type, aggregate_id, payload, occurred_at
 			FROM core.outbox
 			WHERE published_at IS NULL AND attempts < $1
 			ORDER BY occurred_at, id
@@ -177,7 +179,7 @@ func (d *Dispatcher) dispatchTenant(ctx context.Context, tenantID uuid.UUID) (in
 		for rows.Next() {
 			var e Event
 			var payload []byte
-			if err := rows.Scan(&e.ID, &e.TenantID, &e.Type, &e.AggregateType, &e.AggregateID, &payload, &e.OccurredAt); err != nil {
+			if err := rows.Scan(&e.ID, &e.TenantID, &e.CompanyID, &e.Type, &e.AggregateType, &e.AggregateID, &payload, &e.OccurredAt); err != nil {
 				rows.Close()
 				return err
 			}
@@ -207,4 +209,11 @@ func (d *Dispatcher) dispatchTenant(ctx context.Context, tenantID uuid.UUID) (in
 		return 0, err
 	}
 	return published, nil
+}
+
+func nullUUID(id uuid.UUID) *uuid.UUID {
+	if id == uuid.Nil {
+		return nil
+	}
+	return &id
 }
