@@ -10,6 +10,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/erp/erp/internal/modules/core"
+	"github.com/erp/erp/internal/modules/inventory"
 	"github.com/erp/erp/internal/platform/auth"
 	"github.com/erp/erp/internal/platform/httpx"
 	"github.com/erp/erp/internal/platform/storage"
@@ -82,6 +83,7 @@ func New(o Options) http.Handler {
 
 		r.Group(func(r chi.Router) {
 			r.Use(o.Auth.Authenticate)
+			r.Use(inventory.WarningsMiddleware) // X-Stock-Warnings on responses that posted negative stock under the warn policy
 			r.Use(httpx.Idempotency(d.Pool))
 			authH.MountAuthenticated(r)
 			coreH.Mount(r, d)

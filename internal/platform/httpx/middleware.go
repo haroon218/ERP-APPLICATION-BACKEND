@@ -158,7 +158,7 @@ func CORS(allowed []string) func(http.Handler) http.Handler {
 				h := w.Header()
 				h.Set("Access-Control-Allow-Origin", origin)
 				h.Add("Vary", "Origin")
-				h.Set("Access-Control-Expose-Headers", "X-Request-Id, Idempotent-Replay, ETag")
+				h.Set("Access-Control-Expose-Headers", "X-Request-Id, Idempotent-Replay, ETag, X-Stock-Warnings")
 				if r.Method == http.MethodOptions && r.Header.Get("Access-Control-Request-Method") != "" {
 					h.Set("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 					h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, Idempotency-Key, X-Company-Id, X-Branch-Id, X-Request-Id, If-Match")

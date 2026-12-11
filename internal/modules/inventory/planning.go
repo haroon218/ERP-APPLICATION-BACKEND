@@ -82,6 +82,24 @@ func LoadItemPlanning(ctx context.Context, tx pgx.Tx, itemID uuid.UUID) (ItemPla
 	return p, err
 }
 
+// GetItemPlanning returns the planning data of an item that is not deleted.
+func (s *Service) GetItemPlanning(ctx context.Context, itemID uuid.UUID) (ItemPlanning, error) {
+	var out ItemPlanning
+	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		var live bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM inventory.items WHERE id = $1 AND deleted_at IS NULL)`, itemID).Scan(&live); err != nil {
+			return err
+		}
+		if !live {
+			return apperr.NotFound("item")
+		}
+		var err error
+		out, err = LoadItemPlanning(ctx, tx, itemID)
+		return err
+	})
+	return out, err
+}
+
 // ItemPlanningInput changes the planning data of an item. Nil fields are left alone.
 type ItemPlanningInput struct {
 	SafetyStock  *dec.Decimal `json:"safety_stock"`

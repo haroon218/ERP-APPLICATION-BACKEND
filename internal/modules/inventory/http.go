@@ -296,7 +296,42 @@ func (s *Service) mount(r chi.Router) {
 			}
 			return http.StatusNoContent, nil, s.RemoveItemVendor(r.Context(), itemID, partyID)
 		}))
+		// planning (MRP): safety stock, lead time, lot sizing
+		r.Get("/planning", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+			itemID, err := httpx.PathUUID(r, "id")
+			if err != nil {
+				return 0, nil, err
+			}
+			p, err := s.GetItemPlanning(r.Context(), itemID)
+			return http.StatusOK, p, err
+		}))
+		r.Put("/planning", h("inventory.item.edit", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+			itemID, err := httpx.PathUUID(r, "id")
+			if err != nil {
+				return 0, nil, err
+			}
+			var in ItemPlanningInput
+			if err := httpx.Decode(w, r, &in); err != nil {
+				return 0, nil, err
+			}
+			p, err := s.SetItemPlanning(r.Context(), itemID, in)
+			return http.StatusOK, p, err
+		}))
 	})
+
+	// ---- lots ----
+	r.Put("/inventory/lots/{id}/status", h("inventory.lot.edit", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		lotID, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		var in LotStatusInput
+		if err := httpx.Decode(w, r, &in); err != nil {
+			return 0, nil, err
+		}
+		in.LotID = lotID
+		return http.StatusNoContent, nil, s.SetLotStatus(r.Context(), in)
+	}))
 
 	// ---- categories, brands, units, attributes, reason codes, scale formats ----
 	r.Get("/inventory/categories", h("inventory.category.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {

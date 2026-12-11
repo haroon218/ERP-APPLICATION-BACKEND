@@ -289,6 +289,13 @@ func (s *Service) Routes() chi.Router {
 		}
 		return s.GetWorkOrder(r.Context(), id)
 	}))
+	r.With(auth.Require("mfg.work_order.view")).Get("/work-orders/{id}/trace", get(func(r *http.Request) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.TraceWorkOrder(r.Context(), id)
+	}))
 	r.With(auth.Require("mfg.work_order.release")).Post("/work-orders/{id}/release", get(func(r *http.Request) (any, error) {
 		id, err := httpx.PathUUID(r, "id")
 		if err != nil {
