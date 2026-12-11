@@ -73,8 +73,8 @@
       {{#if paid_amount}}<tr><th>{{t "paid"}}</th><td class="num">{{money paid_amount}}</td></tr>{{/if}}
       {{#if credit_amount}}
       <tr><th>{{t "balance_due"}}</th><td class="num">{{money credit_amount}}</td></tr>
-      <tr><th>{{t "previous_balance"}}</th><td class="num">{{money customer.balance_before}}</td></tr>
-      <tr><th>{{t "new_balance"}}</th><td class="num">{{money customer.balance_after}}</td></tr>
+      <tr><th>{{t "previous_balance"}}</th><td class="num">{{#if vendor.name}}{{money vendor.balance_before}}{{else}}{{money customer.balance_before}}{{/if}}</td></tr>
+      <tr><th>{{t "new_balance"}}</th><td class="num">{{#if vendor.name}}{{money vendor.balance_after}}{{else}}{{money customer.balance_after}}{{/if}}</td></tr>
       {{/if}}
     </table>
   </section>

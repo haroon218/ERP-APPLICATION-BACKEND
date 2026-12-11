@@ -28,11 +28,11 @@ func sampleDocument(docType, locale string) Document {
 	titles := map[string]string{
 		DocPOSReceipt: "Receipt", DocSalesInvoice: "Tax Invoice", DocQuotation: "Quotation", DocSalesOrder: "Sales Order",
 		DocDeliveryNote: "Delivery Note", DocCreditNote: "Credit Note", DocPurchaseOrder: "Purchase Order",
-		DocGRN: "Goods Received Note", DocPurchaseReturn: "Purchase Return",
+		DocGRN: "Goods Received Note", DocPurchaseReturn: "Purchase Return", DocVendorBill: "Purchase Invoice",
 	}
 	prefix := map[string]string{
 		DocPOSReceipt: "POS", DocSalesInvoice: "INV", DocQuotation: "QUO", DocSalesOrder: "SO", DocDeliveryNote: "DN",
-		DocCreditNote: "CN", DocPurchaseOrder: "PO", DocGRN: "GRN", DocPurchaseReturn: "PR",
+		DocCreditNote: "CN", DocPurchaseOrder: "PO", DocGRN: "GRN", DocPurchaseReturn: "PR", DocVendorBill: "BILL",
 	}
 	doc := Document{
 		Header: sampleHeader(locale), DocType: docType, Title: titles[docType], DocNo: prefix[docType] + "-2027-000123",
@@ -54,7 +54,7 @@ func sampleDocument(docType, locale string) Document {
 	party := Party{Code: "C-0042", Name: "Rahim General Store", Phone: "+92 300 1234567", Address: "Shop 7, Anarkali Bazaar, Lahore",
 		TaxID: "NTN 7654321-0", BalanceBefore: dm("15000"), BalanceAfter: dm("19710"), CreditLimit: dm("50000")}
 	switch docType {
-	case DocPurchaseOrder, DocGRN, DocPurchaseReturn:
+	case DocPurchaseOrder, DocGRN, DocPurchaseReturn, DocVendorBill:
 		doc.Vendor = party
 		doc.Vendor.Code, doc.Vendor.Name = "V-0007", "Punjab Wholesale Suppliers"
 		doc.Reference = "SUP-INV-8891"
@@ -163,7 +163,7 @@ func SampleData(docType, locale string) (map[string]any, bool) {
 	}
 	switch docType {
 	case DocPOSReceipt, DocSalesInvoice, DocQuotation, DocSalesOrder, DocDeliveryNote, DocCreditNote,
-		DocPurchaseOrder, DocGRN, DocPurchaseReturn:
+		DocPurchaseOrder, DocGRN, DocPurchaseReturn, DocVendorBill:
 		return ToMap(sampleDocument(docType, locale)), true
 	case DocPayment:
 		return ToMap(samplePayment(locale)), true

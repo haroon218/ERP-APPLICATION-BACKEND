@@ -20,6 +20,7 @@ const (
 	DocPurchaseOrder  = "purchase.purchase_order"
 	DocGRN            = "purchase.grn"
 	DocPurchaseReturn = "purchase.purchase_return"
+	DocVendorBill     = "purchase.vendor_bill"
 	DocPayment        = "acct.payment"
 	DocStatement      = "acct.party_statement"
 	DocPayslip        = "payroll.payslip"
@@ -59,6 +60,7 @@ var docTypes = []DocTypeInfo{
 	{DocPurchaseOrder, "Purchase order", PaperA4},
 	{DocGRN, "Goods received note", PaperA4},
 	{DocPurchaseReturn, "Purchase return", PaperA4},
+	{DocVendorBill, "Vendor bill (purchase invoice)", PaperA4},
 	{DocPayment, "Payment receipt", PaperA4},
 	{DocStatement, "Customer statement", PaperA4},
 	{DocPayslip, "Payslip", PaperA4},
@@ -437,7 +439,7 @@ type PickList struct {
 func contractOf(docType string) any {
 	switch docType {
 	case DocPOSReceipt, DocSalesInvoice, DocQuotation, DocSalesOrder, DocDeliveryNote, DocCreditNote,
-		DocPurchaseOrder, DocGRN, DocPurchaseReturn:
+		DocPurchaseOrder, DocGRN, DocPurchaseReturn, DocVendorBill:
 		return Document{}
 	case DocPayment:
 		return Payment{}

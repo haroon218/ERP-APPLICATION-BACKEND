@@ -3,6 +3,7 @@ package templates
 import (
 	"bytes"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -385,10 +386,13 @@ type ESCPOSOptions struct {
 	Format *RenderOptions
 }
 
-// ReceiptESCPOS builds the print job of a sales document (POS receipt or invoice) straight from its
-// data contract, without HTML: header, lines, totals, payments, barcode of the document number,
-// tax QR code, footer, cut.
-func ReceiptESCPOS(d Document, opt ESCPOSOptions) []byte {
+// escposJob holds what every ESC/POS document shares: options, number formats and the builder.
+type escposJob struct {
+	opt ESCPOSOptions
+	e   *ESCPOS
+}
+
+func newESCPOSJob(locale string, opt ESCPOSOptions) *escposJob {
 	if opt.Width <= 0 {
 		opt.Width = Chars80mm
 	}
@@ -396,102 +400,175 @@ func ReceiptESCPOS(d Document, opt ESCPOSOptions) []byte {
 		opt.CodePage = CP437
 	}
 	if opt.Format == nil {
-		opt.Format = &RenderOptions{Locale: d.Locale}
+		opt.Format = &RenderOptions{Locale: locale}
 	}
-	copies := clamp(opt.Copies, 1, 10)
-	money := func(v any) string {
-		dv, _ := toDecimal(v)
-		return formatNumber(dv, opt.Format.moneyDecimals(), false, true, opt.Format)
+	opt.Copies = clamp(opt.Copies, 1, 10)
+	return &escposJob{opt: opt, e: NewESCPOS(opt.Width)}
+}
+
+func (j *escposJob) money(v any) string {
+	dv, _ := toDecimal(v)
+	return formatNumber(dv, j.opt.Format.moneyDecimals(), false, true, j.opt.Format)
+}
+
+func (j *escposJob) qty(v any) string {
+	dv, _ := toDecimal(v)
+	return formatNumber(dv, j.opt.Format.qtyDecimals(), true, true, j.opt.Format)
+}
+
+func (j *escposJob) date(t time.Time) string {
+	if t.IsZero() {
+		return ""
 	}
-	qty := func(v any) string {
-		dv, _ := toDecimal(v)
-		return formatNumber(dv, opt.Format.qtyDecimals(), true, true, opt.Format)
+	return formatTime(t, j.opt.Format.DateFormat, "dd MMM yyyy", j.opt.Format)
+}
+
+// wrapped prints text wrapped to the paper width.
+func (j *escposJob) wrapped(s string) {
+	for _, l := range wrapText(s, j.opt.Width) {
+		j.e.Line(l)
 	}
-	e := NewESCPOS(opt.Width)
-	for c := 0; c < copies; c++ {
-		e.Init().CodePage(opt.CodePage)
-		if opt.OpenDrawer && c == 0 {
-			e.DrawerKick(0)
+}
+
+// start begins one copy: reset, code page, drawer kick on the first copy, and the company block
+// (name, branch, address, phone, tax id) centred, ending with a rule.
+func (j *escposJob) start(copyNo int, h Header) {
+	e := j.e
+	e.Init().CodePage(j.opt.CodePage)
+	if j.opt.OpenDrawer && copyNo == 0 {
+		e.DrawerKick(0)
+	}
+	e.Align(AlignCenter).Bold(true).Size(true, true).Line(h.Company.Name).Size(false, false).Bold(false)
+	for _, s := range []string{h.Branch.Name, h.Branch.Address, h.Company.Address} {
+		if s != "" {
+			j.wrapped(s)
 		}
-		e.Align(AlignCenter).Bold(true).Size(true, true).Line(d.Company.Name).Size(false, false).Bold(false)
-		for _, s := range []string{d.Branch.Name, d.Branch.Address, d.Company.Address} {
-			if s != "" {
-				for _, l := range wrapText(s, opt.Width) {
-					e.Line(l)
-				}
-			}
-		}
-		if p := firstNonEmpty(d.Branch.Phone, d.Company.Phone); p != "" {
-			e.Line("Tel: " + p)
-		}
-		if d.Company.TaxID != "" {
-			e.Line("Tax ID: " + d.Company.TaxID)
-		}
-		e.Align(AlignLeft).Rule('-')
-		e.LeftRight(firstNonEmpty(d.Title, "Receipt")+" "+d.DocNo, formatTime(d.Date, opt.Format.DateFormat, "dd MMM yyyy", opt.Format))
+	}
+	if p := firstNonEmpty(h.Branch.Phone, h.Company.Phone); p != "" {
+		e.Line("Tel: " + p)
+	}
+	if h.Company.TaxID != "" {
+		e.Line("Tax ID: " + h.Company.TaxID)
+	}
+	if h.Copy != "" {
+		e.Bold(true).Line("*** " + h.Copy + " ***").Bold(false)
+	}
+	e.Align(AlignLeft).Rule('-')
+}
+
+// finish ends one copy: an optional barcode of the document number, the footer and the cut.
+func (j *escposJob) finish(barcode, footer string) {
+	e := j.e
+	e.Align(AlignCenter)
+	if barcode != "" {
+		e.Feed(1).Barcode(barcode)
+	}
+	if footer != "" {
+		e.Feed(1)
+		j.wrapped(footer)
+	}
+	e.Align(AlignLeft)
+	if j.opt.NoCut {
+		e.Feed(4)
+	} else {
+		e.Cut(false)
+	}
+}
+
+// amountWidth is the width of the amount column.
+func (j *escposJob) amountWidth() int {
+	if j.opt.Width < 40 {
+		return 10
+	}
+	return 12
+}
+
+// ReceiptESCPOS builds the print job of a trade document (POS receipt, invoice, credit note,
+// delivery note, purchase documents) straight from its data contract, without HTML: header, lines,
+// totals, payments, barcode of the document number, tax QR code, footer, cut. Documents that hide
+// prices (delivery notes, goods received notes) print quantities only.
+func ReceiptESCPOS(d Document, opt ESCPOSOptions) []byte {
+	j := newESCPOSJob(d.Locale, opt)
+	e := j.e
+	amountW := j.amountWidth()
+	for c := 0; c < j.opt.Copies; c++ {
+		j.start(c, d.Header)
+		e.LeftRight(firstNonEmpty(d.Title, "Receipt")+" "+d.DocNo, j.date(d.Date))
 		if d.Cashier != "" {
 			e.LeftRight("Cashier: "+d.Cashier, d.Register)
 		}
 		if d.Customer.Name != "" {
 			e.Line("Customer: " + d.Customer.Name)
 		}
-		e.Rule('-')
-		amountW := 12
-		if opt.Width < 40 {
-			amountW = 10
+		if d.Vendor.Name != "" {
+			e.Line("Supplier: " + d.Vendor.Name)
 		}
+		if d.SourceNo != "" {
+			e.Line("Ref: " + d.SourceNo)
+		}
+		if d.Reference != "" {
+			j.wrapped("Reference: " + d.Reference)
+		}
+		e.Rule('-')
 		for _, l := range d.Lines {
-			e.Line(strings.Join(wrapText(l.Name, opt.Width), "\n"))
-			e.Row(Column{Text: "  " + qty(l.Qty) + " " + l.UOM + " x " + money(l.UnitPrice)}, Column{Text: money(l.LineTotal), Width: amountW, Align: AlignRight})
+			e.Line(strings.Join(wrapText(l.Name, j.opt.Width), "\n"))
+			if d.HidePrices {
+				q := "  " + j.qty(l.Qty) + " " + l.UOM
+				if !l.Qty2.IsZero() {
+					q += " / " + j.qty(l.Qty2) + " " + l.UOM2
+				}
+				e.Line(q)
+				continue
+			}
+			e.Row(Column{Text: "  " + j.qty(l.Qty) + " " + l.UOM + " x " + j.money(l.UnitPrice)}, Column{Text: j.money(l.LineTotal), Width: amountW, Align: AlignRight})
 			if l.Discount.IsPositive() {
-				e.Row(Column{Text: "  Discount"}, Column{Text: "-" + money(l.Discount), Width: amountW, Align: AlignRight})
+				e.Row(Column{Text: "  Discount"}, Column{Text: "-" + j.money(l.Discount), Width: amountW, Align: AlignRight})
 			}
 		}
 		e.Rule('-')
-		e.LeftRight("Subtotal", money(d.Subtotal))
-		if d.DiscountTotal.IsPositive() {
-			e.LeftRight("Discount", "-"+money(d.DiscountTotal))
+		if d.HidePrices {
+			e.Bold(true).LeftRight("Total qty", j.qty(d.TotalQty)).Bold(false)
+		} else {
+			e.LeftRight("Subtotal", j.money(d.Subtotal))
+			if d.DiscountTotal.IsPositive() {
+				e.LeftRight("Discount", "-"+j.money(d.DiscountTotal))
+			}
+			for _, t := range d.Taxes {
+				e.LeftRight(t.Name, j.money(t.Amount))
+			}
+			if !d.Rounding.IsZero() {
+				e.LeftRight("Rounding", j.money(d.Rounding))
+			}
+			e.Bold(true).Size(false, true).LeftRight("TOTAL", j.money(d.Total)).Size(false, false).Bold(false)
+			for _, p := range d.Payments {
+				e.LeftRight(p.Method, j.money(p.Amount))
+			}
+			if d.ChangeDue.IsPositive() {
+				e.LeftRight("Change", j.money(d.ChangeDue))
+			}
+			if d.CreditAmount.IsPositive() {
+				e.LeftRight("On credit", j.money(d.CreditAmount))
+				switch {
+				case d.Vendor.Name != "":
+					e.LeftRight("Balance after", j.money(d.Vendor.BalanceAfter))
+				case d.Customer.Name != "":
+					e.LeftRight("Balance after", j.money(d.Customer.BalanceAfter))
+				}
+			}
 		}
-		for _, t := range d.Taxes {
-			e.LeftRight(t.Name, money(t.Amount))
+		if d.Notes != "" {
+			e.Rule('-')
+			j.wrapped(d.Notes)
 		}
-		if !d.Rounding.IsZero() {
-			e.LeftRight("Rounding", money(d.Rounding))
-		}
-		e.Bold(true).Size(false, true).LeftRight("TOTAL", money(d.Total)).Size(false, false).Bold(false)
-		for _, p := range d.Payments {
-			e.LeftRight(p.Method, money(p.Amount))
-		}
-		if d.ChangeDue.IsPositive() {
-			e.LeftRight("Change", money(d.ChangeDue))
-		}
-		if d.CreditAmount.IsPositive() {
-			e.LeftRight("On credit", money(d.CreditAmount))
-			e.LeftRight("Balance after", money(d.Customer.BalanceAfter))
-		}
-		e.Align(AlignCenter)
 		if d.Fiscal.QRPayload != "" {
-			e.Feed(1)
+			e.Align(AlignCenter).Feed(1)
 			if d.Fiscal.InvoiceNo != "" {
 				e.Line("Fiscal invoice: " + d.Fiscal.InvoiceNo)
 			}
 			e.QR(d.Fiscal.QRPayload, 5)
+			e.Align(AlignLeft)
 		}
-		if d.DocNo != "" {
-			e.Feed(1).Barcode(d.DocNo)
-		}
-		if f := firstNonEmpty(d.Footer, d.Company.Footer); f != "" {
-			e.Feed(1)
-			for _, l := range wrapText(f, opt.Width) {
-				e.Line(l)
-			}
-		}
-		e.Align(AlignLeft)
-		if opt.NoCut {
-			e.Feed(4)
-		} else {
-			e.Cut(false)
-		}
+		j.finish(d.DocNo, firstNonEmpty(d.Footer, d.Company.Footer))
 	}
 	return e.Bytes()
 }

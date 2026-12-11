@@ -40,6 +40,7 @@ var printPerms = map[string][]string{
 	DocPurchaseOrder:  {"purchase.order.print"},
 	DocGRN:            {"purchase.grn.print", "purchase.quick_purchase.print"},
 	DocPurchaseReturn: {"purchase.return.print"},
+	DocVendorBill:     {"purchase.bill.print", "purchase.quick_purchase.print"},
 	DocPayment:        {"acct.receipt.print", "acct.payment.print"},
 	DocStatement:      {"core.customer.print", "core.vendor.print", "core.party.print"},
 	DocPayslip:        {"payroll.payslip.print"},
@@ -654,6 +655,8 @@ type PreviewInput struct {
 	Locale     string     `json:"locale"`
 	RTL        *bool      `json:"rtl"`
 	SourceID   uuid.UUID  `json:"source_id"`
+	// Params are passed to the loader with SourceID (a statement's from, to and side).
+	Params map[string]string `json:"params"`
 }
 
 // Preview renders a template against sample data (or a real document) without saving anything.
@@ -662,6 +665,7 @@ func (s *Service) Preview(ctx context.Context, in PreviewInput) (string, error) 
 	if err != nil {
 		return "", err
 	}
+	ctx = WithParams(ctx, in.Params)
 	var out string
 	err = tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		t := PrintTemplate{CompanyID: who.CompanyID, BranchID: in.BranchID, DocType: in.DocType, Paper: in.Paper, Name: in.Name, Locale: in.Locale}
@@ -735,8 +739,30 @@ func (s *Service) Preview(ctx context.Context, in PreviewInput) (string, error) 
 
 // Loader reads the print data of one document. Modules register one per document type with
 // RegisterLoader, so POST /print can print by id. The result is a data contract (Document,
-// Payment, …) or a map in the same shape.
+// Payment, …) or a map in the same shape. A document the caller cannot see (another tenant's or
+// another company's) is apperr.NotFound. Request parameters beyond the id (a statement's period)
+// are in Params(ctx).
 type Loader func(ctx context.Context, tx pgx.Tx, id uuid.UUID) (any, error)
+
+type paramsKey struct{}
+
+// WithParams attaches print parameters (such as a statement's "from", "to" and "side") for the
+// loader to read with Params.
+func WithParams(ctx context.Context, p map[string]string) context.Context {
+	if len(p) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, paramsKey{}, p)
+}
+
+// Params returns the print parameters of the request; empty when there are none.
+func Params(ctx context.Context) map[string]string {
+	p, _ := ctx.Value(paramsKey{}).(map[string]string)
+	if p == nil {
+		return map[string]string{}
+	}
+	return p
+}
 
 var loaders sync.Map // doc type → Loader
 
@@ -757,14 +783,16 @@ func LoaderFor(docType string) (Loader, bool) {
 func CompanyHeader(ctx context.Context, tx pgx.Tx, companyID, branchID uuid.UUID) (Header, error) {
 	var h Header
 	var color, legal, tax *string
+	who, _ := tenancy.From(ctx)
 	err := tx.QueryRow(ctx, `
 		SELECT name, legal_name, tax_id, base_currency, brand_color,
 		       coalesce(settings->>'address', ''), coalesce(settings->>'phone', ''), coalesce(settings->>'email', ''),
 		       coalesce(settings->>'website', ''), coalesce(settings->>'logo_url', ''),
-		       coalesce(settings->>'print_footer', ''), coalesce(settings->>'print_terms', ''), coalesce(settings->>'locale', '')
-		FROM core.companies WHERE id = $1`, companyID).
+		       coalesce(settings->>'print_footer', ''), coalesce(settings->>'print_terms', ''), coalesce(settings->>'locale', ''),
+		       coalesce((SELECT full_name FROM core.users WHERE id = $2), '')
+		FROM core.companies WHERE id = $1`, companyID, who.UserID).
 		Scan(&h.Company.Name, &legal, &tax, &h.Company.Currency, &color, &h.Company.Address, &h.Company.Phone, &h.Company.Email,
-			&h.Company.Website, &h.Company.LogoURL, &h.Company.Footer, &h.Company.Terms, &h.Locale)
+			&h.Company.Website, &h.Company.LogoURL, &h.Company.Footer, &h.Company.Terms, &h.Locale, &h.PrintedBy)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return h, apperr.NotFound("The company")
 	}

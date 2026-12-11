@@ -120,10 +120,10 @@ func TestHTTPEndpoints(t *testing.T) {
 
 	// printing by id goes through the registered loader
 	invoiceID := uuid.New()
-	if w := api.do("POST", "/print", map[string]any{"doc_type": DocCreditNote, "id": invoiceID}); w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "not_printable_yet") {
+	if w := api.do("POST", "/print", map[string]any{"doc_type": DocLabel, "id": invoiceID}); w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "not_printable_yet") {
 		t.Fatalf("no loader: %d %s", w.Code, w.Body)
 	}
-	RegisterLoader(DocSalesInvoice, func(ctx context.Context, tx pgx.Tx, id uuid.UUID) (any, error) {
+	swapLoader(t, DocSalesInvoice, func(ctx context.Context, tx pgx.Tx, id uuid.UUID) (any, error) {
 		doc := sampleDocument(DocSalesInvoice, "en")
 		doc.DocNo = "INV-" + id.String()[:8]
 		doc.Customer.Email = "rahim@example.com"
@@ -189,7 +189,7 @@ func TestHTTPPermissions(t *testing.T) {
 	if w := viewer.do("GET", "/print-templates", nil); w.Code != http.StatusOK {
 		t.Fatalf("list with view: %d", w.Code)
 	}
-	RegisterLoader(DocQuotation, func(context.Context, pgx.Tx, uuid.UUID) (any, error) { return sampleDocument(DocQuotation, "en"), nil })
+	swapLoader(t, DocQuotation, func(context.Context, pgx.Tx, uuid.UUID) (any, error) { return sampleDocument(DocQuotation, "en"), nil })
 	if w := viewer.do("POST", "/print", map[string]any{"doc_type": DocQuotation, "id": uuid.New()}); w.Code != http.StatusForbidden {
 		t.Fatalf("print without permission: %d", w.Code)
 	}

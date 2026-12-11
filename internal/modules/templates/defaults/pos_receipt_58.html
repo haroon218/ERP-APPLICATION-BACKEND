@@ -31,7 +31,7 @@
   {{#if change_due}}<div class="r-row"><span>{{t "change"}}</span><span class="num">{{money change_due}}</span></div>{{/if}}
   {{#if credit_amount}}
   <div class="r-row"><span>{{t "on_credit"}}</span><span class="num">{{money credit_amount}}</span></div>
-  <div class="r-row bold"><span>{{t "new_balance"}}</span><span class="num">{{money customer.balance_after}}</span></div>
+  <div class="r-row bold"><span>{{t "new_balance"}}</span><span class="num">{{#if vendor.name}}{{money vendor.balance_after}}{{else}}{{money customer.balance_after}}{{/if}}</span></div>
   {{/if}}
   <hr class="rule">
   {{> fiscal_qr}}

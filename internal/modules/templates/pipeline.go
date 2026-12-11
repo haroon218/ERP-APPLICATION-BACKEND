@@ -63,7 +63,7 @@ func builtinPartial(name string) (*Template, bool) {
 func isTradeDoc(docType string) bool {
 	switch docType {
 	case DocPOSReceipt, DocSalesInvoice, DocQuotation, DocSalesOrder, DocDeliveryNote, DocCreditNote,
-		DocPurchaseOrder, DocGRN, DocPurchaseReturn:
+		DocPurchaseOrder, DocGRN, DocPurchaseReturn, DocVendorBill:
 		return true
 	}
 	return false
@@ -126,7 +126,7 @@ var docLabelKeys = map[string]string{
 	DocPOSReceipt: "receipt", DocSalesInvoice: "tax_invoice", DocQuotation: "quotation", DocSalesOrder: "sales_order",
 	DocDeliveryNote: "delivery_note", DocCreditNote: "credit_note", DocPurchaseOrder: "purchase_order", DocGRN: "grn",
 	DocPurchaseReturn: "purchase_return", DocPayment: "payment_receipt", DocStatement: "statement", DocPayslip: "payslip",
-	DocPickList: "pick_list", DocLabel: "items",
+	DocPickList: "pick_list", DocLabel: "items", DocVendorBill: "vendor_bill",
 }
 
 func pageCSS(paper string) string {

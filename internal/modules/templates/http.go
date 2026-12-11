@@ -2,7 +2,6 @@ package templates
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"net/http"
 	"os"
@@ -316,6 +315,9 @@ type printRequest struct {
 	Output     string    `json:"output"` // html (default), pdf, escpos
 	Copies     int       `json:"copies"`
 	Reprint    bool      `json:"reprint"`
+	// Params go to the document's loader: a statement takes from and to (YYYY-MM-DD) and side
+	// (ar, ap or loan).
+	Params map[string]string `json:"params"`
 	// ESC/POS only.
 	Width      int    `json:"width"`
 	CodePage   string `json:"code_page"`
@@ -343,25 +345,6 @@ func loadData(ctx context.Context, tx pgx.Tx, docType string, id uuid.UUID, repr
 		m["copy"] = Label(fmt.Sprint(m["locale"]), "duplicate")
 	}
 	return v, m, nil
-}
-
-// asDocument reads a loader value as the trade document contract.
-func asDocument(v any) (Document, error) {
-	switch d := v.(type) {
-	case Document:
-		return d, nil
-	case *Document:
-		return *d, nil
-	}
-	var doc Document
-	b, err := json.Marshal(v)
-	if err == nil {
-		err = json.Unmarshal(b, &doc)
-	}
-	if err != nil {
-		return doc, apperr.Validation("bad_print_data", "The document data does not match the receipt contract: %s", err.Error())
-	}
-	return doc, nil
 }
 
 func branchOf(m map[string]any) uuid.UUID {
@@ -392,8 +375,8 @@ func (h *HTTP) print(w http.ResponseWriter, r *http.Request) {
 		httpx.Error(w, r, apperr.Validation("bad_output", "output must be html, pdf or escpos"))
 		return
 	}
-	if in.Output == "escpos" && !isTradeDoc(in.DocType) {
-		httpx.Error(w, r, apperr.Validation("bad_output", "ESC/POS printing is available for receipts and invoices; print %s as html or pdf", in.DocType))
+	if in.Output == "escpos" && !hasESCPOS(in.DocType) {
+		httpx.Error(w, r, apperr.Validation("bad_output", "ESC/POS printing is not available for %s; print it as html or pdf", in.DocType))
 		return
 	}
 	var (
@@ -401,7 +384,7 @@ func (h *HTTP) print(w http.ResponseWriter, r *http.Request) {
 		raw  any
 		data map[string]any
 	)
-	err := tenancy.WithTx(r.Context(), h.Svc.Pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := tenancy.WithTx(WithParams(r.Context(), in.Params), h.Svc.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if raw, data, err = loadData(ctx, tx, in.DocType, in.ID, in.Reprint); err != nil {
 			return err
@@ -423,11 +406,6 @@ func (h *HTTP) print(w http.ResponseWriter, r *http.Request) {
 	docNo, _ := data["doc_no"].(string)
 	switch in.Output {
 	case "escpos":
-		doc, err := asDocument(raw)
-		if err != nil {
-			httpx.Error(w, r, err)
-			return
-		}
 		cp, ok := CodePageByName(in.CodePage)
 		if !ok {
 			httpx.Error(w, r, apperr.Validation("bad_code_page", "code_page must be cp437, cp1252 or utf8"))
@@ -440,8 +418,12 @@ func (h *HTTP) print(w http.ResponseWriter, r *http.Request) {
 				width = Chars58mm
 			}
 		}
-		job := ReceiptESCPOS(doc, ESCPOSOptions{Width: clamp(width, 24, 64), CodePage: cp, OpenDrawer: in.OpenDrawer, Copies: in.Copies})
-		writeFile(w, "application/octet-stream", firstNonEmpty(docNo, "receipt")+".bin", job)
+		job, err := ESCPOSFor(in.DocType, raw, ESCPOSOptions{Width: clamp(width, 24, 64), CodePage: cp, OpenDrawer: in.OpenDrawer, Copies: in.Copies})
+		if err != nil {
+			httpx.Error(w, r, err)
+			return
+		}
+		writeFile(w, "application/octet-stream", firstNonEmpty(docNo, fmt.Sprint(nz(data["wave_no"])), "receipt")+".bin", job)
 	case "pdf":
 		body, err := h.PDF.RenderPDF(r.Context(), out.HTML, out.Paper)
 		if err != nil {
@@ -455,12 +437,13 @@ func (h *HTTP) print(w http.ResponseWriter, r *http.Request) {
 }
 
 type shareRequest struct {
-	DocType string    `json:"doc_type"`
-	ID      uuid.UUID `json:"id"`
-	Channel string    `json:"channel"` // whatsapp or email
-	To      string    `json:"to"`      // phone or comma-separated e-mail addresses; empty uses the party's
-	Paper   string    `json:"paper"`
-	Message string    `json:"message"`
+	DocType string            `json:"doc_type"`
+	ID      uuid.UUID         `json:"id"`
+	Channel string            `json:"channel"` // whatsapp or email
+	To      string            `json:"to"`      // phone or comma-separated e-mail addresses; empty uses the party's
+	Paper   string            `json:"paper"`
+	Message string            `json:"message"`
+	Params  map[string]string `json:"params"`
 }
 
 func partyOf(m map[string]any) map[string]any {
@@ -492,7 +475,7 @@ func (h *HTTP) share(w http.ResponseWriter, r *http.Request) {
 		out  Rendered
 		data map[string]any
 	)
-	err := tenancy.WithTx(r.Context(), h.Svc.Pool, func(ctx context.Context, tx pgx.Tx) error {
+	err := tenancy.WithTx(WithParams(r.Context(), in.Params), h.Svc.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
 		if _, data, err = loadData(ctx, tx, in.DocType, in.ID, false); err != nil {
 			return err
