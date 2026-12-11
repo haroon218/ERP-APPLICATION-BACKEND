@@ -5,6 +5,7 @@ package tenancy
 import (
 	"context"
 	"errors"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -48,13 +49,23 @@ type txKey struct{}
 
 // WithTx runs fn in one transaction with app.tenant_id, app.user_id and app.company_id set
 // locally, so pooled connections cannot leak a tenant. A nested call reuses the outer transaction.
-func WithTx(ctx context.Context, pool *pgxpool.Pool, fn func(ctx context.Context, tx pgx.Tx) error) error {
+func WithTx(ctx context.Context, pool *pgxpool.Pool, fn func(ctx context.Context, tx pgx.Tx) error) (err error) {
 	if tx, ok := ctx.Value(txKey{}).(pgx.Tx); ok {
 		return fn(ctx, tx)
 	}
 	id, ok := From(ctx)
 	if !ok || id.TenantID == uuid.Nil {
 		return ErrNoIdentity
+	}
+	if obs, ok := ctx.Value(observerKey{}).(PostingObserver); ok {
+		mark := &postingMark{}
+		ctx = context.WithValue(ctx, markKey{}, mark)
+		start := time.Now()
+		defer func() {
+			if mark.docType != "" {
+				obs.ObservePosting(mark.docType, time.Since(start), err)
+			}
+		}()
 	}
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -77,4 +88,35 @@ func nilToEmpty(id uuid.UUID) string {
 		return ""
 	}
 	return id.String()
+}
+
+// ---- posting metrics (ADR-0018 hand-written metrics) ----
+
+// PostingObserver receives the duration of each transaction that posted a document: from BEGIN to
+// COMMIT (or the failure), labelled with the type of the first document it posted.
+type PostingObserver interface {
+	ObservePosting(docType string, d time.Duration, err error)
+}
+
+type observerKey struct{}
+
+type markKey struct{}
+
+type postingMark struct{ docType string }
+
+// WithPostingObserver returns a context whose transactions report their posting time to obs. The
+// HTTP server and the job scheduler set it when metrics are on.
+func WithPostingObserver(ctx context.Context, obs PostingObserver) context.Context {
+	if obs == nil {
+		return ctx
+	}
+	return context.WithValue(ctx, observerKey{}, obs)
+}
+
+// MarkPosting records that the current transaction posts a document of docType (the shared posting
+// paths call it: the stock ledger and the general ledger). The first mark of a transaction wins.
+func MarkPosting(ctx context.Context, docType string) {
+	if m, ok := ctx.Value(markKey{}).(*postingMark); ok && m.docType == "" && docType != "" {
+		m.docType = docType
+	}
 }

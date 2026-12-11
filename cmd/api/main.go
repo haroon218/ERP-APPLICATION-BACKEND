@@ -19,6 +19,7 @@ import (
 	"github.com/erp/erp/internal/platform/events"
 	"github.com/erp/erp/internal/platform/httpx"
 	"github.com/erp/erp/internal/platform/metrics"
+	"github.com/erp/erp/internal/platform/ratelimit"
 	"github.com/erp/erp/internal/platform/storage"
 	"github.com/erp/erp/internal/wiring"
 )
@@ -58,9 +59,41 @@ func run(log *slog.Logger) error {
 	}
 	defer pool.Close()
 
-	c := cache.NewMemory(0)
-	bus := events.NewInProcess()
+	// Cache, rate-limit buckets and event bus: in-memory by default, Redis and NATS by config
+	// (ERP_CACHE, ERP_BUS; ADR-0030).
+	var c cache.Cache = cache.NewMemory(0)
+	var limiter ratelimit.Limiter = ratelimit.NewMemory()
+	if cfg.Cache == "redis" {
+		rc, err := cache.DialRedis(ctx, cfg.RedisURL)
+		if err != nil {
+			return err
+		}
+		defer rc.Close()
+		c, limiter = &cache.Redis{Client: rc, Log: log}, ratelimit.NewRedis(rc)
+	}
+	var bus events.Bus = events.NewInProcess()
+	if cfg.Bus == "nats" {
+		nb, err := events.DialNATS(ctx, cfg.NATSURL, &events.NATS{Stream: cfg.NATSStream, Log: log})
+		if err != nil {
+			return err
+		}
+		defer nb.Close()
+		bus = nb
+	}
 	wiring.Subscribe(bus, pool)
+	if nb, ok := bus.(*events.NATS); ok {
+		if err := nb.Start(ctx); err != nil {
+			return err
+		}
+	}
+	var limits *server.RateLimits
+	if cfg.RateLimits {
+		l := server.DefaultRateLimits()
+		l.Limiter = limiter
+		l.IP.Limit, l.User.Limit = cfg.RateIPPerMin, cfg.RateUserPerMin
+		l.IP.Burst, l.User.Burst = min(l.IP.Burst, cfg.RateIPPerMin), min(l.User.Burst, cfg.RateUserPerMin)
+		limits = &l
+	}
 	authSvc, err := auth.NewService(pool, cfg.JWTSecret, cfg.AccessTTL, cfg.RefreshTTL, c)
 	if err != nil {
 		return err
@@ -90,6 +123,7 @@ func run(log *slog.Logger) error {
 			TrustProxy: os.Getenv("ERP_TRUST_PROXY") == "true",
 			Files:      files, MaxUploadBytes: cfg.UploadMaxBytes,
 			Metrics: reg, MetricsPublic: cfg.MetricsAddr == "", MetricsToken: cfg.MetricsToken, MetricsLoopback: !cfg.Production(),
+			RateLimits: limits,
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       30 * time.Second,

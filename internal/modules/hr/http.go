@@ -162,7 +162,7 @@ func (s *Service) Routes() chi.Router {
 		return s.ListShifts(r.Context(), companyOf(r), after, limit)
 	}, func(x ShiftRow) string { return x.Code }))
 	// Holidays are reference data for any signed-in user of the company. ?from=&to= (YYYY-MM-DD).
-	r.Get("/holidays", page(100, 500, func(r *http.Request, cur idCursor, limit int) ([]Holiday, error) {
+	r.With(auth.Authenticated).Get("/holidays", page(100, 500, func(r *http.Request, cur idCursor, limit int) ([]Holiday, error) {
 		q := HolidayQuery{CompanyID: companyOf(r), AfterDate: cur.At, AfterID: cur.ID, Limit: limit}
 		var err error
 		if q.From, err = optionalDate(r, "from"); err != nil {
@@ -337,7 +337,7 @@ func (s *Service) Routes() chi.Router {
 
 	// Leave.
 	// Leave types are reference data for any signed-in user; ?include_inactive=true shows all.
-	r.Get("/leave/types", page(100, 500, func(r *http.Request, after string, limit int) ([]LeaveType, error) {
+	r.With(auth.Authenticated).Get("/leave/types", page(100, 500, func(r *http.Request, after string, limit int) ([]LeaveType, error) {
 		return s.ListLeaveTypes(r.Context(), companyOf(r), after, r.URL.Query().Get("include_inactive") == "true", limit)
 	}, func(x LeaveType) string { return x.Code }))
 	// Leave requests, newest first: ?status=&employee_id=&from=&to=. Without hr.leave_request.view
@@ -394,7 +394,7 @@ func (s *Service) Routes() chi.Router {
 	need(PermLeaveApprove).Post("/leave/requests/{id}/reject", withID(func(r *http.Request, id uuid.UUID) (any, error) {
 		return nil, s.DecideLeave(r.Context(), id, false)
 	}))
-	r.Post("/leave/requests/{id}/cancel", withID(func(r *http.Request, id uuid.UUID) (any, error) {
+	r.With(auth.Authenticated).Post("/leave/requests/{id}/cancel", withID(func(r *http.Request, id uuid.UUID) (any, error) {
 		return nil, s.CancelLeave(r.Context(), id)
 	}))
 	return r

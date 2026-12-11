@@ -8,6 +8,7 @@ package wiring
 import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/erp/erp/internal/modules/core"
 	"github.com/erp/erp/internal/modules/notify"
 	"github.com/erp/erp/internal/modules/wms"
 	"github.com/erp/erp/internal/platform/events"
@@ -16,5 +17,6 @@ import (
 // Subscribe registers every module's event consumers on the bus.
 func Subscribe(bus events.Bus, pool *pgxpool.Pool) {
 	wms.Subscribe(bus, pool)
-	notify.Subscribe(bus, pool) // notification rules (every event type)
+	notify.Subscribe(bus, pool)       // notification rules (every event type)
+	core.SubscribeWebhooks(bus, pool) // webhook deliveries (every event type)
 }

@@ -22,10 +22,21 @@ type Handlers struct {
 	// PlatformToken is the static bootstrap credential for platform endpoints (ERP_PLATFORM_TOKEN);
 	// empty disables it, leaving operator sign-in as the only way in.
 	PlatformToken string
+	// SensitiveByIP and SensitiveByUser throttle the endpoints that check a secret (sign-in, refresh,
+	// MFA codes, PINs): by client address before sign-in, by user after. Nil does nothing.
+	SensitiveByIP, SensitiveByUser func(http.Handler) http.Handler
+}
+
+func orPass(mw func(http.Handler) http.Handler) func(http.Handler) http.Handler {
+	if mw == nil {
+		return func(next http.Handler) http.Handler { return next }
+	}
+	return mw
 }
 
 // MountPublic registers the endpoints that need no access token.
 func (h *Handlers) MountPublic(r chi.Router) {
+	r = r.With(Public, orPass(h.SensitiveByIP))
 	r.Post("/auth/login", h.login)
 	r.Post("/auth/refresh", h.refresh)
 	r.Post("/auth/logout", h.logout)
@@ -34,8 +45,9 @@ func (h *Handlers) MountPublic(r chi.Router) {
 
 // MountAuthenticated registers the endpoints that need an access token.
 func (h *Handlers) MountAuthenticated(r chi.Router) {
+	r = r.With(Authenticated) // the caller's own account; API keys are refused
 	r.Get("/auth/me", h.me)
-	h.mountSecurity(r)
+	h.mountSecurity(r.With(orPass(h.SensitiveByUser)))
 }
 
 type loginRequest struct {

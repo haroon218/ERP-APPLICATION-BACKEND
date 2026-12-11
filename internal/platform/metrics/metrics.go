@@ -27,6 +27,16 @@ import (
 // DefaultBuckets are the upper bounds, in seconds, of the request latency histogram.
 var DefaultBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
 
+// PostingBuckets bound erp_posting_duration_seconds: a document post is one transaction (doc 19
+// budget: p95 under 300 ms for a 20-line invoice).
+var PostingBuckets = []float64{0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30}
+
+// JobBuckets bound erp_job_duration_seconds: background jobs run from milliseconds to an hour.
+var JobBuckets = []float64{0.05, 0.1, 0.5, 1, 5, 10, 30, 60, 300, 900, 3600}
+
+// pair is the two labels of the posting and job histograms.
+type pair struct{ a, b string }
+
 type httpKey struct {
 	method, route, status string
 }
@@ -45,6 +55,8 @@ type Registry struct {
 	mu         sync.Mutex
 	buckets    []float64
 	http       map[httpKey]*histogram
+	posting    map[pair]*histogram // doc_type, outcome
+	jobs       map[pair]*histogram // job, status
 	inFlight   int64
 	start      time.Time
 	collectors []namedCollector
@@ -58,7 +70,8 @@ type namedCollector struct {
 
 // New returns an empty registry with the default latency buckets.
 func New() *Registry {
-	return &Registry{buckets: DefaultBuckets, http: map[httpKey]*histogram{}, start: time.Now(), log: slog.Default()}
+	return &Registry{buckets: DefaultBuckets, http: map[httpKey]*histogram{}, posting: map[pair]*histogram{}, jobs: map[pair]*histogram{},
+		start: time.Now(), log: slog.Default()}
 }
 
 // SetLogger sets where collector failures are logged.
@@ -118,6 +131,82 @@ func (r *Registry) Observe(method, route string, status int, d time.Duration) {
 	}
 	h.sum += secs
 	h.count++
+}
+
+// ObservePosting records one posting transaction (tenancy.PostingObserver): its document type and
+// whether it committed ("ok") or failed ("error").
+func (r *Registry) ObservePosting(docType string, d time.Duration, err error) {
+	outcome := "ok"
+	if err != nil {
+		outcome = "error"
+	}
+	r.observePair(r.posting, PostingBuckets, pair{docType, outcome}, d)
+}
+
+// ObserveJob records one finished job run (jobs.Observer) with its status (succeeded, failed).
+func (r *Registry) ObserveJob(job, status string, d time.Duration) {
+	r.observePair(r.jobs, JobBuckets, pair{job, status}, d)
+}
+
+func (r *Registry) observePair(m map[pair]*histogram, buckets []float64, k pair, d time.Duration) {
+	secs := d.Seconds()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	h := m[k]
+	if h == nil {
+		if len(m) >= 1000 { // a runaway label value must not grow memory without bound
+			k = pair{"other", k.b}
+			if h = m[k]; h == nil {
+				h = &histogram{counts: make([]uint64, len(buckets))}
+				m[k] = h
+			}
+		} else {
+			h = &histogram{counts: make([]uint64, len(buckets))}
+			m[k] = h
+		}
+	}
+	for i, b := range buckets {
+		if secs <= b {
+			h.counts[i]++
+			break
+		}
+	}
+	h.sum += secs
+	h.count++
+}
+
+type pairSnap struct {
+	k pair
+	h histogram
+}
+
+func snapPairs(m map[pair]*histogram) []pairSnap {
+	out := make([]pairSnap, 0, len(m))
+	for k, h := range m {
+		out = append(out, pairSnap{k, histogram{counts: append([]uint64(nil), h.counts...), sum: h.sum, count: h.count}})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].k.a != out[j].k.a {
+			return out[i].k.a < out[j].k.a
+		}
+		return out[i].k.b < out[j].k.b
+	})
+	return out
+}
+
+// writeHistogram writes one histogram family with two labels.
+func writeHistogram(w *Writer, name, help, la, lb string, buckets []float64, snaps []pairSnap) {
+	w.Family(name, "histogram", help)
+	for _, s := range snaps {
+		var cum uint64
+		for i, b := range buckets {
+			cum += s.h.counts[i]
+			w.Sample(name+"_bucket", float64(cum), la, s.k.a, lb, s.k.b, "le", formatFloat(b))
+		}
+		w.Sample(name+"_bucket", float64(s.h.count), la, s.k.a, lb, s.k.b, "le", "+Inf")
+		w.Sample(name+"_sum", s.h.sum, la, s.k.a, lb, s.k.b)
+		w.Sample(name+"_count", float64(s.h.count), la, s.k.a, lb, s.k.b)
+	}
 }
 
 // Writer writes metric families in the text format.
@@ -212,6 +301,7 @@ func (r *Registry) WriteTo(ctx context.Context, out io.Writer) error {
 		snaps[i] = snap{k, histogram{counts: append([]uint64(nil), h.counts...), sum: h.sum, count: h.count}}
 	}
 	inFlight := r.inFlight
+	posting, jobRuns := snapPairs(r.posting), snapPairs(r.jobs)
 	collectors := append([]namedCollector(nil), r.collectors...)
 	buckets := r.buckets
 	r.mu.Unlock()
@@ -232,6 +322,9 @@ func (r *Registry) WriteTo(ctx context.Context, out io.Writer) error {
 		w.Sample("erp_http_request_duration_seconds_count", float64(s.h.count), "method", s.k.method, "route", s.k.route, "status", s.k.status)
 	}
 	w.Gauge("erp_http_requests_in_flight", "HTTP requests being served now.", float64(inFlight))
+	writeHistogram(w, "erp_posting_duration_seconds", "Document posting transactions (BEGIN to COMMIT) by document type and outcome.",
+		"doc_type", "outcome", PostingBuckets, posting)
+	writeHistogram(w, "erp_job_duration_seconds", "Background job runs by job and status.", "job", "status", JobBuckets, jobRuns)
 
 	w.Gauge("erp_process_uptime_seconds", "Seconds since the process started.", time.Since(r.start).Seconds())
 	w.Gauge("erp_go_goroutines", "Goroutines that currently exist.", float64(runtime.NumGoroutine()))

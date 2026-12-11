@@ -32,6 +32,8 @@ type RequestInfo struct {
 	IP        string
 	UserAgent string
 	RequestID string
+	// APIKeyID is the API key the request authenticated with (uuid.Nil for a user session).
+	APIKeyID uuid.UUID
 }
 
 type infoKey struct{}
@@ -62,10 +64,10 @@ func Write(ctx context.Context, tx pgx.Tx, entity string, entityID uuid.UUID, ac
 		return err
 	}
 	_, err = tx.Exec(ctx, `
-		INSERT INTO audit.audit_log (id, tenant_id, company_id, user_id, entity, entity_id, action, before, after, ip, user_agent, request_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+		INSERT INTO audit.audit_log (id, tenant_id, company_id, user_id, entity, entity_id, action, before, after, ip, user_agent, request_id, api_key_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
 		ids.New(), id.TenantID, nullUUID(id.CompanyID), nullUUID(id.UserID), entity, nullUUID(entityID), action,
-		b, a, nullStr(info.IP), nullStr(info.UserAgent), nullStr(info.RequestID))
+		b, a, nullStr(info.IP), nullStr(info.UserAgent), nullStr(info.RequestID), nullUUID(info.APIKeyID))
 	return err
 }
 
@@ -104,6 +106,7 @@ type Entry struct {
 	IP         *string         `json:"ip,omitempty"`
 	UserAgent  *string         `json:"user_agent,omitempty"`
 	RequestID  *string         `json:"request_id,omitempty"`
+	APIKeyID   *uuid.UUID      `json:"api_key_id,omitempty"`
 }
 
 // Filter narrows a List call. Zero values mean "any".
@@ -126,7 +129,7 @@ func List(ctx context.Context, tx pgx.Tx, f Filter) ([]Entry, error) {
 		f.Limit = 50
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT id, occurred_at, company_id, user_id, entity, entity_id, action, before, after, ip, user_agent, request_id
+		SELECT id, occurred_at, company_id, user_id, entity, entity_id, action, before, after, ip, user_agent, request_id, api_key_id
 		FROM audit.audit_log
 		WHERE ($1 = '' OR entity = $1)
 		  AND ($2::uuid IS NULL OR entity_id = $2)
@@ -148,7 +151,7 @@ func List(ctx context.Context, tx pgx.Tx, f Filter) ([]Entry, error) {
 		var e Entry
 		var before, after []byte
 		if err := rows.Scan(&e.ID, &e.OccurredAt, &e.CompanyID, &e.UserID, &e.Entity, &e.EntityID, &e.Action,
-			&before, &after, &e.IP, &e.UserAgent, &e.RequestID); err != nil {
+			&before, &after, &e.IP, &e.UserAgent, &e.RequestID, &e.APIKeyID); err != nil {
 			return nil, err
 		}
 		e.Before, e.After = before, after

@@ -41,6 +41,22 @@ type Config struct {
 	// "Authorization: Bearer <token>". Without it the public /metrics answers only loopback callers
 	// outside production, and nobody in production.
 	MetricsToken string
+
+	// Cache (ERP_CACHE): "memory" (default, one instance) or "redis" (ERP_REDIS_URL), which also
+	// holds the rate-limit buckets so every instance shares them (ADR-0030).
+	Cache    string
+	RedisURL string
+	// Bus (ERP_BUS): "inprocess" (default) or "nats": NATS JetStream at ERP_NATS_URL, stream
+	// ERP_NATS_STREAM (default ERP_EVENTS).
+	Bus        string
+	NATSURL    string
+	NATSStream string
+	// Rate limits (docs/16 §9). ERP_RATE_LIMITS=off turns them off. ERP_RATE_LIMIT_IP and
+	// ERP_RATE_LIMIT_USER are requests a minute per client address and per signed-in user (API
+	// keys have their own limit, set per key).
+	RateLimits     bool
+	RateIPPerMin   int
+	RateUserPerMin int
 }
 
 // Embedded reports whether the process should start its own PostgreSQL.
@@ -71,6 +87,29 @@ func Load() (Config, error) {
 		MetricsEnabled: p.boolean("ERP_METRICS", true),
 		MetricsAddr:    os.Getenv("ERP_METRICS_ADDR"),
 		MetricsToken:   os.Getenv("ERP_METRICS_TOKEN"),
+		Cache:          env("ERP_CACHE", "memory"),
+		RedisURL:       os.Getenv("ERP_REDIS_URL"),
+		Bus:            env("ERP_BUS", "inprocess"),
+		NATSURL:        os.Getenv("ERP_NATS_URL"),
+		NATSStream:     env("ERP_NATS_STREAM", "ERP_EVENTS"),
+		RateLimits:     p.boolean("ERP_RATE_LIMITS", true),
+		RateIPPerMin:   p.integer("ERP_RATE_LIMIT_IP", 1200),
+		RateUserPerMin: p.integer("ERP_RATE_LIMIT_USER", 600),
+	}
+	switch {
+	case c.Cache != "memory" && c.Cache != "redis":
+		errs = append(errs, fmt.Errorf("ERP_CACHE must be memory or redis, got %q", c.Cache))
+	case c.Cache == "redis" && c.RedisURL == "":
+		errs = append(errs, errors.New("ERP_REDIS_URL is required when ERP_CACHE=redis"))
+	}
+	switch {
+	case c.Bus != "inprocess" && c.Bus != "nats":
+		errs = append(errs, fmt.Errorf("ERP_BUS must be inprocess or nats, got %q", c.Bus))
+	case c.Bus == "nats" && c.NATSURL == "":
+		errs = append(errs, errors.New("ERP_NATS_URL is required when ERP_BUS=nats"))
+	}
+	if c.RateIPPerMin < 1 || c.RateUserPerMin < 1 {
+		errs = append(errs, errors.New("ERP_RATE_LIMIT_IP and ERP_RATE_LIMIT_USER must be at least 1 a minute"))
 	}
 	port := p.integer("ERP_EMBEDDED_PORT", 54330)
 	if port < 1 || port > 65535 {

@@ -52,7 +52,7 @@ func (s *Service) Routes() chi.Router {
 	r.With(auth.Require(PermExec)).Get("/dashboards/owner", s.handleDashboard)
 	s.mountRoleDashboards(r, "/dashboards")
 	r.With(auth.Require(PermInventory)).Get("/items/{id}/story", s.handleItemStory)
-	r.Get("/catalog", func(w http.ResponseWriter, r *http.Request) { httpx.JSON(w, http.StatusOK, Catalog(r.Context())) })
+	r.With(auth.Authenticated).Get("/catalog", func(w http.ResponseWriter, r *http.Request) { httpx.JSON(w, http.StatusOK, Catalog(r.Context())) })
 
 	list := func(path, id string) {
 		r.With(auth.Require(catalog[id].Permission)).Get(path, s.listHandler(func(*http.Request) string { return id }))
@@ -86,7 +86,7 @@ func (s *Service) Routes() chi.Router {
 	r.With(auth.Require(PermSchedule)).Get("/runs/{id}/output", s.handleRunOutput)
 
 	// Saved views and consolidated (multi-company) reports.
-	s.mountViews(r)
+	s.mountViews(r.With(auth.Authenticated)) // saved views are the caller's own
 	s.mountConsolidated(r)
 
 	// One report's definition (filters, groupings, drill-down, checks). Static paths above win.

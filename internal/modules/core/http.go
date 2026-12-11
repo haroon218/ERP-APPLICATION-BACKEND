@@ -23,6 +23,8 @@ type HTTP struct {
 	Svc *Service
 	// PlatformToken guards POST /platform/tenants. Empty disables the endpoint.
 	PlatformToken string
+	// SensitiveByUser throttles password resets (nil: no limit).
+	SensitiveByUser func(http.Handler) http.Handler
 }
 
 // NewHTTP wires the core module for HTTP.
@@ -57,7 +59,7 @@ func (h *HTTP) Mount(r chi.Router, _ httpx.Deps) {
 	r.With(auth.Require(PermRoleView)).Get("/permissions", h.listPermissions)
 
 	r.Route("/companies", func(r chi.Router) {
-		r.Get("/", h.listCompanies) // filtered to the caller's companies; no permission needed (company switcher)
+		r.With(auth.Authenticated).Get("/", h.listCompanies) // filtered to the caller's companies (company switcher)
 		r.With(auth.Require(PermCompanyCreate)).Post("/", h.createCompany)
 		r.With(auth.Require(PermCompanyView)).Get("/{id}", h.getCompany)
 		r.With(auth.Require(PermCompanyEdit)).Put("/{id}", h.updateCompany)
@@ -84,7 +86,7 @@ func (h *HTTP) Mount(r chi.Router, _ httpx.Deps) {
 		r.With(auth.Require(PermUserCreate)).Post("/", h.createUser)
 		r.With(auth.Require(PermUserView)).Get("/{id}", h.getUser)
 		r.With(auth.Require(PermUserEdit)).Put("/{id}", h.updateUser)
-		r.With(auth.Require(PermUserResetPassword)).Post("/{id}/reset-password", h.resetPassword)
+		r.With(auth.Require(PermUserResetPassword), h.sensitive).Post("/{id}/reset-password", h.resetPassword)
 		r.With(auth.Require(PermUserView)).Get("/{id}/roles", h.listUserRoles)
 		r.With(auth.Require(PermUserEdit)).Post("/{id}/roles", h.assignRole)
 		r.With(auth.Require(PermUserEdit)).Delete("/{id}/roles/{assignmentId}", h.removeRole)
@@ -98,7 +100,9 @@ func (h *HTTP) Mount(r chi.Router, _ httpx.Deps) {
 	r.With(auth.RequireCompany, auth.Require(PermJobRunView)).Get("/core/job-runs", h.listJobRuns)
 
 	h.mountAttachments(r)
-	r.Get("/industry-templates", h.listIndustryTemplates) // for the onboarding wizard and the company form
+	h.mountAPIKeys(r)
+	h.mountWebhooks(r)
+	r.With(auth.Authenticated).Get("/industry-templates", h.listIndustryTemplates) // onboarding wizard and company form
 
 	r.Route("/roles", func(r chi.Router) {
 		r.With(auth.Require(PermRoleView)).Get("/", h.listRoles)
@@ -599,4 +603,12 @@ func (h *HTTP) listAudit(w http.ResponseWriter, r *http.Request) {
 		page.NextCursor = httpx.EncodeCursor(auditCursor{At: last.OccurredAt, ID: last.ID})
 	}
 	httpx.JSON(w, http.StatusOK, page)
+}
+
+// sensitive applies SensitiveByUser when it is set.
+func (h *HTTP) sensitive(next http.Handler) http.Handler {
+	if h.SensitiveByUser == nil {
+		return next
+	}
+	return h.SensitiveByUser(next)
 }

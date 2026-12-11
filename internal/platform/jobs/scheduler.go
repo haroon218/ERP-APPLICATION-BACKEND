@@ -38,11 +38,19 @@ type Scheduler struct {
 	Retention time.Duration
 	// Worker names this process in the runs it records (default host:pid).
 	Worker string
+	// Observer, when set, gets the duration of every run (metrics.Registry: erp_job_duration_seconds).
+	// When it is also a tenancy.PostingObserver, documents posted by jobs are measured as well.
+	Observer JobObserver
 
 	mu   sync.Mutex
 	jobs []Job
 	next map[unitKey]time.Time // earliest time a job can be due again for a target, as last seen
 	locs map[string]*time.Location
+}
+
+// JobObserver receives the duration and status of each run.
+type JobObserver interface {
+	ObserveJob(job, status string, d time.Duration)
 }
 
 // New returns a scheduler with no jobs.
@@ -318,11 +326,18 @@ func (s *Scheduler) runUnit(ctx context.Context, u unit, now time.Time) outcome 
 
 	r := Run{Job: u.job.Name, TenantID: u.tenant, CompanyID: u.company, Now: now.In(u.loc), Slot: c.slot.In(u.loc), Location: u.loc, Pool: s.Pool}
 	began := time.Now()
-	rows, runErr := s.execute(ctx, u, r, log)
+	ectx := ctx
+	if po, ok := s.Observer.(tenancy.PostingObserver); ok {
+		ectx = tenancy.WithPostingObserver(ctx, po)
+	}
+	rows, runErr := s.execute(ectx, u, r, log)
 	status, errText := StatusSucceeded, ""
 	if runErr != nil {
 		status, errText = StatusFailed, truncate(runErr.Error(), 2000)
 		rows = 0
+	}
+	if s.Observer != nil {
+		s.Observer.ObserveJob(u.job.Name, status, time.Since(began))
 	}
 	// Record the end even when the worker is shutting down: the lock is still held, so no other
 	// worker can have started the job meanwhile.

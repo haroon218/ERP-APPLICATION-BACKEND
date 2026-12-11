@@ -136,21 +136,22 @@ func (h *Handlers) mountSecurity(r chi.Router) {
 
 // MountPlatform registers operator sign-in and operator management under /platform.
 func (h *Handlers) MountPlatform(r chi.Router) {
-	r.Post("/platform/auth/login", decodeThen(func(w http.ResponseWriter, r *http.Request, in PlatformLoginRequest) {
+	pub := r.With(Public, orPass(h.SensitiveByIP))
+	pub.Post("/platform/auth/login", decodeThen(func(w http.ResponseWriter, r *http.Request, in PlatformLoginRequest) {
 		if h.limited(w, r, "platform") || h.limited(w, r, "platform-acct:"+in.Email) {
 			return
 		}
 		res, err := h.Svc.PlatformLogin(r.Context(), in.Email, in.Password)
 		reply(w, r, http.StatusOK, res, err)
 	}))
-	r.Post("/platform/auth/mfa/setup", decodeThen(func(w http.ResponseWriter, r *http.Request, in MFATokenRequest) {
+	pub.Post("/platform/auth/mfa/setup", decodeThen(func(w http.ResponseWriter, r *http.Request, in MFATokenRequest) {
 		if h.limited(w, r, "platform-mfa") {
 			return
 		}
 		e, err := h.Svc.PlatformSetup(r.Context(), in.MFAToken)
 		reply(w, r, http.StatusOK, e, err)
 	}))
-	r.Post("/platform/auth/mfa/verify", decodeThen(func(w http.ResponseWriter, r *http.Request, in MFAVerifyRequest) {
+	pub.Post("/platform/auth/mfa/verify", decodeThen(func(w http.ResponseWriter, r *http.Request, in MFAVerifyRequest) {
 		if h.limited(w, r, "platform-mfa") {
 			return
 		}

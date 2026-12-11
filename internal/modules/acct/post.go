@@ -97,6 +97,7 @@ func Post(ctx context.Context, tx pgx.Tx, j Journal) (uuid.UUID, error) {
 	if len(lines) < 2 {
 		return uuid.Nil, apperr.Validation("journal_too_short", "a journal needs at least two lines")
 	}
+	tenancy.MarkPosting(ctx, j.SourceType) // posting duration metric (erp_posting_duration_seconds)
 	if err := checkPeriodOpen(ctx, tx, j.CompanyID, j.Date); err != nil {
 		return uuid.Nil, err
 	}

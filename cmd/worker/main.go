@@ -12,11 +12,17 @@
 //	ERP_JOBS_INTERVAL     how often the scheduler looks for due jobs (default 30s)
 //	ERP_JOBS_CONCURRENCY  how many job runs go at once (default 4)
 //	ERP_JOBS              "off" runs only the outbox dispatcher
+//	ERP_WORKER_METRICS_ADDR  serves the job and posting duration histograms (/metrics) on this
+//	                         internal address, e.g. 127.0.0.1:9091 (off when empty or ERP_METRICS=off)
+//
+// ERP_BUS=nats delivers events through NATS JetStream instead of in process (ADR-0030).
 package main
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/signal"
 	"strconv"
@@ -24,13 +30,16 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/erp/erp/internal/modules/core"
 	"github.com/erp/erp/internal/modules/notify"
+	"github.com/erp/erp/internal/platform/auth"
 	"github.com/erp/erp/internal/platform/config"
 	"github.com/erp/erp/internal/platform/db"
 	"github.com/erp/erp/internal/platform/events"
 	"github.com/erp/erp/internal/platform/jobs"
 	"github.com/erp/erp/internal/platform/jobs/registry"
 	"github.com/erp/erp/internal/platform/mailer"
+	"github.com/erp/erp/internal/platform/metrics"
 	"github.com/erp/erp/internal/wiring"
 )
 
@@ -71,10 +80,32 @@ func run(log *slog.Logger) error {
 	}
 	defer pool.Close()
 
-	bus := events.NewInProcess()
+	var bus events.Bus = events.NewInProcess()
+	if cfg.Bus == "nats" {
+		nb, err := events.DialNATS(ctx, cfg.NATSURL, &events.NATS{Stream: cfg.NATSStream, Log: log})
+		if err != nil {
+			return err
+		}
+		defer nb.Close()
+		bus = nb
+	}
 	wiring.Subscribe(bus, pool)
 	for _, sub := range subscribers {
 		sub(bus)
+	}
+	if nb, ok := bus.(*events.NATS); ok {
+		if err := nb.Start(ctx); err != nil {
+			return err
+		}
+	}
+
+	var reg *metrics.Registry
+	if cfg.MetricsEnabled {
+		reg = metrics.Standard(pool, log)
+	}
+	keys, err := auth.KeyringFromEnv(cfg.JWTSecret)
+	if err != nil {
+		return err
 	}
 
 	var sched *jobs.Scheduler
@@ -82,7 +113,11 @@ func run(log *slog.Logger) error {
 	if os.Getenv("ERP_JOBS") != "off" {
 		sched = jobs.New(pool, log)
 		sched.Concurrency = envInt("ERP_JOBS_CONCURRENCY", 4)
-		if err := sched.Register(append(registry.Standard(pool), notify.MailJob(pool, mailer.FromEnv(log)))...); err != nil {
+		if reg != nil {
+			sched.Observer = reg
+		}
+		webhooks := core.WebhookJob(&core.WebhookSender{Pool: pool, Keys: keys, Log: log})
+		if err := sched.Register(append(registry.Standard(pool), notify.MailJob(pool, mailer.FromEnv(log)), webhooks)...); err != nil {
 			return err
 		}
 	}
@@ -100,6 +135,20 @@ func run(log *slog.Logger) error {
 		go func() {
 			defer wg.Done()
 			sched.Run(ctx, jobsInterval)
+		}()
+	}
+	if addr := os.Getenv("ERP_WORKER_METRICS_ADDR"); reg != nil && addr != "" {
+		msrv := &http.Server{Addr: addr, Handler: reg.InternalHandler(), ReadHeaderTimeout: 5 * time.Second}
+		go func() {
+			log.Info("worker metrics listening", "addr", addr)
+			if err := msrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Error("worker metrics listener failed", "error", err)
+			}
+		}()
+		defer func() {
+			sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = msrv.Shutdown(sctx)
 		}()
 	}
 	wg.Wait()
