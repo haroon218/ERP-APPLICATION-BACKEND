@@ -23,6 +23,7 @@ import (
 // The core module (companies, users, roles, audit) is wired in server.go because it also needs the
 // auth service and the platform token.
 var businessModules = []httpx.Module{
+	acct.Mount,
 	inventory.Mount,
 	parties.Mount,
 	purchase.Mount,

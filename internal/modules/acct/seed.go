@@ -49,6 +49,12 @@ const (
 	RoleProvidentPayable   = "provident_fund_payable"
 	RoleStaffAdvances      = "staff_advances"
 	RoleEmployerContribExp = "employer_contribution_expense"
+	RoleWIP                = "wip"
+	RolePurchaseVariance   = "purchase_price_variance"
+	RoleProductionVariance = "production_variance"
+	// RoleOverheadAbsorbed is credited with machine and overhead costs that routings charge to work
+	// orders. It sits in COGS with a credit balance, so absorbed overhead offsets the real expenses.
+	RoleOverheadAbsorbed = "overhead_absorbed"
 )
 
 type seedAccount struct {
@@ -67,7 +73,7 @@ var defaultChart = []seedAccount{
 	{"1320", "Vendor Advances", "asset", "other", RoleVendorAdvances, false},
 	{"1330", "Staff Advances", "asset", "other", RoleStaffAdvances, false},
 	{"1400", "Inventory", "asset", "inventory", RoleInventory, false},
-	{"1410", "Work in Progress", "asset", "inventory", "wip", false},
+	{"1410", "Work in Progress", "asset", "inventory", RoleWIP, false},
 	{"1450", "Input Tax Receivable", "asset", "other", "tax_receivable", false},
 	{"1500", "Fixed Assets", "asset", "fixed", "fixed_assets", false},
 	{"1510", "Accumulated Depreciation", "asset", "fixed", "accum_depreciation", false},
@@ -94,8 +100,9 @@ var defaultChart = []seedAccount{
 	{"4210", "Inventory Gain", "income", "other_income", RoleInventoryGain, false},
 	{"4300", "Exchange Gain", "income", "other_income", "fx_gain", false},
 	{"5100", "Cost of Goods Sold", "expense", "cogs", RoleCOGS, false},
-	{"5110", "Purchase Price Variance", "expense", "cogs", "purchase_price_variance", false},
-	{"5120", "Production Variance", "expense", "cogs", "production_variance", false},
+	{"5110", "Purchase Price Variance", "expense", "cogs", RolePurchaseVariance, false},
+	{"5120", "Production Variance", "expense", "cogs", RoleProductionVariance, false},
+	{"5130", "Overhead Absorbed", "expense", "cogs", RoleOverheadAbsorbed, false},
 	{"5200", "Loss – Damage", "expense", "inventory_loss", RoleLossDamage, false},
 	{"5210", "Loss – Expiry", "expense", "inventory_loss", RoleLossExpiry, false},
 	{"5220", "Loss – Waste", "expense", "inventory_loss", RoleLossWaste, false},

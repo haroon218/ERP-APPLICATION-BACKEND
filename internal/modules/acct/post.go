@@ -3,8 +3,10 @@
 package acct
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"sort"
 	"time"
 
 	"github.com/google/uuid"
@@ -95,6 +97,9 @@ func Post(ctx context.Context, tx pgx.Tx, j Journal) (uuid.UUID, error) {
 	if len(lines) < 2 {
 		return uuid.Nil, apperr.Validation("journal_too_short", "a journal needs at least two lines")
 	}
+	if err := checkPeriodOpen(ctx, tx, j.CompanyID, j.Date); err != nil {
+		return uuid.Nil, err
+	}
 	res, err := newResolver(ctx, tx, j.CompanyID)
 	if err != nil {
 		return uuid.Nil, err
@@ -114,30 +119,101 @@ func Post(ctx context.Context, tx pgx.Tx, j Journal) (uuid.UUID, error) {
 		journalID, id.TenantID, j.CompanyID, docNo, j.Date, kind, j.SourceType, j.SourceID, j.Memo, nullUUID(j.Reverses), nullUUID(id.UserID)); err != nil {
 		return uuid.Nil, fmt.Errorf("acct: insert journal: %w", err)
 	}
-	periodStart := time.Date(j.Date.Year(), j.Date.Month(), 1, 0, 0, 0, 0, time.UTC)
-	for i, l := range lines {
-		accountID, err := res.resolve(l)
-		if err != nil {
-			return uuid.Nil, err
-		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO acct.journal_lines (id, tenant_id, company_id, journal_id, doc_date, line_no, account_id, debit, credit, party_id, item_id, memo)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-			ids.New(), id.TenantID, j.CompanyID, journalID, j.Date, i+1, accountID, l.Debit, l.Credit, nullUUID(l.PartyID), nullUUID(l.ItemID), nullStr(l.Memo)); err != nil {
-			return uuid.Nil, fmt.Errorf("acct: insert journal line: %w", err)
-		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO acct.gl_period_balances (tenant_id, company_id, account_id, period_start, debit, credit)
-			VALUES ($1, $2, $3, $4, $5, $6)
-			ON CONFLICT (tenant_id, company_id, account_id, period_start, branch_id)
-			DO UPDATE SET debit = acct.gl_period_balances.debit + EXCLUDED.debit,
-			              credit = acct.gl_period_balances.credit + EXCLUDED.credit`,
-			id.TenantID, j.CompanyID, accountID, periodStart, l.Debit, l.Credit); err != nil {
-			return uuid.Nil, fmt.Errorf("acct: period balance: %w", err)
-		}
+	if err := insertLines(ctx, tx, id.TenantID, j, journalID, lines, res); err != nil {
+		return uuid.Nil, err
 	}
 	return journalID, nil
 }
+
+// insertLines writes all lines of a journal in one statement and adds them to the period balances
+// in a second one, so a 5,000-line payroll journal costs two round trips instead of 10,000.
+// Accounts are resolved before anything is written, in line order, so the first bad line is the one
+// reported. line_no is the line's position in lines, starting at 1.
+func insertLines(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, j Journal, journalID uuid.UUID, lines []Line, res *resolver) error {
+	n := len(lines)
+	var (
+		lineIDs  = make([]uuid.UUID, n)
+		accounts = make([]uuid.UUID, n)
+		debits   = make([]string, n)
+		credits  = make([]string, n)
+		parties  = make([]*uuid.UUID, n)
+		items    = make([]*uuid.UUID, n)
+		memos    = make([]*string, n)
+		totals   = map[uuid.UUID]*[2]dec.Decimal{}
+	)
+	for i, l := range lines {
+		accountID, err := res.resolve(l)
+		if err != nil {
+			return err
+		}
+		lineIDs[i], accounts[i] = ids.New(), accountID
+		debits[i], credits[i] = l.Debit.String(), l.Credit.String()
+		parties[i], items[i], memos[i] = nullUUID(l.PartyID), nullUUID(l.ItemID), nullStr(l.Memo)
+		t := totals[accountID]
+		if t == nil {
+			t = &[2]dec.Decimal{dec.Zero, dec.Zero}
+			totals[accountID] = t
+		}
+		t[0], t[1] = t[0].Add(l.Debit), t[1].Add(l.Credit)
+	}
+	if _, err := tx.Exec(ctx, insertLinesSQL,
+		tenantID, j.CompanyID, journalID, j.Date, lineIDs, accounts, debits, credits, parties, items, memos); err != nil {
+		return fmt.Errorf("acct: insert journal lines: %w", err)
+	}
+
+	// One row per account: ON CONFLICT DO UPDATE may not touch the same row twice in a statement.
+	// Accounts go in id order so concurrent postings lock balance rows in the same order.
+	accIDs := make([]uuid.UUID, 0, len(totals))
+	for acc := range totals {
+		accIDs = append(accIDs, acc)
+	}
+	sort.Slice(accIDs, func(a, b int) bool { return bytes.Compare(accIDs[a][:], accIDs[b][:]) < 0 })
+	sumDr, sumCr := make([]string, len(accIDs)), make([]string, len(accIDs))
+	for i, acc := range accIDs {
+		sumDr[i], sumCr[i] = totals[acc][0].String(), totals[acc][1].String()
+	}
+	periodStart := time.Date(j.Date.Year(), j.Date.Month(), 1, 0, 0, 0, 0, time.UTC)
+	if _, err := tx.Exec(ctx, upsertPeriodSQL, tenantID, j.CompanyID, periodStart, accIDs, sumDr, sumCr); err != nil {
+		return fmt.Errorf("acct: period balance: %w", err)
+	}
+	return nil
+}
+
+// checkPeriodOpen refuses a date inside a closed fiscal period with a clear error before anything is
+// written. The journal line guard (core.assert_period_open) enforces the same rule in the database.
+func checkPeriodOpen(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, date time.Time) error {
+	var closed bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM core.fiscal_periods
+		               WHERE company_id = $1 AND $2::date BETWEEN start_date AND end_date AND status = 'closed')`,
+		companyID, date).Scan(&closed); err != nil {
+		return fmt.Errorf("acct: period check: %w", err)
+	}
+	if closed {
+		return apperr.Validation("period_closed", "the accounting period containing %s is closed", date.Format("2006-01-02"))
+	}
+	return nil
+}
+
+// insertLinesSQL writes every line of a journal in one statement; line_no is the array position.
+// Row triggers (the line guard) still fire for every row of an INSERT … SELECT. COPY is not an
+// option: PostgreSQL refuses COPY FROM on a table with row-level security.
+const insertLinesSQL = `
+	INSERT INTO acct.journal_lines (id, tenant_id, company_id, journal_id, doc_date, line_no, account_id, debit, credit, party_id, item_id, memo)
+	SELECT l.id, $1, $2, $3, $4, l.n, l.account_id, l.debit, l.credit, l.party_id, l.item_id, l.memo
+	FROM unnest($5::uuid[], $6::uuid[], $7::numeric[], $8::numeric[], $9::uuid[], $10::uuid[], $11::text[])
+	     WITH ORDINALITY AS l(id, account_id, debit, credit, party_id, item_id, memo, n)
+	ORDER BY l.n`
+
+// upsertPeriodSQL adds one row per account to the month's period balances.
+const upsertPeriodSQL = `
+	INSERT INTO acct.gl_period_balances (tenant_id, company_id, account_id, period_start, debit, credit)
+	SELECT $1, $2, b.account_id, $3, b.debit, b.credit
+	FROM unnest($4::uuid[], $5::numeric[], $6::numeric[]) WITH ORDINALITY AS b(account_id, debit, credit, n)
+	ORDER BY b.n
+	ON CONFLICT (tenant_id, company_id, account_id, period_start, branch_id)
+	DO UPDATE SET debit = acct.gl_period_balances.debit + EXCLUDED.debit,
+	              credit = acct.gl_period_balances.credit + EXCLUDED.credit`
 
 // resolver maps roles and codes to account ids for one company.
 type resolver struct {

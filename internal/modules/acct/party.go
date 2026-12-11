@@ -170,6 +170,9 @@ type PaymentInput struct {
 	Direction string
 	PartyID   uuid.UUID
 	Method    string // cash, bank, card, cheque, wallet
+	// AccountID optionally names the cash, bank or wallet account that receives or pays the money.
+	// When empty the account mapped to the method's role is used (cash → Cash in Hand, and so on).
+	AccountID uuid.UUID
 	Amount    dec.Decimal
 	// Purpose is settlement (default) or loan_repayment.
 	Purpose   string
@@ -245,8 +248,13 @@ func PostPayment(ctx context.Context, tx pgx.Tx, in PaymentInput) (PaymentResult
 	if err != nil {
 		return out, err
 	}
-	moneyAccount, err := AccountForRole(ctx, tx, in.CompanyID, moneyRole)
-	if err != nil {
+	var moneyAccount uuid.UUID
+	if in.AccountID != uuid.Nil {
+		if err := checkMoneyAccount(ctx, tx, in.CompanyID, in.AccountID); err != nil {
+			return out, err
+		}
+		moneyAccount = in.AccountID
+	} else if moneyAccount, err = AccountForRole(ctx, tx, in.CompanyID, moneyRole); err != nil {
 		return out, err
 	}
 
@@ -312,14 +320,11 @@ func PostPayment(ctx context.Context, tx pgx.Tx, in PaymentInput) (PaymentResult
 		nullStr(in.Reference), in.Purpose, srcType, nullUUID(in.SourceID), nullStr(in.Notes), nullUUID(id.UserID)); err != nil {
 		return out, fmt.Errorf("acct: insert payment: %w", err)
 	}
-	for _, a := range allocs {
-		if err := ReduceOpenItem(ctx, tx, a.OpenItemID, a.Amount); err != nil {
-			return out, err
-		}
-		if _, err := tx.Exec(ctx, `INSERT INTO acct.payment_allocations (id, tenant_id, payment_id, open_item_id, amount) VALUES ($1, $2, $3, $4, $5)`,
-			ids.New(), id.TenantID, paymentID, a.OpenItemID, a.Amount); err != nil {
-			return out, err
-		}
+	if err := ReduceOpenItems(ctx, tx, allocs); err != nil {
+		return out, err
+	}
+	if err := addAllocations(ctx, tx, id.TenantID, paymentID, allocs); err != nil {
+		return out, fmt.Errorf("acct: payment allocations: %w", err)
 	}
 
 	// Journal.
@@ -376,38 +381,82 @@ func PostPayment(ctx context.Context, tx pgx.Tx, in PaymentInput) (PaymentResult
 	return out, nil
 }
 
-// ApplyAdvances uses credits the party holds (advances, excess credit notes) against a new bill.
-// It moves the amount from the advance account to the control account and returns what was applied.
+// controlCreditSources are sources of negative open items whose amount already sits in the control
+// account (AP), not in an advance account: a purchase return or a cancelled bill worth more than
+// what was still open. Using them against a new bill changes only the open items.
+var controlCreditSources = map[string]map[string]bool{
+	SideAP: {"purchase.purchase_return": true, "purchase.vendor_bill": true},
+}
+
+// ApplyAdvances uses credits the party holds against a new bill and returns the total applied:
+//   - advances (negative open items from acct.payment) are moved from the advance account to the
+//     control account with a journal (Dr Customer Advances / Cr AR, or Dr AP / Cr Vendor Advances);
+//   - vendor credits from purchase returns and cancelled bills are already in AP, so only the open
+//     items are reduced.
+//
+// Credits are used oldest due first, advances before credit notes in the same order as the list.
 func ApplyAdvances(ctx context.Context, tx pgx.Tx, companyID, partyID uuid.UUID, side string, billOpenItemID uuid.UUID, billOpen dec.Decimal, date time.Time, srcType string, srcID uuid.UUID) (dec.Decimal, error) {
 	open, err := ListOpenItems(ctx, tx, companyID, partyID, side, true)
 	if err != nil {
 		return dec.Zero, err
 	}
-	applied := dec.Zero
+	advance, credit := dec.Zero, dec.Zero
 	for _, o := range open {
-		if !o.Open.IsNegative() || !billOpen.Sub(applied).IsPositive() || o.SourceType != "acct.payment" {
+		left := billOpen.Sub(advance).Sub(credit)
+		if !o.Open.IsNegative() || !left.IsPositive() || o.ID == billOpenItemID {
 			continue
 		}
-		amt := decimalMin(o.Open.Neg(), billOpen.Sub(applied))
+		inControl := controlCreditSources[side][o.SourceType]
+		if o.SourceType != "acct.payment" && !inControl {
+			continue
+		}
+		amt := decimalMin(o.Open.Neg(), left)
 		if err := ReduceOpenItem(ctx, tx, o.ID, amt.Neg()); err != nil {
 			return dec.Zero, err
 		}
-		applied = applied.Add(amt)
+		if inControl {
+			credit = credit.Add(amt)
+		} else {
+			advance = advance.Add(amt)
+		}
 	}
+	applied := advance.Add(credit)
 	if applied.IsZero() {
 		return dec.Zero, nil
 	}
 	if err := ReduceOpenItem(ctx, tx, billOpenItemID, applied); err != nil {
 		return dec.Zero, err
 	}
+	if advance.IsZero() {
+		return applied, nil
+	}
 	var lines []Line
 	if side == SideAR {
-		lines = []Line{Dr(RoleCustomerAdvances, applied).WithParty(partyID), Cr(RoleAR, applied).WithParty(partyID)}
+		lines = []Line{Dr(RoleCustomerAdvances, advance).WithParty(partyID), Cr(RoleAR, advance).WithParty(partyID)}
 	} else {
-		lines = []Line{Dr(RoleAP, applied).WithParty(partyID), Cr(RoleVendorAdvances, applied).WithParty(partyID)}
+		lines = []Line{Dr(RoleAP, advance).WithParty(partyID), Cr(RoleVendorAdvances, advance).WithParty(partyID)}
 	}
 	_, err = Post(ctx, tx, Journal{CompanyID: companyID, Date: date, SourceType: srcType, SourceID: srcID, Memo: "Advance applied", Lines: lines})
 	return applied, err
+}
+
+// checkMoneyAccount makes sure an account can hold money: an active posting account of subtype
+// cash or bank in the company.
+func checkMoneyAccount(ctx context.Context, tx pgx.Tx, companyID, accountID uuid.UUID) error {
+	var subtype string
+	var active, group bool
+	err := tx.QueryRow(ctx, `SELECT subtype, is_active, is_group FROM acct.accounts WHERE id = $1 AND company_id = $2`, accountID, companyID).
+		Scan(&subtype, &active, &group)
+	if err == pgx.ErrNoRows {
+		return apperr.Validation("account_not_found", "the cash or bank account does not exist")
+	}
+	if err != nil {
+		return err
+	}
+	if !active || group || (subtype != "cash" && subtype != "bank") {
+		return apperr.Validation("not_a_money_account", "the account is not an active cash or bank account")
+	}
+	return nil
 }
 
 func paymentDescription(in PaymentInput) string {
