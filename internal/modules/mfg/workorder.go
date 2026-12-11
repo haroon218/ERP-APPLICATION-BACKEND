@@ -853,6 +853,10 @@ type SubcontractOrder struct {
 	QtyOrdered  dec.Decimal `json:"qty_ordered"`
 	QtyReceived dec.Decimal `json:"qty_received"`
 	FeePerUnit  dec.Decimal `json:"fee_per_unit"`
+	// Set by the final receipt: what was done with material left at the vendor (ADR-0022).
+	ShortageAction string      `json:"shortage_action,omitempty"`
+	ShortageValue  dec.Decimal `json:"shortage_value"`
+	DebitNoteNo    string      `json:"debit_note_no,omitempty"`
 }
 
 // SendSubcontract creates the order and moves the materials to "with the subcontractor"
@@ -908,95 +912,4 @@ func (s *Service) SendSubcontract(ctx context.Context, in SubcontractInput) (Sub
 		return record(ctx, tx, "mfg.subcontract_order", out.ID, audit.ActionCreate, nil, in, "mfg.subcontract.sent")
 	})
 	return out, err
-}
-
-// SubcontractReceiveInput receives finished goods back from the subcontractor.
-type SubcontractReceiveInput struct {
-	OrderID    uuid.UUID   `json:"-"`
-	Date       time.Time   `json:"date"`
-	Qty        dec.Decimal `json:"qty"`
-	LotNo      string      `json:"lot_no"`
-	ExpiryDate *time.Time  `json:"expiry_date"`
-	Final      bool        `json:"final"` // nothing more will come back: use up all materials sent
-}
-
-// ReceiveSubcontract takes the product into stock at the cost of the materials used plus the
-// vendor's fee, and books the fee as a bill owed to the vendor.
-func (s *Service) ReceiveSubcontract(ctx context.Context, in SubcontractReceiveInput) (Result, error) {
-	var res Result
-	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
-		var companyID, vendorID, itemID, warehouseID uuid.UUID
-		var ordered, received, fee dec.Decimal
-		var status, docNo string
-		err := tx.QueryRow(ctx, `
-			SELECT company_id, vendor_id, item_id, warehouse_id, qty_ordered, qty_received, fee_per_unit, status, doc_no
-			FROM mfg.subcontract_orders WHERE id = $1 FOR UPDATE`, in.OrderID).Scan(&companyID, &vendorID, &itemID, &warehouseID, &ordered, &received, &fee, &status, &docNo)
-		if err == pgx.ErrNoRows {
-			return apperr.NotFound("subcontract order")
-		}
-		if err != nil {
-			return err
-		}
-		if status != "sent" && status != "partially_received" {
-			return apperr.Conflict("wrong_state", "subcontract order %s is %s: nothing can be received on it", docNo, status)
-		}
-		if !in.Qty.IsPositive() {
-			return apperr.Validation("bad_qty", "the quantity received must be greater than zero")
-		}
-		final := in.Final || !in.Qty.LessThan(ordered.Sub(received))
-		share := dec.Div(in.Qty, ordered)
-		rows, err := tx.Query(ctx, `SELECT id, item_id, lot_id, qty, qty_consumed FROM mfg.subcontract_order_lines WHERE subcontract_order_id = $1 ORDER BY line_no`, in.OrderID)
-		if err != nil {
-			return err
-		}
-		type line struct {
-			id, item, lot uuid.UUID
-			qty, used     dec.Decimal
-		}
-		var lines []line
-		for rows.Next() {
-			var l line
-			if err := rows.Scan(&l.id, &l.item, &l.lot, &l.qty, &l.used); err != nil {
-				rows.Close()
-				return err
-			}
-			lines = append(lines, l)
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
-		}
-		t := TransformInput{CompanyID: companyID, WarehouseID: warehouseID, Date: in.Date, Kind: KindSubcontract, Notes: docNo,
-			Outputs: []OutputLine{{ItemID: itemID, LotNo: in.LotNo, Qty: in.Qty, ExpiryDate: in.ExpiryDate}},
-			Charges: []ChargeLine{{Type: "other", Description: "Subcontract fee " + docNo, Amount: dec.Money(fee.Mul(in.Qty)), CreditRole: acct.RoleAP, PartyID: vendorID}}}
-		for _, l := range lines {
-			left := l.qty.Sub(l.used)
-			take := left
-			if !final {
-				take = minDec(left, dec.Qty(l.qty.Mul(share)))
-			}
-			if !take.IsPositive() {
-				continue
-			}
-			t.Inputs = append(t.Inputs, InputLine{ItemID: l.item, LotID: l.lot, Qty: take, State: inventory.StateInTransit})
-			if _, err := tx.Exec(ctx, `UPDATE mfg.subcontract_order_lines SET qty_consumed = qty_consumed + $2 WHERE id = $1`, l.id, take); err != nil {
-				return err
-			}
-		}
-		if res, err = TransformTx(ctx, tx, t); err != nil {
-			return err
-		}
-		newStatus := "partially_received"
-		if final {
-			newStatus = "received"
-		}
-		if _, err = tx.Exec(ctx, `UPDATE mfg.subcontract_orders SET qty_received = qty_received + $2, status = $3, updated_at = now(), version = version + 1 WHERE id = $1`,
-			in.OrderID, in.Qty, newStatus); err != nil {
-			return err
-		}
-		after := SubcontractOrder{ID: in.OrderID, DocNo: docNo, Status: newStatus, VendorID: vendorID, ItemID: itemID, WarehouseID: warehouseID,
-			QtyOrdered: ordered, QtyReceived: received.Add(in.Qty), FeePerUnit: fee}
-		return record(ctx, tx, "mfg.subcontract_order", in.OrderID, audit.ActionPost, nil, after, "mfg.subcontract.received")
-	})
-	return res, err
 }

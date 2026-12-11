@@ -645,7 +645,7 @@ func routeGroups() []group {
 			{m: "POST", p: "/work-orders/{id}/close", sum: "Close a work order: return unused materials, post variances", perm: "mfg.work_order.close", in: mfg.CloseInput{}, optBody: true, out: mfg.WorkOrder{}, st: 200},
 			{m: "POST", p: "/mrp-runs", sum: "Run MRP", perm: "mfg.mrp.run", in: mfg.MRPInput{}, out: mfg.MRPResult{}},
 			{m: "POST", p: "/subcontract-orders", sum: "Send materials to a subcontractor", perm: "mfg.subcontract.create", in: mfg.SubcontractInput{}, out: mfg.SubcontractOrder{}},
-			{m: "POST", p: "/subcontract-orders/{id}/receipts", sum: "Receive goods from a subcontractor", perm: "mfg.subcontract.post", in: mfg.SubcontractReceiveInput{}, out: mfg.Result{}},
+			{m: "POST", p: "/subcontract-orders/{id}/receipts", sum: "Receive goods from a subcontractor; the final receipt settles material left at the vendor", perm: "mfg.subcontract.post", in: mfg.SubcontractReceiveInput{}, out: mfg.SubcontractReceipt{}},
 		}},
 
 		{tag: "wms", tagDesc: "Warehouse operations: bins, ASNs, gate, QC, putaway, picking, packing, shipping, kitting, replenishment, counts, transfers. Dates in bodies are RFC 3339 and default to today.", prefix: "/api/v1/wms", sec: secCompany, ops: []op{
