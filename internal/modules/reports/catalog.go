@@ -28,6 +28,9 @@ type listReport struct {
 	Title      string
 	Permission string
 	Header     []string
+	// Path, when set, is the API path of the report's own page (reports owned by another module,
+	// such as the acct statements). The Reports page opens it instead of /reports/run/{id}.
+	Path string
 	// HeaderFor, when set, names the columns from the parameters (columns that depend on a filter,
 	// such as the age buckets of inventory.stock_aging).
 	HeaderFor func(Params) []string
@@ -66,6 +69,7 @@ type ReportInfo struct {
 	Title      string   `json:"title"`
 	Permission string   `json:"permission"`
 	Columns    []string `json:"columns"`
+	Path       string   `json:"path,omitempty"`
 }
 
 // Catalog lists the list reports the caller may run, by id.
@@ -73,7 +77,7 @@ func Catalog(ctx context.Context) []ReportInfo {
 	out := []ReportInfo{}
 	for _, r := range catalog {
 		if can(ctx, r.Permission) {
-			out = append(out, ReportInfo{r.ID, r.Title, r.Permission, r.Header})
+			out = append(out, ReportInfo{ID: r.ID, Title: r.Title, Permission: r.Permission, Columns: r.Header, Path: r.Path})
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })

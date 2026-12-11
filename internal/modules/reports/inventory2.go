@@ -815,7 +815,7 @@ const adjustmentWhere = `
 
 const adjustmentsSQL = `
 	SELECT a.doc_date, a.id, a.doc_no, a.kind, a.status, w.code, l.line_no, i.id, i.code, i.name,
-	       CASE WHEN l.lot_id <> ` + nilLot + ` THEN lt.lot_no END, l.qty_delta, u.code, l.value,
+	       CASE WHEN l.lot_id <> ` + nilLot + ` THEN lt.lot_no END, l.qty_delta, u.code, CASE WHEN l.qty_delta < 0 THEN -l.value ELSE l.value END,
 	       coalesce(rl.name, rd.name), us.full_name
 	FROM inventory.adjustments a
 	JOIN inventory.adjustment_lines l ON l.adjustment_id = a.id
@@ -866,8 +866,8 @@ func (s *Service) Adjustments(ctx context.Context, f AdjustmentFilter, pg PageRe
 			var t AdjustmentTotals
 			var gain, loss dec.Decimal
 			err := tx.QueryRow(ctx, `
-				SELECT count(*), coalesce(sum(l.value) FILTER (WHERE a.status = 'posted' AND l.value > 0), 0),
-				       coalesce(-sum(l.value) FILTER (WHERE a.status = 'posted' AND l.value < 0), 0)
+				SELECT count(*), coalesce(sum(l.value) FILTER (WHERE a.status = 'posted' AND l.qty_delta > 0), 0),
+				       coalesce(sum(l.value) FILTER (WHERE a.status = 'posted' AND l.qty_delta < 0), 0)
 				FROM inventory.adjustments a JOIN inventory.adjustment_lines l ON l.adjustment_id = a.id`+adjustmentWhere, base...).
 				Scan(&t.Lines, &gain, &loss)
 			if showCost {
