@@ -9,6 +9,7 @@ import (
 
 	"github.com/erp/erp/internal/modules/acct"
 	"github.com/erp/erp/internal/modules/inventory"
+	"github.com/erp/erp/internal/modules/tax"
 	"github.com/erp/erp/internal/platform/audit"
 	"github.com/erp/erp/internal/platform/tenancy"
 	"github.com/erp/erp/internal/shared/apperr"
@@ -36,8 +37,9 @@ type CancelInput struct {
 //
 //	Dr AP / Cr GRNI, and the price difference the bill booked is taken back (stock or variance)
 //
-// What was already paid on the bill becomes a credit with the vendor. Charges paid to other
-// parties (freight companies, cash) are not undone.
+// The tax the bill recorded (input tax, withholding) is reversed for what was not returned yet,
+// with negative entries in the tax register. What was already paid on the bill becomes a credit
+// with the vendor. Charges paid to other parties (freight companies, cash) are not undone.
 func (s *Service) CancelBill(ctx context.Context, in CancelInput) (Bill, error) {
 	var out Bill
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -67,6 +69,31 @@ func (s *Service) CancelBill(ctx context.Context, in CancelInput) (Bill, error) 
 		var moves []inventory.Move
 		credit := dec.Zero // what the vendor is no longer owed
 
+		// The tax the bill recorded, per line; reversed below for what is undone.
+		entries, err := tax.JournalEntries(ctx, tx, b.JournalID)
+		if err != nil {
+			return err
+		}
+		byLine := map[uuid.UUID][]tax.Entry{}
+		var chargeEntries []tax.Entry
+		for _, e := range entries {
+			switch {
+			case e.SourceLineID != uuid.Nil:
+				byLine[e.SourceLineID] = append(byLine[e.SourceLineID], e)
+			case e.SourceType == SrcLandedCost:
+				chargeEntries = append(chargeEntries, e)
+			}
+		}
+		var reversed []tax.Entry
+		// reverse takes back the tax of part units of a line (done already taken back, out of whole) and
+		// returns the tax, the part not recoverable and the withholding taken back.
+		reverse := func(l BillLine, done, part dec.Decimal) (dec.Decimal, dec.Decimal, dec.Decimal) {
+			rev := tax.Reversal(byLine[l.ID], done, part, l.Qty, nil)
+			reversed = append(reversed, rev...)
+			t, _, nonrec, wht := tax.Sum(rev)
+			return t.Neg(), nonrec.Neg(), wht.Neg()
+		}
+
 		if b.Kind == "quick" {
 			var live []BillLine
 			for _, l := range lines {
@@ -90,20 +117,39 @@ func (s *Service) CancelBill(ctx context.Context, in CancelInput) (Bill, error) 
 					return err
 				}
 				amount := l.LineTotal.Sub(dec.Money(l.LineTotal.Mul(l.ReturnedQty).Div(l.Qty)))
+				lineTax, nonrec, wht := reverse(l, l.ReturnedQty, l.Qty.Sub(l.ReturnedQty))
 				cost := posted[i].Cost()
 				jl = append(jl, acct.Cr(acct.RoleInventory, cost).WithItem(item.ID, item.CategoryID))
-				if v := cost.Sub(amount); !v.IsZero() {
+				if v := cost.Sub(amount).Sub(nonrec); !v.IsZero() {
 					jl = append(jl, acct.Dr(RolePurchasePriceVariance, v).WithItem(item.ID, item.CategoryID).WithMemo("Cancelled bill: stock cost differs from bill price"))
 				}
-				credit = credit.Add(amount)
+				credit = credit.Add(amount).Add(lineTax).Sub(wht)
 				if _, err := tx.Exec(ctx, `UPDATE purchase.vendor_bill_lines SET returned_qty = qty WHERE id = $1`, l.ID); err != nil {
 					return err
 				}
 			}
-			// The vendor's own charges are no longer owed either; their cost left with the stock.
+			// The vendor's own charges are no longer owed either (with their tax); their cost left with
+			// the stock. Charges paid to others keep their tax.
 			if b.Freight.IsPositive() {
-				jl = append(jl, acct.Cr(RolePurchasePriceVariance, b.Freight).WithMemo("Cancelled bill: vendor charges"))
-				credit = credit.Add(b.Freight)
+				chargeTax, chargeNonrec := dec.Zero, dec.Zero
+				own, err := ownCharges(ctx, tx, b)
+				if err != nil {
+					return err
+				}
+				for _, e := range chargeEntries {
+					if !own[e.SourceID] {
+						continue
+					}
+					rev := tax.Reversal([]tax.Entry{e}, dec.Zero, dec.I(1), dec.I(1), nil)
+					rev[0].SourceType, rev[0].SourceID, rev[0].DocNo, rev[0].PartyID = e.SourceType, e.SourceID, e.DocNo, e.PartyID
+					reversed = append(reversed, rev...)
+					chargeTax = chargeTax.Add(e.Amount)
+					if !e.Recoverable {
+						chargeNonrec = chargeNonrec.Add(e.Amount)
+					}
+				}
+				jl = append(jl, acct.Cr(RolePurchasePriceVariance, b.Freight.Add(chargeNonrec)).WithMemo("Cancelled bill: vendor charges"))
+				credit = credit.Add(b.Freight).Add(chargeTax)
 			}
 		} else {
 			for _, l := range lines {
@@ -131,7 +177,9 @@ func (s *Service) CancelBill(ctx context.Context, in CancelInput) (Bill, error) 
 					companyID, SrcVendorBill, b.ID, l.ID).Scan(&stockDiff); err != nil {
 					return err
 				}
-				ppv := l.LineTotal.Sub(grnValue).Sub(stockDiff)
+				lineTax, nonrec, wht := reverse(l, dec.Zero, l.Qty)
+				// The bill booked (price − receipt value + tax not recoverable) to stock and variance.
+				ppv := l.LineTotal.Add(nonrec).Sub(grnValue).Sub(stockDiff)
 				jl = append(jl, acct.Cr(acct.RoleGRNI, grnValue).WithParty(b.VendorID).WithItem(item.ID, item.CategoryID))
 				if !stockDiff.IsZero() {
 					// Take the difference out of stock again when the goods are still there, else to variance.
@@ -154,7 +202,7 @@ func (s *Service) CancelBill(ctx context.Context, in CancelInput) (Bill, error) 
 				if !ppv.IsZero() {
 					jl = append(jl, acct.Cr(RolePurchasePriceVariance, ppv).WithItem(item.ID, item.CategoryID))
 				}
-				credit = credit.Add(l.LineTotal)
+				credit = credit.Add(l.LineTotal).Add(lineTax).Sub(wht)
 				if _, err := tx.Exec(ctx, `UPDATE purchase.grn_lines SET qty_billed = qty_billed - $2 WHERE id = $1`, l.GRNLineID, l.Qty); err != nil {
 					return err
 				}
@@ -175,12 +223,18 @@ func (s *Service) CancelBill(ctx context.Context, in CancelInput) (Bill, error) 
 			}
 		}
 
+		jl = append(jl, tax.PostingLines(reversed)...)
 		jl = append(jl, acct.Dr(acct.RoleAP, credit).WithParty(b.VendorID))
 		journalID, err := acct.Post(ctx, tx, acct.Journal{
 			CompanyID: companyID, Date: date, Kind: "reversal", SourceType: SrcVendorBill, SourceID: b.ID, Reverses: b.JournalID,
 			Memo: "Cancelled bill " + b.DocNo + ": " + in.Reason, Lines: jl,
 		})
 		if err != nil {
+			return err
+		}
+		if err := tax.Record(ctx, tx, tax.Doc{
+			CompanyID: companyID, Date: date, SourceType: SrcVendorBill, SourceID: b.ID, DocNo: b.DocNo, PartyID: b.VendorID, JournalID: journalID,
+		}, reversed); err != nil {
 			return err
 		}
 		if err := creditVendor(ctx, tx, companyID, b.VendorID, b.OpenItemID, credit, date, SrcVendorBill, b.ID, b.DocNo, "Bill cancelled: "+in.Reason, journalID); err != nil {
@@ -309,5 +363,26 @@ func (s *Service) CancelGRN(ctx context.Context, in CancelInput) (GRN, error) {
 		return record(ctx, tx, SrcGRN, g.ID, audit.ActionCancel, EventGRNCancelled, g,
 			map[string]any{"status": out.Status, "reason": in.Reason, "reversal_journal_id": journalID})
 	})
+	return out, err
+}
+
+// ownCharges returns the charges posted with a Quick Purchase bill that the bill's vendor is owed
+// on that bill (not those paid on the spot or owed to others).
+func ownCharges(ctx context.Context, tx pgx.Tx, b Bill) (map[uuid.UUID]bool, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT id FROM inventory.landed_costs
+		WHERE source_type = $1 AND source_id = $2 AND vendor_id = $3 AND pay_method IS NULL AND journal_id = $4`,
+		SrcVendorBill, b.ID, b.VendorID, b.JournalID)
+	if err != nil {
+		return nil, err
+	}
+	list, err := collect(rows, func(r pgx.Rows) (uuid.UUID, error) {
+		var id uuid.UUID
+		return id, r.Scan(&id)
+	})
+	out := make(map[uuid.UUID]bool, len(list))
+	for _, id := range list {
+		out[id] = true
+	}
 	return out, err
 }

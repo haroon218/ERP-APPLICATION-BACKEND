@@ -152,13 +152,15 @@ type settlement struct {
 }
 
 // settleBill books a posted bill against the vendor: the payable (open item and ledger row with its
-// due date), any advance the vendor already holds, and the payment made with the purchase.
-func settleBill(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, v vendor, billID uuid.UUID, docNo string, date, due time.Time, total dec.Decimal, journalID uuid.UUID, pay *PaymentInput) (settlement, error) {
+// due date), the withholding tax deducted from it, any advance the vendor already holds, and the
+// payment made with the purchase. total is the bill with tax; the vendor is owed total − wht.
+func settleBill(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, v vendor, billID uuid.UUID, docNo string, date, due time.Time, total, wht dec.Decimal, journalID uuid.UUID, pay *PaymentInput) (settlement, error) {
 	var out settlement
 	if pay != nil && (pay.Method == "none" || pay.Method == "credit") {
 		pay = nil
 	}
-	if !total.IsPositive() {
+	payable := total.Sub(wht)
+	if !total.IsPositive() || !payable.IsPositive() {
 		if pay != nil && pay.Amount.IsPositive() {
 			return out, apperr.Validation("over_payment", "the payment is more than the bill")
 		}
@@ -167,7 +169,7 @@ func settleBill(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, v vendor, b
 	var err error
 	if out.OpenItemID, err = acct.AddOpenItem(ctx, tx, acct.OpenItem{
 		CompanyID: companyID, PartyID: v.ID, Side: acct.SideAP, SourceType: SrcVendorBill, SourceID: billID,
-		DocNo: docNo, Date: date, DueDate: due, Amount: total,
+		DocNo: docNo, Date: date, DueDate: due, Amount: payable,
 	}); err != nil {
 		return out, err
 	}
@@ -177,10 +179,18 @@ func settleBill(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, v vendor, b
 	}); err != nil {
 		return out, err
 	}
-	if out.Advance, err = acct.ApplyAdvances(ctx, tx, companyID, v.ID, acct.SideAP, out.OpenItemID, total, date, SrcVendorBill, billID); err != nil {
+	if wht.IsPositive() {
+		if err := acct.AddPartyEntry(ctx, tx, acct.PartyEntry{
+			CompanyID: companyID, PartyID: v.ID, Side: acct.SideAP, Date: date, SourceType: SrcVendorBill, SourceID: billID,
+			DocNo: docNo, Description: "Withholding tax deducted", Debit: wht, JournalID: journalID,
+		}); err != nil {
+			return out, err
+		}
+	}
+	if out.Advance, err = acct.ApplyAdvances(ctx, tx, companyID, v.ID, acct.SideAP, out.OpenItemID, payable, date, SrcVendorBill, billID); err != nil {
 		return out, err
 	}
-	out.Open = total.Sub(out.Advance)
+	out.Open = payable.Sub(out.Advance)
 	if pay == nil {
 		return out, nil
 	}
@@ -226,17 +236,21 @@ type billHeader struct {
 	DueDate     time.Time
 	Subtotal    dec.Decimal
 	Freight     dec.Decimal
-	Total       dec.Decimal
+	Tax         dec.Decimal // tax on the lines and on the vendor's own charges
+	WHT         dec.Decimal // withholding deducted: the vendor is owed Total − WHT
+	Total       dec.Decimal // Subtotal + Freight + Tax
+	Inclusive   bool        // prices were entered including tax
+	WHTCodeID   uuid.UUID
 	Notes       string
 }
 
 func insertBill(ctx context.Context, tx pgx.Tx, id tenancy.Identity, b billHeader) error {
 	_, err := tx.Exec(ctx, `
 		INSERT INTO purchase.vendor_bills (id, tenant_id, company_id, doc_no, doc_date, kind, vendor_id, warehouse_id, grn_id, vendor_ref, due_date,
-			subtotal, freight_total, total, status, notes, posted_at, posted_by, created_by, updated_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'posted', $15, now(), $16, $16, $16)`,
+			subtotal, freight_total, total, status, notes, posted_at, posted_by, created_by, updated_by, tax_total, wht_total, prices_include_tax, withholding_code_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, 'posted', $15, now(), $16, $16, $16, $17, $18, $19, $20)`,
 		b.ID, id.TenantID, b.CompanyID, b.DocNo, b.Date, b.Kind, b.VendorID, b.WarehouseID, nullUUID(b.GRNID), nullStr(b.VendorRef), b.DueDate,
-		b.Subtotal, b.Freight, b.Total, nullStr(b.Notes), nullUUID(id.UserID))
+		b.Subtotal, b.Freight, b.Total, nullStr(b.Notes), nullUUID(id.UserID), b.Tax, b.WHT, b.Inclusive, nullUUID(b.WHTCodeID))
 	return err
 }
 

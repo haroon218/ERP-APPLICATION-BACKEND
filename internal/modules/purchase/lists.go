@@ -267,7 +267,9 @@ type PurchaseReturn struct {
 	BillNo      string               `json:"vendor_bill_no,omitempty"`
 	GRNID       uuid.UUID            `json:"grn_id"`
 	GRNNo       string               `json:"grn_no,omitempty"`
-	Total       dec.Decimal          `json:"total"`      // credited by the vendor (bill price), or GRNI cleared (receipt value)
+	Total       dec.Decimal          `json:"total"`      // the debit note: credited by the vendor at the bill price with tax, or GRNI cleared (receipt value)
+	TaxTotal    dec.Decimal          `json:"tax_total"`  // tax taken back (included in Total)
+	WHTTotal    dec.Decimal          `json:"wht_total"`  // withholding taken back: the vendor owes Total − WHTTotal
 	CostTotal   dec.Decimal          `json:"cost_total"` // value that left stock
 	Status      string               `json:"status"`
 	JournalID   uuid.UUID            `json:"journal_id"`
@@ -287,13 +289,15 @@ type PurchaseReturnLine struct {
 	Qty        dec.Decimal `json:"qty"`
 	Qty2       dec.Decimal `json:"qty2"`
 	UnitPrice  dec.Decimal `json:"unit_price"`
-	LineTotal  dec.Decimal `json:"line_total"`
+	LineTotal  dec.Decimal `json:"line_total"` // excluding tax
+	TaxAmount  dec.Decimal `json:"tax_amount"`
+	WHTAmount  dec.Decimal `json:"wht_amount"`
 	CostTotal  dec.Decimal `json:"cost_total"`
 }
 
 const returnCols = `r.id, r.company_id, r.doc_no, r.doc_date, r.vendor_id, p.name, r.warehouse_id,
 	coalesce(r.vendor_bill_id, ` + zeroID + `), coalesce(b.doc_no, ''), coalesce(r.grn_id, ` + zeroID + `), coalesce(g.doc_no, ''),
-	r.total, r.cost_total, r.status, coalesce(r.journal_id, ` + zeroID + `), coalesce(r.reason, '')`
+	r.total, r.tax_total, r.wht_total, r.cost_total, r.status, coalesce(r.journal_id, ` + zeroID + `), coalesce(r.reason, '')`
 
 const returnFrom = ` FROM purchase.purchase_returns r JOIN core.parties p ON p.id = r.vendor_id
 	LEFT JOIN purchase.vendor_bills b ON b.id = r.vendor_bill_id LEFT JOIN purchase.grns g ON g.id = r.grn_id `
@@ -301,7 +305,7 @@ const returnFrom = ` FROM purchase.purchase_returns r JOIN core.parties p ON p.i
 func scanReturn(row pgx.Row) (PurchaseReturn, error) {
 	var r PurchaseReturn
 	err := row.Scan(&r.ID, &r.CompanyID, &r.DocNo, &r.Date, &r.VendorID, &r.VendorName, &r.WarehouseID, &r.BillID, &r.BillNo, &r.GRNID, &r.GRNNo,
-		&r.Total, &r.CostTotal, &r.Status, &r.JournalID, &r.Reason)
+		&r.Total, &r.TaxTotal, &r.WHTTotal, &r.CostTotal, &r.Status, &r.JournalID, &r.Reason)
 	r.Kind = "bill"
 	if r.BillID == uuid.Nil {
 		r.Kind = "qc_rejection"
@@ -345,7 +349,7 @@ func (s *Service) GetReturn(ctx context.Context, returnID uuid.UUID) (PurchaseRe
 		}
 		rows, err := tx.Query(ctx, `
 			SELECT l.id, l.line_no, coalesce(l.vendor_bill_line_id, `+zeroID+`), coalesce(l.grn_line_id, `+zeroID+`), l.item_id, i.name, l.lot_id,
-				l.qty, l.qty2, l.unit_price, l.line_total, l.cost_total
+				l.qty, l.qty2, l.unit_price, l.line_total, l.tax_amount, l.wht_amount, l.cost_total
 			FROM purchase.purchase_return_lines l JOIN inventory.items i ON i.id = l.item_id
 			WHERE l.purchase_return_id = $1 ORDER BY l.line_no`, returnID)
 		if err != nil {
@@ -353,7 +357,7 @@ func (s *Service) GetReturn(ctx context.Context, returnID uuid.UUID) (PurchaseRe
 		}
 		out.Lines, err = collect(rows, func(r pgx.Rows) (PurchaseReturnLine, error) {
 			var l PurchaseReturnLine
-			err := r.Scan(&l.ID, &l.LineNo, &l.BillLineID, &l.GRNLineID, &l.ItemID, &l.ItemName, &l.LotID, &l.Qty, &l.Qty2, &l.UnitPrice, &l.LineTotal, &l.CostTotal)
+			err := r.Scan(&l.ID, &l.LineNo, &l.BillLineID, &l.GRNLineID, &l.ItemID, &l.ItemName, &l.LotID, &l.Qty, &l.Qty2, &l.UnitPrice, &l.LineTotal, &l.TaxAmount, &l.WHTAmount, &l.CostTotal)
 			return l, err
 		})
 		return err

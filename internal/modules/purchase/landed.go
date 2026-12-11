@@ -9,6 +9,7 @@ import (
 
 	"github.com/erp/erp/internal/modules/acct"
 	"github.com/erp/erp/internal/modules/inventory"
+	"github.com/erp/erp/internal/modules/tax"
 	"github.com/erp/erp/internal/platform/audit"
 	"github.com/erp/erp/internal/platform/tenancy"
 	"github.com/erp/erp/internal/shared/apperr"
@@ -29,6 +30,15 @@ type chargePlan struct {
 	Cogs    []dec.Decimal // part of Amounts for units already issued
 	Payee   vendor        // who is owed; zero when paid on the spot
 	Journal uuid.UUID
+	// Tax on the charge (a freight invoice with sales tax). Cost is what is spread over the lines:
+	// the charge without tax plus the tax that cannot be claimed back. Gross is what the payee is owed.
+	GroupID     uuid.UUID
+	Net         dec.Decimal
+	Tax         dec.Decimal
+	Recoverable dec.Decimal
+	Cost        dec.Decimal
+	Gross       dec.Decimal
+	Entries     []tax.Entry
 }
 
 func (p chargePlan) total(xs []dec.Decimal) dec.Decimal {
@@ -39,10 +49,10 @@ func (p chargePlan) total(xs []dec.Decimal) dec.Decimal {
 	return sum
 }
 
-// planCharges validates the charges and spreads each over the lines with the largest-remainder
-// method, so the shares always sum to the charge exactly. billVendor is owed any charge that names
-// neither another vendor nor a payment method.
-func planCharges(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, billVendor vendor, lines []allocLine, charges []ChargeInput) ([]chargePlan, error) {
+// planCharges validates the charges, works out the tax on each, and spreads each over the lines with
+// the largest-remainder method, so the shares always sum to the charge exactly. billVendor is owed
+// any charge that names neither another vendor nor a payment method.
+func planCharges(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, rz *tax.Resolver, billVendor vendor, lines []allocLine, charges []ChargeInput) ([]chargePlan, error) {
 	plans := make([]chargePlan, 0, len(charges))
 	for _, c := range charges {
 		c.Amount = dec.Money(c.Amount)
@@ -60,9 +70,7 @@ func planCharges(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, billVendor
 		if err != nil {
 			return nil, err
 		}
-		p := chargePlan{Charge: c, ID: ids.New(), Method: method, Basis: basis, Amounts: dec.Allocate(c.Amount, basis)}
-		p.Stock = append([]dec.Decimal(nil), p.Amounts...)
-		p.Cogs = make([]dec.Decimal, len(lines))
+		p := chargePlan{Charge: c, ID: ids.New(), Method: method, Basis: basis, Net: c.Amount, Cost: c.Amount, Gross: c.Amount}
 		switch {
 		case c.PayMethod != "":
 			if _, err := acct.MethodRole(c.PayMethod); err != nil {
@@ -83,24 +91,46 @@ func planCharges(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, billVendor
 		if p.DocNo, err = numbering.Next(ctx, tx, companyID, "inventory.landed_cost", "LC"); err != nil {
 			return nil, err
 		}
+		if c.TaxGroupID != uuid.Nil {
+			payee := p.Payee.ID
+			if payee == uuid.Nil {
+				payee = c.VendorID
+			}
+			group := c.TaxGroupID
+			rv, err := rz.Line(ctx, tax.LineRef{PartyID: payee, GroupID: &group})
+			if err != nil {
+				return nil, err
+			}
+			calc := tax.Calc([]tax.LineInput{rv.Input(c.Amount, c.TaxIncluded)}, rz.Mode(false, nil))
+			p.GroupID, p.Net, p.Tax, p.Recoverable, p.Gross = group, calc.Net, calc.Tax, calc.Recoverable, calc.Gross
+			p.Cost = calc.Net.Add(calc.NonRecoverable)
+			p.Entries = calc.Entries(tax.DirectionInput, nil)
+			for i := range p.Entries {
+				p.Entries[i].SourceType, p.Entries[i].SourceID, p.Entries[i].DocNo, p.Entries[i].PartyID = SrcLandedCost, p.ID, p.DocNo, payee
+			}
+		}
+		p.Amounts = dec.Allocate(p.Cost, basis)
+		p.Stock = append([]dec.Decimal(nil), p.Amounts...)
+		p.Cogs = make([]dec.Decimal, len(lines))
 		plans = append(plans, p)
 	}
 	return plans, nil
 }
 
-// creditLine is the credit side of a charge: the payee's payable, or the money account.
+// creditLine is the credit side of a charge (with its tax): the payee's payable, or the money account.
 func (p chargePlan) creditLine() (acct.Line, error) {
 	if p.Charge.PayMethod != "" {
 		role, err := acct.MethodRole(p.Charge.PayMethod)
 		if err != nil {
 			return acct.Line{}, err
 		}
-		return acct.Cr(role, p.Charge.Amount).WithMemo(p.Charge.ChargeType), nil
+		return acct.Cr(role, p.Gross).WithMemo(p.Charge.ChargeType), nil
 	}
-	return acct.Cr(acct.RoleAP, p.Charge.Amount).WithParty(p.Payee.ID).WithMemo(p.Charge.ChargeType), nil
+	return acct.Cr(acct.RoleAP, p.Gross).WithParty(p.Payee.ID).WithMemo(p.Charge.ChargeType), nil
 }
 
-// saveCharge stores the landed cost document of a plan and links it to its bill.
+// saveCharge stores the landed cost document of a plan (and the tax register entries of its tax) and
+// links it to its bill. It runs after the journal that books the charge.
 func saveCharge(ctx context.Context, tx pgx.Tx, id tenancy.Identity, companyID, billID uuid.UUID, date time.Time, lines []allocLine, p chargePlan) error {
 	var payee *uuid.UUID
 	if p.Payee.ID != uuid.Nil {
@@ -110,14 +140,14 @@ func saveCharge(ctx context.Context, tx pgx.Tx, id tenancy.Identity, companyID, 
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO inventory.landed_costs (id, tenant_id, company_id, doc_no, doc_date, source_type, source_id, method, vendor_id, pay_method,
-			total, stock_amount, cogs_amount, status, journal_id, created_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'posted', $14, $15)`,
+			total, stock_amount, cogs_amount, status, journal_id, created_by, tax_group_id, tax_amount, tax_recoverable)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 'posted', $14, $15, $16, $17, $18)`,
 		p.ID, id.TenantID, companyID, p.DocNo, date, SrcVendorBill, billID, p.Method, payee, nullStr(p.Charge.PayMethod),
-		p.Charge.Amount, p.total(p.Stock), p.total(p.Cogs), nullUUID(p.Journal), nullUUID(id.UserID)); err != nil {
+		p.Net, p.total(p.Stock), p.total(p.Cogs), nullUUID(p.Journal), nullUUID(id.UserID), nullUUID(p.GroupID), p.Tax, p.Recoverable); err != nil {
 		return err
 	}
 	if _, err := tx.Exec(ctx, `INSERT INTO inventory.landed_cost_lines (id, tenant_id, landed_cost_id, line_no, charge_type, amount) VALUES ($1, $2, $3, 1, $4, $5)`,
-		ids.New(), id.TenantID, p.ID, p.Charge.ChargeType, p.Charge.Amount); err != nil {
+		ids.New(), id.TenantID, p.ID, p.Charge.ChargeType, p.Net); err != nil {
 		return err
 	}
 	for i, l := range lines {
@@ -127,6 +157,9 @@ func saveCharge(ctx context.Context, tx pgx.Tx, id tenancy.Identity, companyID, 
 			ids.New(), id.TenantID, p.ID, l.LineID, l.Item.ID, l.LotID, dec.Qty(p.Basis[i]), p.Amounts[i], p.Stock[i], p.Cogs[i]); err != nil {
 			return err
 		}
+	}
+	if err := tax.Record(ctx, tx, tax.Doc{CompanyID: companyID, Date: date, SourceType: SrcLandedCost, SourceID: p.ID, DocNo: p.DocNo, JournalID: p.Journal}, p.Entries); err != nil {
+		return err
 	}
 	return link(ctx, tx, companyID, SrcLandedCost, p.ID, SrcVendorBill, billID, "landed_cost")
 }
@@ -140,13 +173,13 @@ func bookChargePayable(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, date
 	due := date.AddDate(0, 0, p.Payee.CreditDays)
 	if _, err := acct.AddOpenItem(ctx, tx, acct.OpenItem{
 		CompanyID: companyID, PartyID: p.Payee.ID, Side: acct.SideAP, SourceType: SrcLandedCost, SourceID: p.ID,
-		DocNo: p.DocNo, Date: date, DueDate: due, Amount: p.Charge.Amount,
+		DocNo: p.DocNo, Date: date, DueDate: due, Amount: p.Gross,
 	}); err != nil {
 		return err
 	}
 	return acct.AddPartyEntry(ctx, tx, acct.PartyEntry{
 		CompanyID: companyID, PartyID: p.Payee.ID, Side: acct.SideAP, Date: date, DueDate: &due, SourceType: SrcLandedCost, SourceID: p.ID,
-		DocNo: p.DocNo, Description: "Landed cost: " + p.Charge.ChargeType, Credit: p.Charge.Amount, JournalID: p.Journal,
+		DocNo: p.DocNo, Description: "Landed cost: " + p.Charge.ChargeType, Credit: p.Gross, JournalID: p.Journal,
 	})
 }
 
@@ -164,7 +197,8 @@ type LandedCost struct {
 	DocNo       string      `json:"doc_no"`
 	ChargeType  string      `json:"charge_type"`
 	Method      string      `json:"alloc_method"`
-	Total       dec.Decimal `json:"total"`
+	Total       dec.Decimal `json:"total"` // the charge without tax
+	Tax         dec.Decimal `json:"tax_amount"`
 	StockAmount dec.Decimal `json:"stock_amount"`
 	CogsAmount  dec.Decimal `json:"cogs_amount"`
 	JournalID   uuid.UUID   `json:"journal_id"`
@@ -175,7 +209,10 @@ type LandedCost struct {
 // the share of units already sold or used goes to cost of goods sold, so no value is ever left in
 // an empty pool.
 //
-//	Dr Inventory (stock share) · Dr COGS (issued share) / Cr AP of the payee, or Cash/Bank
+//	Dr Inventory (stock share) · Dr COGS (issued share) · Dr Input Tax / Cr AP of the payee, or Cash/Bank
+//
+// A charge with a tax group (ChargeInput.TaxGroupID) is spread without its recoverable tax; tax that
+// cannot be claimed back is spread with it. The payee is owed the charge with its tax.
 func (s *Service) AddLandedCost(ctx context.Context, in LandedCostInput) ([]LandedCost, error) {
 	var out []LandedCost
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -230,7 +267,11 @@ func AddLandedCostTx(ctx context.Context, tx pgx.Tx, in LandedCostInput) ([]Land
 	if len(lines) == 0 {
 		return nil, apperr.Conflict("nothing_to_cost", "everything on bill %s was returned", b.DocNo)
 	}
-	plans, err := planCharges(ctx, tx, companyID, v, lines, in.Charges)
+	rz, err := tax.NewResolver(ctx, tx, companyID, tax.Purchase, date)
+	if err != nil {
+		return nil, err
+	}
+	plans, err := planCharges(ctx, tx, companyID, rz, v, lines, in.Charges)
 	if err != nil {
 		return nil, err
 	}
@@ -292,7 +333,7 @@ func AddLandedCostTx(ctx context.Context, tx pgx.Tx, in LandedCostInput) ([]Land
 		}
 		if p.Journal, err = acct.Post(ctx, tx, acct.Journal{
 			CompanyID: companyID, Date: date, SourceType: SrcLandedCost, SourceID: p.ID,
-			Memo: "Landed cost " + p.DocNo + " on " + b.DocNo, Lines: append(jl, cr),
+			Memo: "Landed cost " + p.DocNo + " on " + b.DocNo, Lines: append(append(jl, tax.PostingLines(p.Entries)...), cr),
 		}); err != nil {
 			return nil, err
 		}
@@ -303,7 +344,7 @@ func AddLandedCostTx(ctx context.Context, tx pgx.Tx, in LandedCostInput) ([]Land
 			return nil, err
 		}
 		lc := LandedCost{
-			ID: p.ID, DocNo: p.DocNo, ChargeType: p.Charge.ChargeType, Method: p.Method, Total: p.Charge.Amount,
+			ID: p.ID, DocNo: p.DocNo, ChargeType: p.Charge.ChargeType, Method: p.Method, Total: p.Net, Tax: p.Tax,
 			StockAmount: p.total(p.Stock), CogsAmount: p.total(p.Cogs), JournalID: p.Journal,
 		}
 		if err := record(ctx, tx, SrcLandedCost, p.ID, audit.ActionPost, EventLandedCostPosted, nil,

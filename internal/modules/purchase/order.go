@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/erp/erp/internal/modules/inventory"
+	"github.com/erp/erp/internal/modules/tax"
 	"github.com/erp/erp/internal/platform/audit"
 	"github.com/erp/erp/internal/platform/tenancy"
 	"github.com/erp/erp/internal/shared/apperr"
@@ -29,6 +30,9 @@ type OrderLineInput struct {
 	UomID     uuid.UUID   `json:"entered_uom_id"`
 	Uom       string      `json:"uom"`
 	UnitPrice dec.Decimal `json:"unit_price"`
+	// TaxGroupID sets the tax of the line. Nil resolves it (item, category, vendor, company
+	// default); the zero uuid means no tax. Receipts and the bill carry it on.
+	TaxGroupID *uuid.UUID `json:"tax_group_id"`
 }
 
 // OrderInput creates or replaces a draft purchase order.
@@ -41,23 +45,28 @@ type OrderInput struct {
 	QuotationID  uuid.UUID        `json:"quotation_id"`
 	Notes        string           `json:"notes"`
 	Lines        []OrderLineInput `json:"lines"`
+	// PricesIncludeTax says the prices include tax; nil uses the company setting.
+	PricesIncludeTax *bool `json:"prices_include_tax"`
 }
 
 // Order is a purchase order.
 type Order struct {
-	ID           uuid.UUID   `json:"id"`
-	CompanyID    uuid.UUID   `json:"company_id"`
-	DocNo        string      `json:"doc_no"`
-	Date         time.Time   `json:"doc_date"`
-	VendorID     uuid.UUID   `json:"vendor_id"`
-	VendorName   string      `json:"vendor_name"`
-	WarehouseID  uuid.UUID   `json:"warehouse_id"`
-	ExpectedDate *time.Time  `json:"expected_date,omitempty"`
-	Total        dec.Decimal `json:"total"`
-	Status       string      `json:"status"`
-	Notes        string      `json:"notes,omitempty"`
-	Version      int         `json:"version"`
-	Lines        []OrderLine `json:"lines,omitempty"`
+	ID               uuid.UUID   `json:"id"`
+	CompanyID        uuid.UUID   `json:"company_id"`
+	DocNo            string      `json:"doc_no"`
+	Date             time.Time   `json:"doc_date"`
+	VendorID         uuid.UUID   `json:"vendor_id"`
+	VendorName       string      `json:"vendor_name"`
+	WarehouseID      uuid.UUID   `json:"warehouse_id"`
+	ExpectedDate     *time.Time  `json:"expected_date,omitempty"`
+	Subtotal         dec.Decimal `json:"subtotal"` // lines without tax
+	TaxTotal         dec.Decimal `json:"tax_total"`
+	Total            dec.Decimal `json:"total"` // with tax
+	PricesIncludeTax bool        `json:"prices_include_tax"`
+	Status           string      `json:"status"`
+	Notes            string      `json:"notes,omitempty"`
+	Version          int         `json:"version"`
+	Lines            []OrderLine `json:"lines,omitempty"`
 }
 
 // OrderLine is a purchase order line with how much of it was received and billed (base unit).
@@ -70,21 +79,24 @@ type OrderLine struct {
 	EnteredUom  uuid.UUID   `json:"entered_uom_id"`
 	Factor      dec.Decimal `json:"uom_factor"`
 	Qty         dec.Decimal `json:"qty"`
-	UnitPrice   dec.Decimal `json:"unit_price"`
-	LineTotal   dec.Decimal `json:"line_total"`
+	UnitPrice   dec.Decimal `json:"unit_price"` // without tax
+	LineTotal   dec.Decimal `json:"line_total"` // without tax
+	TaxGroupID  uuid.UUID   `json:"tax_group_id"`
+	TaxAmount   dec.Decimal `json:"tax_amount"`
 	QtyReceived dec.Decimal `json:"qty_received"`
 	QtyBilled   dec.Decimal `json:"qty_billed"`
 }
 
 func loadOrder(ctx context.Context, tx pgx.Tx, companyID, orderID uuid.UUID, lock bool) (Order, error) {
 	var o Order
-	q := `SELECT o.id, o.company_id, o.doc_no, o.doc_date, o.vendor_id, p.name, o.warehouse_id, o.expected_date, o.total, o.status, coalesce(o.notes, ''), o.version
+	q := `SELECT o.id, o.company_id, o.doc_no, o.doc_date, o.vendor_id, p.name, o.warehouse_id, o.expected_date, o.total, o.tax_total, o.prices_include_tax, o.status, coalesce(o.notes, ''), o.version
 	      FROM purchase.purchase_orders o JOIN core.parties p ON p.id = o.vendor_id WHERE o.id = $1 AND o.company_id = $2`
 	if lock {
 		q += ` FOR UPDATE OF o`
 	}
 	err := tx.QueryRow(ctx, q, orderID, companyID).Scan(&o.ID, &o.CompanyID, &o.DocNo, &o.Date, &o.VendorID, &o.VendorName, &o.WarehouseID,
-		&o.ExpectedDate, &o.Total, &o.Status, &o.Notes, &o.Version)
+		&o.ExpectedDate, &o.Total, &o.TaxTotal, &o.PricesIncludeTax, &o.Status, &o.Notes, &o.Version)
+	o.Subtotal = o.Total.Sub(o.TaxTotal)
 	if err == pgx.ErrNoRows {
 		return o, apperr.NotFound("purchase order")
 	}
@@ -92,7 +104,8 @@ func loadOrder(ctx context.Context, tx pgx.Tx, companyID, orderID uuid.UUID, loc
 		return o, err
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT l.id, l.line_no, l.item_id, i.name, l.entered_qty, l.entered_uom_id, l.uom_factor, l.qty, l.unit_price, l.line_total, l.qty_received, l.qty_billed
+		SELECT l.id, l.line_no, l.item_id, i.name, l.entered_qty, l.entered_uom_id, l.uom_factor, l.qty, l.unit_price, l.line_total,
+			coalesce(l.tax_group_id, '00000000-0000-0000-0000-000000000000'::uuid), l.tax_amount, l.qty_received, l.qty_billed
 		FROM purchase.purchase_order_lines l JOIN inventory.items i ON i.id = l.item_id WHERE l.purchase_order_id = $1 ORDER BY l.line_no`, orderID)
 	if err != nil {
 		return o, err
@@ -100,7 +113,7 @@ func loadOrder(ctx context.Context, tx pgx.Tx, companyID, orderID uuid.UUID, loc
 	defer rows.Close()
 	for rows.Next() {
 		var l OrderLine
-		if err := rows.Scan(&l.ID, &l.LineNo, &l.ItemID, &l.ItemName, &l.EnteredQty, &l.EnteredUom, &l.Factor, &l.Qty, &l.UnitPrice, &l.LineTotal, &l.QtyReceived, &l.QtyBilled); err != nil {
+		if err := rows.Scan(&l.ID, &l.LineNo, &l.ItemID, &l.ItemName, &l.EnteredQty, &l.EnteredUom, &l.Factor, &l.Qty, &l.UnitPrice, &l.LineTotal, &l.TaxGroupID, &l.TaxAmount, &l.QtyReceived, &l.QtyBilled); err != nil {
 			return o, err
 		}
 		o.Lines = append(o.Lines, l)
@@ -108,48 +121,86 @@ func loadOrder(ctx context.Context, tx pgx.Tx, companyID, orderID uuid.UUID, loc
 	return o, rows.Err()
 }
 
-// writeOrderLines replaces the lines of a draft order and returns its total.
-func writeOrderLines(ctx context.Context, tx pgx.Tx, id tenancy.Identity, companyID, orderID uuid.UUID, lines []OrderLineInput) (dec.Decimal, error) {
+// orderTotals are the amounts of an order written by writeOrderLines.
+type orderTotals struct {
+	Net, Tax  dec.Decimal
+	Inclusive bool
+}
+
+// writeOrderLines replaces the lines of a draft order, works out their tax and returns the totals.
+// Lines are stored without tax: what the goods will cost in stock.
+func writeOrderLines(ctx context.Context, tx pgx.Tx, id tenancy.Identity, companyID, orderID, vendorID uuid.UUID, date time.Time, pricesIncludeTax *bool, lines []OrderLineInput) (orderTotals, error) {
+	var out orderTotals
 	if len(lines) == 0 {
-		return dec.Zero, apperr.Validation("lines_required", "add at least one item")
+		return out, apperr.Validation("lines_required", "add at least one item")
 	}
 	if _, err := tx.Exec(ctx, `DELETE FROM purchase.purchase_order_lines WHERE purchase_order_id = $1`, orderID); err != nil {
-		return dec.Zero, err
+		return out, err
 	}
-	total := dec.Zero
+	rz, err := tax.NewResolver(ctx, tx, companyID, tax.Purchase, date)
+	if err != nil {
+		return out, err
+	}
+	out.Inclusive = rz.Inclusive(pricesIncludeTax)
+	type row struct {
+		item      inventory.Item
+		uomID     uuid.UUID
+		conv      inventory.Conv
+		lineTotal dec.Decimal
+		unitPrice dec.Decimal
+		group     uuid.UUID
+	}
+	rows := make([]row, len(lines))
+	inputs := make([]tax.LineInput, len(lines))
 	for i, l := range lines {
 		item, err := inventory.GetItem(ctx, tx, l.ItemID)
 		if err != nil {
-			return dec.Zero, err
+			return out, err
 		}
 		if item.CompanyID != companyID {
-			return dec.Zero, apperr.NotFound("item")
+			return out, apperr.NotFound("item")
 		}
 		if !l.Qty.IsPositive() {
-			return dec.Zero, apperr.Validation("bad_qty", "item %s: quantity must be greater than zero", item.Name)
+			return out, apperr.Validation("bad_qty", "item %s: quantity must be greater than zero", item.Name)
 		}
 		uomID, err := resolveUom(ctx, tx, item, l.UomID, l.Uom)
 		if err != nil {
-			return dec.Zero, err
+			return out, err
 		}
 		// An order is in the unit it was entered in; a dual-unit item is converted with its standard.
 		conv, err := inventory.ToBase(ctx, tx, item, item.StdQty2PerQty, l.Qty, uomID)
 		if err != nil {
-			return dec.Zero, err
+			return out, err
 		}
 		lineTotal, unitPrice, err := price(item.Name, l.Qty, l.UnitPrice, dec.Zero)
 		if err != nil {
-			return dec.Zero, err
+			return out, err
+		}
+		rv, err := rz.Line(ctx, tax.LineRef{ItemID: item.ID, CategoryID: item.CategoryID, PartyID: vendorID, GroupID: l.TaxGroupID})
+		if err != nil {
+			return out, err
+		}
+		rows[i] = row{item: item, uomID: uomID, conv: conv, lineTotal: lineTotal, unitPrice: unitPrice, group: rv.GroupID}
+		inputs[i] = rv.Input(lineTotal, out.Inclusive)
+	}
+	calc := tax.Calc(inputs, rz.Mode(out.Inclusive, nil))
+	for i, r := range rows {
+		lt := calc.Lines[i]
+		if !lt.Net.Equal(r.lineTotal) { // the price included tax
+			r.lineTotal, r.unitPrice = lt.Net, dec.Cost(dec.Div(lt.Net, lines[i].Qty))
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO purchase.purchase_order_lines (id, tenant_id, purchase_order_id, line_no, item_id, entered_qty, entered_uom_id, uom_factor, qty, unit_price, line_total)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-			ids.New(), id.TenantID, orderID, i+1, item.ID, dec.Qty(l.Qty), uomID, dec.Cost(conv.Factor), conv.Qty, unitPrice, lineTotal); err != nil {
-			return dec.Zero, err
+			INSERT INTO purchase.purchase_order_lines (id, tenant_id, purchase_order_id, line_no, item_id, entered_qty, entered_uom_id, uom_factor, qty, unit_price, line_total,
+				tax_group_id, tax_amount)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+			ids.New(), id.TenantID, orderID, i+1, r.item.ID, dec.Qty(lines[i].Qty), r.uomID, dec.Cost(r.conv.Factor), r.conv.Qty, r.unitPrice, r.lineTotal,
+			nullUUID(r.group), lt.Tax); err != nil {
+			return out, err
 		}
-		total = total.Add(lineTotal)
+		out.Net = out.Net.Add(r.lineTotal)
 	}
-	return total, nil
+	out.Tax = calc.Tax
+	return out, nil
 }
 
 // CreateOrder saves a draft purchase order. Nothing is posted until goods are received.
@@ -188,11 +239,13 @@ func CreateOrderTx(ctx context.Context, tx pgx.Tx, in OrderInput) (Order, error)
 		orderID, id.TenantID, companyID, docNo, orToday(in.Date), v.ID, warehouseID, in.ExpectedDate, nullUUID(in.QuotationID), nullStr(in.Notes), nullUUID(id.UserID)); err != nil {
 		return Order{}, err
 	}
-	total, err := writeOrderLines(ctx, tx, id, companyID, orderID, in.Lines)
+	date := orToday(in.Date)
+	totals, err := writeOrderLines(ctx, tx, id, companyID, orderID, v.ID, date, in.PricesIncludeTax, in.Lines)
 	if err != nil {
 		return Order{}, err
 	}
-	if _, err := tx.Exec(ctx, `UPDATE purchase.purchase_orders SET total = $2 WHERE id = $1`, orderID, total); err != nil {
+	if _, err := tx.Exec(ctx, `UPDATE purchase.purchase_orders SET total = $2, tax_total = $3, prices_include_tax = $4 WHERE id = $1`,
+		orderID, totals.Net.Add(totals.Tax), totals.Tax, totals.Inclusive); err != nil {
 		return Order{}, err
 	}
 	o, err := loadOrder(ctx, tx, companyID, orderID, false)
@@ -229,14 +282,15 @@ func (s *Service) UpdateOrder(ctx context.Context, orderID uuid.UUID, version in
 		if err != nil {
 			return err
 		}
-		total, err := writeOrderLines(ctx, tx, id, companyID, orderID, in.Lines)
+		date := orToday(in.Date)
+		totals, err := writeOrderLines(ctx, tx, id, companyID, orderID, v.ID, date, in.PricesIncludeTax, in.Lines)
 		if err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
 			UPDATE purchase.purchase_orders SET doc_date = $2, vendor_id = $3, warehouse_id = $4, expected_date = $5, notes = $6, total = $7,
-				version = version + 1, updated_at = now(), updated_by = $8 WHERE id = $1`,
-			orderID, orToday(in.Date), v.ID, warehouseID, in.ExpectedDate, nullStr(in.Notes), total, nullUUID(id.UserID)); err != nil {
+				tax_total = $9, prices_include_tax = $10, version = version + 1, updated_at = now(), updated_by = $8 WHERE id = $1`,
+			orderID, date, v.ID, warehouseID, in.ExpectedDate, nullStr(in.Notes), totals.Net.Add(totals.Tax), nullUUID(id.UserID), totals.Tax, totals.Inclusive); err != nil {
 			return err
 		}
 		if out, err = loadOrder(ctx, tx, companyID, orderID, false); err != nil {
@@ -270,7 +324,8 @@ func (s *Service) ListOrders(ctx context.Context, f ListFilter) (List[Order], er
 			return err
 		}
 		rows, err := tx.Query(ctx, `
-			SELECT o.id, o.company_id, o.doc_no, o.doc_date, o.vendor_id, p.name, o.warehouse_id, o.expected_date, o.total, o.status, coalesce(o.notes, ''), o.version
+			SELECT o.id, o.company_id, o.doc_no, o.doc_date, o.vendor_id, p.name, o.warehouse_id, o.expected_date, o.total, o.tax_total, o.prices_include_tax, o.status,
+				coalesce(o.notes, ''), o.version
 			FROM purchase.purchase_orders o JOIN core.parties p ON p.id = o.vendor_id`+
 			docWhere("o", `$2::uuid IS NULL OR o.vendor_id = $2`, ""), f.args(companyID)...)
 		if err != nil {
@@ -278,7 +333,9 @@ func (s *Service) ListOrders(ctx context.Context, f ListFilter) (List[Order], er
 		}
 		items, err := collect(rows, func(r pgx.Rows) (Order, error) {
 			var o Order
-			err := r.Scan(&o.ID, &o.CompanyID, &o.DocNo, &o.Date, &o.VendorID, &o.VendorName, &o.WarehouseID, &o.ExpectedDate, &o.Total, &o.Status, &o.Notes, &o.Version)
+			err := r.Scan(&o.ID, &o.CompanyID, &o.DocNo, &o.Date, &o.VendorID, &o.VendorName, &o.WarehouseID, &o.ExpectedDate, &o.Total, &o.TaxTotal,
+				&o.PricesIncludeTax, &o.Status, &o.Notes, &o.Version)
+			o.Subtotal = o.Total.Sub(o.TaxTotal)
 			return o, err
 		})
 		out = page(items, f.limit(), func(o Order) Cursor { return Cursor{o.Date, o.ID} })

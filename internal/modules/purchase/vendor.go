@@ -16,56 +16,63 @@ import (
 
 // Bill is a vendor bill as stored.
 type Bill struct {
-	ID            uuid.UUID   `json:"id"`
-	CompanyID     uuid.UUID   `json:"company_id"`
-	DocNo         string      `json:"doc_no"`
-	Date          time.Time   `json:"doc_date"`
-	Kind          string      `json:"kind"`
-	VendorID      uuid.UUID   `json:"vendor_id"`
-	VendorName    string      `json:"vendor_name"`
-	WarehouseID   uuid.UUID   `json:"warehouse_id"`
-	GRNID         uuid.UUID   `json:"grn_id"`
-	VendorRef     string      `json:"vendor_ref,omitempty"`
-	DueDate       time.Time   `json:"due_date"`
-	Subtotal      dec.Decimal `json:"subtotal"`
-	Freight       dec.Decimal `json:"freight_total"`
-	Total         dec.Decimal `json:"total"`
-	Paid          dec.Decimal `json:"paid_amount"`
-	Open          dec.Decimal `json:"open_amount"`
-	PaymentMethod string      `json:"payment_method,omitempty"`
-	Status        string      `json:"status"`
-	JournalID     uuid.UUID   `json:"journal_id"`
-	OpenItemID    uuid.UUID   `json:"open_item_id"`
-	CancelReason  string      `json:"cancel_reason,omitempty"`
-	Version       int         `json:"version"`
-	Lines         []BillLine  `json:"lines,omitempty"`
+	ID               uuid.UUID   `json:"id"`
+	CompanyID        uuid.UUID   `json:"company_id"`
+	DocNo            string      `json:"doc_no"`
+	Date             time.Time   `json:"doc_date"`
+	Kind             string      `json:"kind"`
+	VendorID         uuid.UUID   `json:"vendor_id"`
+	VendorName       string      `json:"vendor_name"`
+	WarehouseID      uuid.UUID   `json:"warehouse_id"`
+	GRNID            uuid.UUID   `json:"grn_id"`
+	VendorRef        string      `json:"vendor_ref,omitempty"`
+	DueDate          time.Time   `json:"due_date"`
+	Subtotal         dec.Decimal `json:"subtotal"`
+	Freight          dec.Decimal `json:"freight_total"`
+	TaxTotal         dec.Decimal `json:"tax_total"`
+	Total            dec.Decimal `json:"total"`     // Subtotal + Freight + TaxTotal
+	WHTTotal         dec.Decimal `json:"wht_total"` // withholding deducted: the vendor is owed Total − WHTTotal
+	PricesIncludeTax bool        `json:"prices_include_tax"`
+	Paid             dec.Decimal `json:"paid_amount"`
+	Open             dec.Decimal `json:"open_amount"`
+	PaymentMethod    string      `json:"payment_method,omitempty"`
+	Status           string      `json:"status"`
+	JournalID        uuid.UUID   `json:"journal_id"`
+	OpenItemID       uuid.UUID   `json:"open_item_id"`
+	CancelReason     string      `json:"cancel_reason,omitempty"`
+	Version          int         `json:"version"`
+	Lines            []BillLine  `json:"lines,omitempty"`
 }
 
 // BillLine is a vendor bill line as stored.
 type BillLine struct {
-	ID          uuid.UUID   `json:"id"`
-	LineNo      int         `json:"line_no"`
-	GRNLineID   uuid.UUID   `json:"grn_line_id"`
-	GRNID       uuid.UUID   `json:"grn_id"`       // the receipt of the line (bills against receipts)
-	WarehouseID uuid.UUID   `json:"warehouse_id"` // where the goods were received
-	ItemID      uuid.UUID   `json:"item_id"`
-	ItemName    string      `json:"item_name"`
-	LotID       uuid.UUID   `json:"lot_id"`
-	EnteredQty  dec.Decimal `json:"entered_qty"`
-	EnteredUom  uuid.UUID   `json:"entered_uom_id"`
-	Qty         dec.Decimal `json:"qty"`
-	Qty2        dec.Decimal `json:"qty2"`
-	UnitPrice   dec.Decimal `json:"unit_price"`
-	LineTotal   dec.Decimal `json:"line_total"`
-	LandedCost  dec.Decimal `json:"landed_cost"`
-	GRNValue    dec.Decimal `json:"grn_value"` // receipt value the line took off GRNI (bills against receipts)
-	ReturnedQty dec.Decimal `json:"returned_qty"`
-	CountMethod string      `json:"count_method,omitempty"`
+	ID             uuid.UUID   `json:"id"`
+	LineNo         int         `json:"line_no"`
+	GRNLineID      uuid.UUID   `json:"grn_line_id"`
+	GRNID          uuid.UUID   `json:"grn_id"`       // the receipt of the line (bills against receipts)
+	WarehouseID    uuid.UUID   `json:"warehouse_id"` // where the goods were received
+	ItemID         uuid.UUID   `json:"item_id"`
+	ItemName       string      `json:"item_name"`
+	LotID          uuid.UUID   `json:"lot_id"`
+	EnteredQty     dec.Decimal `json:"entered_qty"`
+	EnteredUom     uuid.UUID   `json:"entered_uom_id"`
+	Qty            dec.Decimal `json:"qty"`
+	Qty2           dec.Decimal `json:"qty2"`
+	UnitPrice      dec.Decimal `json:"unit_price"`
+	LineTotal      dec.Decimal `json:"line_total"`
+	LandedCost     dec.Decimal `json:"landed_cost"`
+	GRNValue       dec.Decimal `json:"grn_value"` // receipt value the line took off GRNI (bills against receipts)
+	ReturnedQty    dec.Decimal `json:"returned_qty"`
+	CountMethod    string      `json:"count_method,omitempty"`
+	TaxGroupID     uuid.UUID   `json:"tax_group_id"`
+	TaxAmount      dec.Decimal `json:"tax_amount"`
+	TaxRecoverable dec.Decimal `json:"tax_recoverable"`
+	WHTAmount      dec.Decimal `json:"wht_amount"`
 }
 
 const billCols = `b.id, b.company_id, b.doc_no, b.doc_date, b.kind, b.vendor_id, p.name, b.warehouse_id,
-	coalesce(b.grn_id, '00000000-0000-0000-0000-000000000000'::uuid), coalesce(b.vendor_ref, ''), b.due_date, b.subtotal, b.freight_total, b.total,
-	b.paid_amount, coalesce(o.open_amount, 0), coalesce(b.payment_method, ''), b.status,
+	coalesce(b.grn_id, '00000000-0000-0000-0000-000000000000'::uuid), coalesce(b.vendor_ref, ''), b.due_date, b.subtotal, b.freight_total, b.tax_total, b.total,
+	b.wht_total, b.prices_include_tax, b.paid_amount, coalesce(o.open_amount, 0), coalesce(b.payment_method, ''), b.status,
 	coalesce(b.journal_id, '00000000-0000-0000-0000-000000000000'::uuid), coalesce(b.open_item_id, '00000000-0000-0000-0000-000000000000'::uuid),
 	coalesce(b.cancel_reason, ''), b.version`
 
@@ -74,7 +81,7 @@ const billFrom = ` FROM purchase.vendor_bills b JOIN core.parties p ON p.id = b.
 func scanBill(row pgx.Row) (Bill, error) {
 	var b Bill
 	err := row.Scan(&b.ID, &b.CompanyID, &b.DocNo, &b.Date, &b.Kind, &b.VendorID, &b.VendorName, &b.WarehouseID, &b.GRNID, &b.VendorRef, &b.DueDate,
-		&b.Subtotal, &b.Freight, &b.Total, &b.Paid, &b.Open, &b.PaymentMethod, &b.Status, &b.JournalID, &b.OpenItemID, &b.CancelReason, &b.Version)
+		&b.Subtotal, &b.Freight, &b.TaxTotal, &b.Total, &b.WHTTotal, &b.PricesIncludeTax, &b.Paid, &b.Open, &b.PaymentMethod, &b.Status, &b.JournalID, &b.OpenItemID, &b.CancelReason, &b.Version)
 	return b, err
 }
 
@@ -99,7 +106,7 @@ func loadBillLines(ctx context.Context, tx pgx.Tx, billID uuid.UUID) ([]BillLine
 	rows, err := tx.Query(ctx, `
 		SELECT l.id, l.line_no, coalesce(l.grn_line_id, `+zeroID+`), coalesce(gl.grn_id, `+zeroID+`), coalesce(gl.warehouse_id, b.warehouse_id),
 			l.item_id, i.name, l.lot_id, l.entered_qty, l.entered_uom_id, l.qty, l.qty2, l.unit_price, l.line_total, l.landed_cost, l.grn_value,
-			l.returned_qty, coalesce(l.count_method, '')
+			l.returned_qty, coalesce(l.count_method, ''), coalesce(l.tax_group_id, `+zeroID+`), l.tax_amount, l.tax_recoverable, l.wht_amount
 		FROM purchase.vendor_bill_lines l JOIN purchase.vendor_bills b ON b.id = l.vendor_bill_id JOIN inventory.items i ON i.id = l.item_id
 		LEFT JOIN purchase.grn_lines gl ON gl.id = l.grn_line_id
 		WHERE l.vendor_bill_id = $1 ORDER BY l.line_no`, billID)
@@ -109,7 +116,8 @@ func loadBillLines(ctx context.Context, tx pgx.Tx, billID uuid.UUID) ([]BillLine
 	return collect(rows, func(r pgx.Rows) (BillLine, error) {
 		var l BillLine
 		err := r.Scan(&l.ID, &l.LineNo, &l.GRNLineID, &l.GRNID, &l.WarehouseID, &l.ItemID, &l.ItemName, &l.LotID, &l.EnteredQty, &l.EnteredUom,
-			&l.Qty, &l.Qty2, &l.UnitPrice, &l.LineTotal, &l.LandedCost, &l.GRNValue, &l.ReturnedQty, &l.CountMethod)
+			&l.Qty, &l.Qty2, &l.UnitPrice, &l.LineTotal, &l.LandedCost, &l.GRNValue, &l.ReturnedQty, &l.CountMethod,
+			&l.TaxGroupID, &l.TaxAmount, &l.TaxRecoverable, &l.WHTAmount)
 		return l, err
 	})
 }

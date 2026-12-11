@@ -12,6 +12,7 @@ import (
 
 	"github.com/erp/erp/internal/modules/acct"
 	"github.com/erp/erp/internal/modules/inventory"
+	"github.com/erp/erp/internal/modules/tax"
 	"github.com/erp/erp/internal/platform/audit"
 	"github.com/erp/erp/internal/platform/auth"
 	"github.com/erp/erp/internal/platform/tenancy"
@@ -33,6 +34,8 @@ type ReceiveLine struct {
 	// QCRequired holds the goods in stock state "qc" (not available for sale or use) until DecideQC
 	// accepts or rejects them.
 	QCRequired bool `json:"qc_required"`
+	// TaxGroupID changes the tax the bill will charge on the line. Nil keeps the order line's.
+	TaxGroupID *uuid.UUID `json:"tax_group_id"`
 	Capture
 }
 
@@ -70,6 +73,7 @@ type GRNLine struct {
 	QtyRejected dec.Decimal `json:"qty_rejected"`
 	QtyAccepted dec.Decimal `json:"qty_accepted"`
 	QtyBilled   dec.Decimal `json:"qty_billed"`
+	TaxGroupID  uuid.UUID   `json:"tax_group_id"` // the tax the bill charges (uuid.Nil: resolved when billed)
 }
 
 // billable is what the vendor can still bill on the line.
@@ -168,6 +172,7 @@ func ReceiveGoodsTx(ctx context.Context, tx pgx.Tx, in ReceiveInput) (GRN, error
 		return out, err
 	}
 
+	var rz *tax.Resolver // only to check a tax group given on receipt
 	var moves []inventory.Move
 	var jl []acct.Line
 	total := dec.Zero
@@ -210,13 +215,26 @@ func ReceiveGoodsTx(ctx context.Context, tx pgx.Tx, in ReceiveInput) (GRN, error
 		if l.QCRequired {
 			state, qcStatus, pending, accepted = inventory.StateQC, "pending", r.Qty, dec.Zero
 		}
+		group := ol.TaxGroupID
+		if l.TaxGroupID != nil {
+			if group = *l.TaxGroupID; group != uuid.Nil {
+				if rz == nil {
+					if rz, err = tax.NewResolver(ctx, tx, companyID, tax.Purchase, date); err != nil {
+						return out, err
+					}
+				}
+				if _, err := rz.Group(ctx, group); err != nil {
+					return out, err
+				}
+			}
+		}
 		unitCost := dec.Cost(dec.Div(value, r.Qty))
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO purchase.grn_lines (id, tenant_id, grn_id, line_no, po_line_id, item_id, lot_id, warehouse_id, entered_qty, entered_uom_id, uom_factor,
-				qty, qty2, unit_cost, value, count_method, sample_qty, sample_weight, qc_required, qc_status, qty_pending)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)`,
+				qty, qty2, unit_cost, value, count_method, sample_qty, sample_weight, qc_required, qc_status, qty_pending, tax_group_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)`,
 			lineID, id.TenantID, grnID, i+1, ol.ID, item.ID, r.LotID, o.WarehouseID, dec.Qty(l.Qty), r.UomID, dec.Cost(r.Factor),
-			r.Qty, r.Qty2, unitCost, value, nullStr(r.Method), sq, sw, l.QCRequired, qcStatus, pending); err != nil {
+			r.Qty, r.Qty2, unitCost, value, nullStr(r.Method), sq, sw, l.QCRequired, qcStatus, pending, nullUUID(group)); err != nil {
 			return out, err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE purchase.purchase_order_lines SET qty_received = qty_received + $2 WHERE id = $1`, ol.ID, r.Qty); err != nil {
@@ -234,6 +252,7 @@ func ReceiveGoodsTx(ctx context.Context, tx pgx.Tx, in ReceiveInput) (GRN, error
 			ID: lineID, OrderLineID: ol.ID, ItemID: item.ID, ItemName: item.Name, LotID: r.LotID, WarehouseID: o.WarehouseID, EnteredQty: l.Qty,
 			Qty: r.Qty, Qty2: r.Qty2, UnitCost: unitCost, Value: value, QCRequired: l.QCRequired, QCStatus: qcStatus,
 			QtyPending: pending, QtyRejected: dec.Zero, QtyAccepted: accepted, QtyBilled: dec.Zero,
+			TaxGroupID: group,
 		})
 	}
 	if _, err := inventory.Post(ctx, tx, companyID, moves); err != nil {
@@ -283,7 +302,8 @@ func loadGRN(ctx context.Context, tx pgx.Tx, companyID, grnID uuid.UUID, lock bo
 	}
 	rows, err := tx.Query(ctx, `
 		SELECT l.id, l.po_line_id, l.item_id, i.name, l.lot_id, l.warehouse_id, l.entered_qty, l.qty, l.qty2, l.unit_cost, l.value,
-			l.qc_required, l.qc_status, l.qty_pending, l.qty_rejected, l.qty_billed
+			l.qc_required, l.qc_status, l.qty_pending, l.qty_rejected, l.qty_billed,
+			coalesce(l.tax_group_id, '00000000-0000-0000-0000-000000000000'::uuid)
 		FROM purchase.grn_lines l JOIN inventory.items i ON i.id = l.item_id WHERE l.grn_id = $1 ORDER BY l.line_no`, grnID)
 	if err != nil {
 		return g, err
@@ -291,7 +311,7 @@ func loadGRN(ctx context.Context, tx pgx.Tx, companyID, grnID uuid.UUID, lock bo
 	g.Lines, err = collect(rows, func(r pgx.Rows) (GRNLine, error) {
 		var l GRNLine
 		err := r.Scan(&l.ID, &l.OrderLineID, &l.ItemID, &l.ItemName, &l.LotID, &l.WarehouseID, &l.EnteredQty, &l.Qty, &l.Qty2, &l.UnitCost, &l.Value,
-			&l.QCRequired, &l.QCStatus, &l.QtyPending, &l.QtyRejected, &l.QtyBilled)
+			&l.QCRequired, &l.QCStatus, &l.QtyPending, &l.QtyRejected, &l.QtyBilled, &l.TaxGroupID)
 		l.QtyAccepted = l.Qty.Sub(l.QtyPending).Sub(l.QtyRejected)
 		return l, err
 	})
@@ -376,8 +396,11 @@ type BillGRNLine struct {
 	// Qty is in the unit the receipt line was entered in. Zero bills everything accepted and not
 	// yet billed on the line.
 	Qty dec.Decimal `json:"entered_qty"`
-	// UnitPrice per entered unit. Nil bills at the order price.
+	// UnitPrice per entered unit. Nil bills at the order price (without tax).
 	UnitPrice *dec.Decimal `json:"unit_price"`
+	// TaxGroupID sets the tax of the line. Nil uses the receipt line's (from the order), else
+	// resolves it; the zero uuid means no tax.
+	TaxGroupID *uuid.UUID `json:"tax_group_id"`
 }
 
 // BillGRNInput is the vendor's bill for one goods receipt. With no lines the whole receipt (what QC
@@ -394,6 +417,12 @@ type BillGRNInput struct {
 	// company's tolerance (settings: purchase.price_tolerance_pct, default 0).
 	AcceptVariance bool          `json:"accept_variance"`
 	Payment        *PaymentInput `json:"payment"`
+	// PricesIncludeTax says the unit prices given include tax; nil uses the company setting.
+	// Lines billed at the order price never include tax.
+	PricesIncludeTax *bool `json:"prices_include_tax"`
+	// WithholdingCodeID sets the withholding deducted from the vendor. Nil uses the vendor's; the
+	// zero uuid means none.
+	WithholdingCodeID *uuid.UUID `json:"withholding_code_id"`
 }
 
 // BillReceiptsInput is one vendor bill covering one or more goods receipts of the same vendor (a
@@ -401,21 +430,23 @@ type BillGRNInput struct {
 // receipts is billed at the order price. With lines, GRNIDs may be left out: the receipts are those
 // of the lines.
 type BillReceiptsInput struct {
-	CompanyID      uuid.UUID     `json:"company_id"`
-	GRNIDs         []uuid.UUID   `json:"grn_ids"`
-	Date           time.Time     `json:"-"`
-	DueDate        *time.Time    `json:"-"`
-	VendorRef      string        `json:"vendor_ref"`
-	Notes          string        `json:"notes"`
-	Lines          []BillGRNLine `json:"lines"`
-	AcceptVariance bool          `json:"accept_variance"` // see BillGRNInput.AcceptVariance
-	Payment        *PaymentInput `json:"payment"`
+	CompanyID         uuid.UUID     `json:"company_id"`
+	GRNIDs            []uuid.UUID   `json:"grn_ids"`
+	Date              time.Time     `json:"-"`
+	DueDate           *time.Time    `json:"-"`
+	VendorRef         string        `json:"vendor_ref"`
+	Notes             string        `json:"notes"`
+	Lines             []BillGRNLine `json:"lines"`
+	AcceptVariance    bool          `json:"accept_variance"` // see BillGRNInput.AcceptVariance
+	Payment           *PaymentInput `json:"payment"`
+	PricesIncludeTax  *bool         `json:"prices_include_tax"`  // see BillGRNInput.PricesIncludeTax
+	WithholdingCodeID *uuid.UUID    `json:"withholding_code_id"` // see BillGRNInput.WithholdingCodeID
 }
 
 func (in BillGRNInput) receipts() BillReceiptsInput {
 	return BillReceiptsInput{
 		CompanyID: in.CompanyID, GRNIDs: []uuid.UUID{in.GRNID}, Date: in.Date, DueDate: in.DueDate, VendorRef: in.VendorRef, Notes: in.Notes,
-		Lines: in.Lines, AcceptVariance: in.AcceptVariance, Payment: in.Payment,
+		Lines: in.Lines, AcceptVariance: in.AcceptVariance, Payment: in.Payment, PricesIncludeTax: in.PricesIncludeTax, WithholdingCodeID: in.WithholdingCodeID,
 	}
 }
 
@@ -434,8 +465,12 @@ func BillGRNTx(ctx context.Context, tx pgx.Tx, in BillGRNInput) (PurchaseResult,
 // accepted and was not billed yet. Price: a difference from the order price beyond the tolerance
 // needs AcceptVariance, else the bill is refused (match_out_of_tolerance).
 //
-//	Dr GRNI (receipt value) / Cr AP (bill amount)
-//	difference: Dr/Cr Inventory for units still in stock (revalue move) · Dr/Cr Purchase Price Variance for units already issued
+//	Dr GRNI (receipt value) · Dr Input Tax (recoverable tax) / Cr AP (bill amount with tax)
+//	difference and tax not recoverable: Dr/Cr Inventory for units still in stock (revalue move) · Dr/Cr Purchase Price Variance for units already issued
+//	withholding: Dr AP / Cr Withholding Tax Payable
+//
+// Each line takes the tax group given on the bill, else its receipt's (from the order), else the
+// resolved one (item, category, vendor, company default).
 func (s *Service) BillReceipts(ctx context.Context, in BillReceiptsInput) (PurchaseResult, error) {
 	var out PurchaseResult
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -586,7 +621,19 @@ func BillReceiptsTx(ctx context.Context, tx pgx.Tx, in BillReceiptsInput) (Purch
 		grnValue  dec.Decimal // what the receipt booked for these units
 		stockDiff dec.Decimal
 		ppv       dec.Decimal
+		group     uuid.UUID
+		res       tax.LineResult
 	}
+	rz, err := tax.NewResolver(ctx, tx, companyID, tax.Purchase, date)
+	if err != nil {
+		return out, err
+	}
+	inclusive := rz.Inclusive(in.PricesIncludeTax)
+	wh, err := rz.Withholding(ctx, v.ID, in.WithholdingCodeID)
+	if err != nil {
+		return out, err
+	}
+	var inputs []tax.LineInput
 	pools := newPoolTracker(companyID)
 	var bl []billed
 	var billedGRNs []*GRN
@@ -646,6 +693,32 @@ func BillReceiptsTx(ctx context.Context, tx pgx.Tx, in BillReceiptsInput) (Purch
 		if l.UnitPrice == nil {
 			b.amount = b.grnValue // billed as ordered: no difference by construction
 		}
+		// Tax: the group given on the bill, else the receipt's (from the order), else resolved. A
+		// price given on the bill may include tax; the order price never does.
+		ref := tax.LineRef{ItemID: b.item.ID, CategoryID: b.item.CategoryID, PartyID: v.ID, GroupID: l.TaxGroupID}
+		if ref.GroupID == nil && gl.TaxGroupID != uuid.Nil {
+			g := gl.TaxGroupID
+			ref.GroupID = &g
+		}
+		rv, err := rz.Line(ctx, ref)
+		if err != nil {
+			return out, err
+		}
+		b.group = rv.GroupID
+		inputs = append(inputs, rv.Input(b.amount, inclusive && l.UnitPrice != nil))
+		bl = append(bl, b)
+		if !onBill[b.doc.ID] {
+			onBill[b.doc.ID] = true
+			billedGRNs = append(billedGRNs, b.doc)
+		}
+	}
+	calc := tax.Calc(inputs, rz.Mode(false, wh))
+	for i := range bl {
+		b := &bl[i]
+		b.res = calc.Lines[i]
+		if !b.res.Net.Equal(b.amount) { // the price included tax
+			b.amount, b.unitPrice = b.res.Net, dec.Cost(dec.Div(b.res.Net, b.entered))
+		}
 		diff := b.amount.Sub(b.grnValue)
 		if !diff.IsZero() {
 			pct := dec.I(100)
@@ -655,16 +728,14 @@ func BillReceiptsTx(ctx context.Context, tx pgx.Tx, in BillReceiptsInput) (Purch
 			if pct.GreaterThan(settings.PriceTolerancePct) && outOfTolerance == "" {
 				outOfTolerance = b.item.Name + ": billed " + b.amount.String() + " against " + b.grnValue.String() + " received (" + pct.Round(2).String() + "% off)"
 			}
-			if b.stockDiff, b.ppv, err = pools.split(ctx, tx, b.item, gl.LotID, b.qty, diff); err != nil {
+		}
+		// The price difference and the tax that cannot be claimed back change what the goods cost.
+		if cost := diff.Add(b.res.NonRecoverable); !cost.IsZero() {
+			if b.stockDiff, b.ppv, err = pools.split(ctx, tx, b.item, b.grn.LotID, b.qty, cost); err != nil {
 				return out, err
 			}
 		}
 		subtotal = subtotal.Add(b.amount)
-		bl = append(bl, b)
-		if !onBill[b.doc.ID] {
-			onBill[b.doc.ID] = true
-			billedGRNs = append(billedGRNs, b.doc)
-		}
 	}
 	if outOfTolerance != "" {
 		if !in.AcceptVariance {
@@ -675,9 +746,13 @@ func BillReceiptsTx(ctx context.Context, tx pgx.Tx, in BillReceiptsInput) (Purch
 		}
 	}
 
+	total, wht := subtotal.Add(calc.Tax), calc.Withholding
 	head := billHeader{
 		ID: billID, CompanyID: companyID, DocNo: docNo, Date: date, Kind: "standard", VendorID: v.ID, WarehouseID: billedGRNs[0].WarehouseID,
-		VendorRef: in.VendorRef, DueDate: due, Subtotal: subtotal, Total: subtotal, Notes: in.Notes,
+		VendorRef: in.VendorRef, DueDate: due, Subtotal: subtotal, Tax: calc.Tax, WHT: wht, Total: total, Inclusive: inclusive, Notes: in.Notes,
+	}
+	if wh != nil {
+		head.WHTCodeID = wh.CodeID
 	}
 	if len(billedGRNs) == 1 {
 		head.GRNID = billedGRNs[0].ID // a bill for several receipts names them on its lines
@@ -687,12 +762,15 @@ func BillReceiptsTx(ctx context.Context, tx pgx.Tx, in BillReceiptsInput) (Purch
 	}
 	var moves []inventory.Move
 	var jl []acct.Line
+	billLineIDs := make([]uuid.UUID, len(bl))
 	for i, b := range bl {
+		billLineIDs[i] = b.lineID
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO purchase.vendor_bill_lines (id, tenant_id, company_id, vendor_bill_id, line_no, grn_line_id, item_id, lot_id, entered_qty, entered_uom_id,
-				uom_factor, qty, qty2, unit_price, line_total, grn_value)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
-			b.lineID, id.TenantID, companyID, billID, i+1, b.grn.ID, b.item.ID, b.grn.LotID, b.entered, b.uomID, b.factor, b.qty, b.qty2, b.unitPrice, b.amount, b.grnValue); err != nil {
+				uom_factor, qty, qty2, unit_price, line_total, grn_value, tax_group_id, tax_amount, tax_recoverable, wht_amount)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
+			b.lineID, id.TenantID, companyID, billID, i+1, b.grn.ID, b.item.ID, b.grn.LotID, b.entered, b.uomID, b.factor, b.qty, b.qty2, b.unitPrice, b.amount, b.grnValue,
+			nullUUID(b.group), b.res.Tax, b.res.Recoverable, b.res.Withholding); err != nil {
 			return out, err
 		}
 		if _, err := tx.Exec(ctx, `UPDATE purchase.grn_lines SET qty_billed = qty_billed + $2 WHERE id = $1`, b.grn.ID, b.qty); err != nil {
@@ -708,24 +786,34 @@ func BillReceiptsTx(ctx context.Context, tx pgx.Tx, in BillReceiptsInput) (Purch
 				Date: date, ItemID: b.item.ID, LotID: b.grn.LotID, WarehouseID: b.grn.WarehouseID, Value: &val,
 				MoveType: "revalue", SourceType: SrcVendorBill, SourceID: billID, SourceLineID: b.lineID, PartyID: v.ID,
 			})
-			jl = append(jl, acct.Dr(acct.RoleInventory, b.stockDiff).WithItem(b.item.ID, b.item.CategoryID).WithMemo("Bill price differs from order"))
+			jl = append(jl, acct.Dr(acct.RoleInventory, b.stockDiff).WithItem(b.item.ID, b.item.CategoryID).WithMemo("Bill price or tax differs from order"))
 		}
 		if !b.ppv.IsZero() {
 			jl = append(jl, acct.Dr(RolePurchasePriceVariance, b.ppv).WithItem(b.item.ID, b.item.CategoryID).WithMemo("Price difference on goods already issued"))
 		}
 		out.Lines = append(out.Lines, PurchasedLine{
 			ID: b.lineID, ItemID: b.item.ID, LotID: b.grn.LotID, Qty: b.qty, Qty2: b.qty2, UnitPrice: b.unitPrice, LineTotal: b.amount,
-			UnitCost: dec.Cost(dec.Div(b.amount, b.qty)),
+			UnitCost: dec.Cost(dec.Div(b.amount.Add(b.res.NonRecoverable), b.qty)), TaxGroupID: b.group, TaxAmount: b.res.Tax, Withholding: b.res.Withholding,
 		})
 	}
 	if _, err := inventory.Post(ctx, tx, companyID, moves); err != nil {
 		return out, err
 	}
-	jl = append(jl, acct.Cr(acct.RoleAP, subtotal).WithParty(v.ID))
+	entries := calc.Entries(tax.DirectionInput, billLineIDs)
+	jl = append(jl, tax.PostingLines(entries)...)
+	jl = append(jl, acct.Cr(acct.RoleAP, total).WithParty(v.ID))
+	if wht.IsPositive() {
+		jl = append(jl, acct.Dr(acct.RoleAP, wht).WithParty(v.ID).WithMemo("Withholding tax"))
+	}
 	journalID, err := acct.Post(ctx, tx, acct.Journal{
 		CompanyID: companyID, Date: date, SourceType: SrcVendorBill, SourceID: billID, Memo: "Bill " + docNo + " for " + docList(billedGRNs), Lines: jl,
 	})
 	if err != nil {
+		return out, err
+	}
+	if err := tax.Record(ctx, tx, tax.Doc{
+		CompanyID: companyID, Date: date, SourceType: SrcVendorBill, SourceID: billID, DocNo: docNo, PartyID: v.ID, JournalID: journalID,
+	}, entries); err != nil {
 		return out, err
 	}
 	for _, g := range billedGRNs {
@@ -737,7 +825,7 @@ func BillReceiptsTx(ctx context.Context, tx pgx.Tx, in BillReceiptsInput) (Purch
 		}
 		out.GRNIDs = append(out.GRNIDs, g.ID)
 	}
-	st, err := settleBill(ctx, tx, companyID, v, billID, docNo, date, due, subtotal, journalID, in.Payment)
+	st, err := settleBill(ctx, tx, companyID, v, billID, docNo, date, due, total, wht, journalID, in.Payment)
 	if err != nil {
 		return out, err
 	}
@@ -749,7 +837,7 @@ func BillReceiptsTx(ctx context.Context, tx pgx.Tx, in BillReceiptsInput) (Purch
 		return out, err
 	}
 	out.BillID, out.DocNo, out.JournalID, out.OpenItemID, out.DueDate = billID, docNo, journalID, st.OpenItemID, due
-	out.Subtotal, out.Total = subtotal, subtotal
+	out.Subtotal, out.Tax, out.Total, out.Withholding, out.Payable, out.Taxes = subtotal, calc.Tax, total, wht, total.Sub(wht), calc.Taxes
 	out.AdvanceApplied, out.Paid, out.Open, out.PaymentID, out.VendorBalance = st.Advance, st.Paid, st.Open, st.PaymentID, bal.Neg()
 	action := audit.ActionPost
 	if outOfTolerance != "" {

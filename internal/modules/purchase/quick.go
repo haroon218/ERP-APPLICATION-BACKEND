@@ -9,6 +9,7 @@ import (
 
 	"github.com/erp/erp/internal/modules/acct"
 	"github.com/erp/erp/internal/modules/inventory"
+	"github.com/erp/erp/internal/modules/tax"
 	"github.com/erp/erp/internal/platform/audit"
 	"github.com/erp/erp/internal/platform/tenancy"
 	"github.com/erp/erp/internal/shared/apperr"
@@ -52,6 +53,9 @@ type QuickPurchaseLine struct {
 	// LotNo names the lot of a lot-tracked item; empty generates one.
 	LotNo      string     `json:"lot_no"`
 	ExpiryDate *time.Time `json:"-"`
+	// TaxGroupID sets the tax of the line. Nil resolves it (item, category, vendor, company
+	// default); the zero uuid means no tax.
+	TaxGroupID *uuid.UUID `json:"tax_group_id"`
 	Capture
 }
 
@@ -68,22 +72,30 @@ type QuickPurchaseInput struct {
 	Notes     string              `json:"notes"`
 	Lines     []QuickPurchaseLine `json:"lines"`
 	Charges   []ChargeInput       `json:"charges"`
+	// PricesIncludeTax says the prices include tax; nil uses the company setting.
+	PricesIncludeTax *bool `json:"prices_include_tax"`
+	// WithholdingCodeID sets the withholding deducted from the vendor. Nil uses the vendor's; the
+	// zero uuid means none.
+	WithholdingCodeID *uuid.UUID `json:"withholding_code_id"`
 	// Payment nil buys on credit.
 	Payment *PaymentInput `json:"payment"`
 }
 
 // PurchasedLine is a posted bill line.
 type PurchasedLine struct {
-	ID         uuid.UUID   `json:"id"`
-	ItemID     uuid.UUID   `json:"item_id"`
-	LotID      uuid.UUID   `json:"lot_id"`
-	LotNo      string      `json:"lot_no,omitempty"`
-	Qty        dec.Decimal `json:"qty"`  // base unit
-	Qty2       dec.Decimal `json:"qty2"` // secondary unit
-	UnitPrice  dec.Decimal `json:"unit_price"`
-	LineTotal  dec.Decimal `json:"line_total"`
-	LandedCost dec.Decimal `json:"landed_cost"`
-	UnitCost   dec.Decimal `json:"unit_cost"` // per base unit, charges included
+	ID          uuid.UUID   `json:"id"`
+	ItemID      uuid.UUID   `json:"item_id"`
+	LotID       uuid.UUID   `json:"lot_id"`
+	LotNo       string      `json:"lot_no,omitempty"`
+	Qty         dec.Decimal `json:"qty"`        // base unit
+	Qty2        dec.Decimal `json:"qty2"`       // secondary unit
+	UnitPrice   dec.Decimal `json:"unit_price"` // without tax
+	LineTotal   dec.Decimal `json:"line_total"` // without tax
+	LandedCost  dec.Decimal `json:"landed_cost"`
+	UnitCost    dec.Decimal `json:"unit_cost"` // per base unit, charges and tax that cannot be claimed back included
+	TaxGroupID  uuid.UUID   `json:"tax_group_id"`
+	TaxAmount   dec.Decimal `json:"tax_amount"`
+	Withholding dec.Decimal `json:"withholding"`
 }
 
 // PurchaseResult is a posted purchase bill.
@@ -95,7 +107,10 @@ type PurchaseResult struct {
 	DueDate        time.Time       `json:"due_date"`
 	Subtotal       dec.Decimal     `json:"subtotal"`
 	Charges        dec.Decimal     `json:"charges_total"` // all charges, whoever is paid
-	Total          dec.Decimal     `json:"total"`         // what the purchase vendor is owed for this bill
+	Tax            dec.Decimal     `json:"tax_total"`     // tax on the lines and the vendor's own charges
+	Total          dec.Decimal     `json:"total"`         // the bill with tax: lines, the vendor's own charges and tax
+	Withholding    dec.Decimal     `json:"withholding_total"`
+	Payable        dec.Decimal     `json:"payable"` // what the purchase vendor is owed: Total − Withholding
 	AdvanceApplied dec.Decimal     `json:"advance_applied"`
 	Paid           dec.Decimal     `json:"paid_amount"`
 	Open           dec.Decimal     `json:"open_amount"`
@@ -104,12 +119,15 @@ type PurchaseResult struct {
 	GRNIDs         []uuid.UUID     `json:"grn_ids,omitempty"` // receipts the bill covers (bills against receipts)
 	Lines          []PurchasedLine `json:"lines"`
 	LandedCosts    []LandedCost    `json:"landed_costs,omitempty"`
+	Taxes          []tax.CodeTotal `json:"taxes,omitempty"` // tax per code
 }
 
 // QuickPurchase posts a purchase in one transaction: the bill, lots, stock in, the journal, the
 // payable with its due date, advances the vendor holds, and the payment.
 //
-//	Dr Inventory (line total + its share of charges) / Cr AP vendor · Cr AP or Cash for charges paid to others
+//	Dr Inventory (net line total + tax not recoverable + its share of charges) · Dr Input Tax
+//		/ Cr AP vendor (gross) · Cr AP or Cash for charges paid to others
+//	withholding: Dr AP vendor / Cr Withholding Tax Payable
 //	then, if paid: Dr AP vendor / Cr Cash or Bank (acct.PostPayment)
 func (s *Service) QuickPurchase(ctx context.Context, in QuickPurchaseInput) (PurchaseResult, error) {
 	var out PurchaseResult
@@ -308,11 +326,22 @@ func QuickPurchaseTx(ctx context.Context, tx pgx.Tx, in QuickPurchaseInput) (Pur
 		return out, err
 	}
 
-	// Lines: units, second measure, lots, amounts.
+	// Tax: whether prices include it, and the withholding deducted from the vendor.
+	rz, err := tax.NewResolver(ctx, tx, companyID, tax.Purchase, date)
+	if err != nil {
+		return out, err
+	}
+	inclusive := rz.Inclusive(in.PricesIncludeTax)
+	wh, err := rz.Withholding(ctx, v.ID, in.WithholdingCodeID)
+	if err != nil {
+		return out, err
+	}
+
+	// Lines: units, second measure, lots, amounts, tax.
 	recs := make([]received, len(in.Lines))
-	alloc := make([]allocLine, len(in.Lines))
 	lineIDs := make([]uuid.UUID, len(in.Lines))
-	subtotal := dec.Zero
+	inputs := make([]tax.LineInput, len(in.Lines))
+	groups := make([]uuid.UUID, len(in.Lines))
 	for i, l := range in.Lines {
 		item, err := inventory.GetItem(ctx, tx, l.ItemID)
 		if err != nil {
@@ -334,54 +363,78 @@ func QuickPurchaseTx(ctx context.Context, tx pgx.Tx, in QuickPurchaseInput) (Pur
 		if err := ensureLot(ctx, tx, companyID, v.ID, SrcVendorBill, billID, &r, l.LotNo, l.ExpiryDate); err != nil {
 			return out, err
 		}
+		rv, err := rz.Line(ctx, tax.LineRef{ItemID: item.ID, CategoryID: item.CategoryID, PartyID: v.ID, GroupID: l.TaxGroupID})
+		if err != nil {
+			return out, err
+		}
+		inputs[i], groups[i] = rv.Input(r.LineTotal, inclusive), rv.GroupID
 		lineIDs[i] = ids.New()
 		recs[i] = r
-		alloc[i] = allocLine{LineID: lineIDs[i], Item: item, LotID: r.LotID, Qty: r.Qty, LineTotal: r.LineTotal}
+	}
+	calc := tax.Calc(inputs, rz.Mode(inclusive, wh))
+	alloc := make([]allocLine, len(recs))
+	subtotal := dec.Zero
+	for i := range recs {
+		r := &recs[i]
+		if net := calc.Lines[i].Net; !net.Equal(r.LineTotal) { // the price included tax
+			r.LineTotal, r.UnitPrice = net, dec.Cost(dec.Div(net, in.Lines[i].Qty))
+		}
+		alloc[i] = allocLine{LineID: lineIDs[i], Item: r.Item, LotID: r.LotID, Qty: r.Qty, LineTotal: r.LineTotal}
 		subtotal = subtotal.Add(r.LineTotal)
 	}
 
 	// Charges: every share goes into the cost of the goods coming in.
-	plans, err := planCharges(ctx, tx, companyID, v, alloc, in.Charges)
+	plans, err := planCharges(ctx, tx, companyID, rz, v, alloc, in.Charges)
 	if err != nil {
 		return out, err
 	}
 	landed := make([]dec.Decimal, len(recs))
-	ownCharges, allCharges := dec.Zero, dec.Zero
+	ownNet, ownTax, allCharges := dec.Zero, dec.Zero, dec.Zero
 	for _, p := range plans {
 		for i := range recs {
 			landed[i] = landed[i].Add(p.Amounts[i])
 		}
-		allCharges = allCharges.Add(p.Charge.Amount)
+		allCharges = allCharges.Add(p.Net)
 		if p.Payee.ID == v.ID {
-			ownCharges = ownCharges.Add(p.Charge.Amount)
+			ownNet, ownTax = ownNet.Add(p.Net), ownTax.Add(p.Tax)
 		}
 	}
-	total := subtotal.Add(ownCharges)
+	billTax := calc.Tax.Add(ownTax)
+	total := subtotal.Add(ownNet).Add(billTax)
+	wht := calc.Withholding
+	var whtCode uuid.UUID
+	if wh != nil {
+		whtCode = wh.CodeID
+	}
 
 	if err := insertBill(ctx, tx, id, billHeader{
 		ID: billID, CompanyID: companyID, DocNo: docNo, Date: date, Kind: "quick", VendorID: v.ID, WarehouseID: warehouseID,
-		VendorRef: in.VendorRef, DueDate: due, Subtotal: subtotal, Freight: ownCharges, Total: total, Notes: in.Notes,
+		VendorRef: in.VendorRef, DueDate: due, Subtotal: subtotal, Freight: ownNet, Tax: billTax, WHT: wht, Total: total,
+		Inclusive: inclusive, WHTCodeID: whtCode, Notes: in.Notes,
 	}); err != nil {
 		return out, err
 	}
 
 	moves := make([]inventory.Move, len(recs))
-	jl := make([]acct.Line, 0, len(recs)+len(plans)+1)
+	jl := make([]acct.Line, 0, len(recs)+len(plans)+4)
 	for i, r := range recs {
-		l := in.Lines[i]
+		l, lt := in.Lines[i], calc.Lines[i]
 		var sq, sw *dec.Decimal
 		if r.Method == "sample" {
 			sq, sw = &l.SampleQty, &l.SampleWeight
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO purchase.vendor_bill_lines (id, tenant_id, company_id, vendor_bill_id, line_no, item_id, lot_id, entered_qty, entered_uom_id,
-				uom_factor, qty, qty2, unit_price, line_total, landed_cost, count_method, sample_qty, sample_weight)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)`,
+				uom_factor, qty, qty2, unit_price, line_total, landed_cost, count_method, sample_qty, sample_weight,
+				tax_group_id, tax_amount, tax_recoverable, wht_amount)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)`,
 			lineIDs[i], id.TenantID, companyID, billID, i+1, r.Item.ID, r.LotID, dec.Qty(l.Qty), r.UomID, dec.Cost(r.Factor), r.Qty, r.Qty2,
-			r.UnitPrice, r.LineTotal, landed[i], nullStr(r.Method), sq, sw); err != nil {
+			r.UnitPrice, r.LineTotal, landed[i], nullStr(r.Method), sq, sw,
+			nullUUID(groups[i]), lt.Tax, lt.Recoverable, lt.Withholding); err != nil {
 			return out, err
 		}
-		value := r.LineTotal.Add(landed[i])
+		// Tax that cannot be claimed back is part of what the goods cost.
+		value := r.LineTotal.Add(lt.NonRecoverable).Add(landed[i])
 		moves[i] = inventory.Move{
 			Date: date, ItemID: r.Item.ID, LotID: r.LotID, WarehouseID: warehouseID, Qty: r.Qty, Qty2: r.Qty2, Value: &value,
 			MoveType: "purchase", SourceType: SrcVendorBill, SourceID: billID, SourceLineID: lineIDs[i], PartyID: v.ID,
@@ -390,24 +443,35 @@ func QuickPurchaseTx(ctx context.Context, tx pgx.Tx, in QuickPurchaseInput) (Pur
 		out.Lines = append(out.Lines, PurchasedLine{
 			ID: lineIDs[i], ItemID: r.Item.ID, LotID: r.LotID, LotNo: r.LotNo, Qty: r.Qty, Qty2: r.Qty2, UnitPrice: r.UnitPrice,
 			LineTotal: r.LineTotal, LandedCost: landed[i], UnitCost: dec.Cost(dec.Div(value, r.Qty)),
+			TaxGroupID: groups[i], TaxAmount: lt.Tax, Withholding: lt.Withholding,
 		})
 	}
 	if _, err := inventory.Post(ctx, tx, companyID, moves); err != nil {
 		return out, err
 	}
 
-	jl = append(jl, acct.Cr(acct.RoleAP, subtotal).WithParty(v.ID))
+	entries := calc.Entries(tax.DirectionInput, lineIDs)
+	jl = append(jl, tax.PostingLines(entries)...)
+	jl = append(jl, acct.Cr(acct.RoleAP, subtotal.Add(calc.Tax)).WithParty(v.ID))
+	if wht.IsPositive() {
+		jl = append(jl, acct.Dr(acct.RoleAP, wht).WithParty(v.ID).WithMemo("Withholding tax"))
+	}
 	for _, p := range plans {
 		cr, err := p.creditLine()
 		if err != nil {
 			return out, err
 		}
-		jl = append(jl, cr)
+		jl = append(append(jl, tax.PostingLines(p.Entries)...), cr)
 	}
 	journalID, err := acct.Post(ctx, tx, acct.Journal{
 		CompanyID: companyID, Date: date, SourceType: SrcVendorBill, SourceID: billID, Memo: "Purchase " + docNo + " from " + v.Name, Lines: jl,
 	})
 	if err != nil {
+		return out, err
+	}
+	if err := tax.Record(ctx, tx, tax.Doc{
+		CompanyID: companyID, Date: date, SourceType: SrcVendorBill, SourceID: billID, DocNo: docNo, PartyID: v.ID, JournalID: journalID,
+	}, entries); err != nil {
 		return out, err
 	}
 	for i := range plans {
@@ -422,11 +486,11 @@ func QuickPurchaseTx(ctx context.Context, tx pgx.Tx, in QuickPurchaseInput) (Pur
 		}
 		out.LandedCosts = append(out.LandedCosts, LandedCost{
 			ID: plans[i].ID, DocNo: plans[i].DocNo, ChargeType: plans[i].Charge.ChargeType, Method: plans[i].Method,
-			Total: plans[i].Charge.Amount, StockAmount: plans[i].Charge.Amount, JournalID: journalID,
+			Total: plans[i].Net, Tax: plans[i].Tax, StockAmount: plans[i].Cost, JournalID: journalID,
 		})
 	}
 
-	st, err := settleBill(ctx, tx, companyID, v, billID, docNo, date, due, total, journalID, in.Payment)
+	st, err := settleBill(ctx, tx, companyID, v, billID, docNo, date, due, total, wht, journalID, in.Payment)
 	if err != nil {
 		return out, err
 	}
@@ -438,7 +502,8 @@ func QuickPurchaseTx(ctx context.Context, tx pgx.Tx, in QuickPurchaseInput) (Pur
 		return out, err
 	}
 	out.BillID, out.DocNo, out.JournalID, out.OpenItemID, out.DueDate = billID, docNo, journalID, st.OpenItemID, due
-	out.Subtotal, out.Charges, out.Total = subtotal, allCharges, total
+	out.Subtotal, out.Charges, out.Tax, out.Total = subtotal, allCharges, billTax, total
+	out.Withholding, out.Payable, out.Taxes = wht, total.Sub(wht), calc.Taxes
 	out.AdvanceApplied, out.Paid, out.Open, out.PaymentID, out.VendorBalance = st.Advance, st.Paid, st.Open, st.PaymentID, bal.Neg()
 	return out, record(ctx, tx, SrcVendorBill, billID, audit.ActionPost, EventBillPosted, nil, out)
 }

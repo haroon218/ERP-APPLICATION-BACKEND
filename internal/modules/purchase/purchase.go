@@ -63,6 +63,10 @@ type ChargeInput struct {
 	// PayMethod (cash or bank) pays it on the spot.
 	VendorID  uuid.UUID `json:"vendor_id"`
 	PayMethod string    `json:"pay_method"`
+	// TaxGroupID taxes the charge (a freight invoice with sales tax); empty means no tax.
+	// TaxIncluded says the amount already includes that tax.
+	TaxGroupID  uuid.UUID `json:"tax_group_id"`
+	TaxIncluded bool      `json:"tax_included"`
 }
 
 // purchaseSettings are the tolerances in core.companies.settings.purchase.
