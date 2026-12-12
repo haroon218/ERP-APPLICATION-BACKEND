@@ -14,7 +14,7 @@ var vars = []string{
 	"ERP_CACHE", "ERP_REDIS_URL", "ERP_BUS", "ERP_NATS_URL", "ERP_NATS_STREAM", "ERP_RATE_LIMITS", "ERP_RATE_LIMIT_IP",
 	"ERP_RATE_LIMIT_USER", "ERP_ADMIN_EMAIL", "ERP_ADMIN_PASSWORD", "ERP_ADMIN_TENANT", "ERP_ADMIN_NAME",
 	"ERP_ADMIN_COMPANY", "ERP_ADMIN_CURRENCY", "ERP_ADMIN_TIMEZONE", "DATABASE_URL", "DATABASE_URL_UNPOOLED",
-	"ERP_DB_APP_PASSWORD", "ERP_ENV_FILE",
+	"ERP_DB_APP_PASSWORD", "ERP_ENV_FILE", "ERP_MFA_KEYS", "PORT",
 }
 
 func clean(t *testing.T) {
@@ -69,6 +69,7 @@ func TestLoadOverrides(t *testing.T) {
 	t.Setenv("ERP_REFRESH_TTL", "72h")
 	t.Setenv("ERP_PLATFORM_TOKEN", "platform-token-xyz")
 	t.Setenv("ERP_ENV", "production")
+	t.Setenv("ERP_MFA_KEYS", "k1:test")
 	t.Setenv("ERP_OUTBOX_INTERVAL", "500ms")
 	t.Setenv("ERP_UPLOAD_MAX_MB", "5")
 	t.Setenv("ERP_ALLOWED_ORIGINS", " https://erp.example.com , ,https://admin.example.com")
@@ -128,8 +129,9 @@ func TestLoadInvalid(t *testing.T) {
 		{"rate limit zero", map[string]string{"ERP_RATE_LIMIT_USER": "0"}, "ERP_RATE_LIMIT_USER"},
 		{"app url without owner url", map[string]string{"ERP_DB_URL": "postgres://app@db/erp"}, "ERP_DB_OWNER_URL"},
 		{"short secret", map[string]string{"ERP_JWT_SECRET": "too-short"}, "ERP_JWT_SECRET"},
-		{"production with the dev secret", map[string]string{"ERP_ENV": "production", "ERP_DB_URL": "x", "ERP_DB_OWNER_URL": "y"}, "ERP_JWT_SECRET"},
-		{"production without a database", map[string]string{"ERP_ENV": "production", "ERP_JWT_SECRET": secret}, "ERP_DB_URL is required"},
+		{"production with the dev secret", map[string]string{"ERP_ENV": "production", "ERP_DB_URL": "x", "ERP_DB_OWNER_URL": "y", "ERP_MFA_KEYS": "k1:test"}, "ERP_JWT_SECRET"},
+		{"production without a database", map[string]string{"ERP_ENV": "production", "ERP_JWT_SECRET": secret, "ERP_MFA_KEYS": "k1:test"}, "set DATABASE_URL_UNPOOLED"},
+		{"production without MFA keys", map[string]string{"ERP_ENV": "production", "ERP_JWT_SECRET": secret, "DATABASE_URL_UNPOOLED": "postgres://owner:longpassword@db/erp"}, "ERP_MFA_KEYS"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -152,15 +154,40 @@ func TestLoadInvalid(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "ERP_EMBEDDED_PORT") || !strings.Contains(err.Error(), "ERP_REFRESH_TTL") {
 		t.Fatalf("joined errors: %v", err)
 	}
+	// A production service with nothing set (a Render service made by hand) hears about every missing
+	// setting at once, not about the embedded database it cannot start.
+	clean(t)
+	t.Setenv("ERP_ENV", "production")
+	_, err = Load()
+	for _, want := range []string{"DATABASE_URL_UNPOOLED", "ERP_JWT_SECRET", "ERP_MFA_KEYS"} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("production with nothing set: %v, want it to mention %s", err, want)
+		}
+	}
 	// Outside production no platform token is needed; in production it stays empty (platform API off).
 	clean(t)
 	t.Setenv("ERP_ENV", "production")
+	t.Setenv("ERP_MFA_KEYS", "k1:test")
 	t.Setenv("ERP_JWT_SECRET", secret)
 	t.Setenv("ERP_DB_URL", "postgres://app@db/erp")
 	t.Setenv("ERP_DB_OWNER_URL", "postgres://owner@db/erp")
 	c, err := Load()
 	if err != nil || c.PlatformToken != "" {
 		t.Fatalf("production without platform token: %v %q", err, c.PlatformToken)
+	}
+}
+
+// A host such as Render gives the port in PORT; ERP_HTTP_ADDR still wins.
+func TestLoadListensOnPORT(t *testing.T) {
+	clean(t)
+	t.Setenv("PORT", "10000")
+	c, err := Load()
+	if err != nil || c.HTTPAddr != ":10000" {
+		t.Fatalf("PORT: %v %q", err, c.HTTPAddr)
+	}
+	t.Setenv("ERP_HTTP_ADDR", "127.0.0.1:9000")
+	if c, err = Load(); err != nil || c.HTTPAddr != "127.0.0.1:9000" {
+		t.Fatalf("ERP_HTTP_ADDR over PORT: %v %q", err, c.HTTPAddr)
 	}
 }
 

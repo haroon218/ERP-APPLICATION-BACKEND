@@ -4,7 +4,7 @@ The web app (Vercel) sends every `/api/...` request to the API (Render). The API
 migrations and creates the first sign-in on its first start, so there is no manual SQL step.
 
 ```
-browser ──> https://<project>.vercel.app ──/api/*──> https://erp-application-backend.onrender.com ──> Neon Postgres
+browser ──> https://<project>.vercel.app ──/api/*──> https://erp-application-backend-nngf.onrender.com ──> Neon Postgres
 ```
 
 ## Why the database is on Neon and not on Render
@@ -96,7 +96,20 @@ for anyone who has set it up.
 - **Instance type**: Free
 - **Region**: Ohio (the same as the Neon database)
 - **Health check path**: `/healthz`
-- **Environment**: every variable in `render.yaml`, including the four secrets above
+- **Environment** (Render → the service → **Environment**). Three are required:
+  - `DATABASE_URL_UNPOOLED` (from `.env.local`)
+  - `ERP_JWT_SECRET` (any random string of 32+ characters)
+  - `ERP_MFA_KEYS`
+
+  Then add `ERP_ADMIN_EMAIL` and `ERP_ADMIN_PASSWORD` for the first sign-in, and optionally the
+  company defaults from `render.yaml`. The image already sets `ERP_ENV=production` and
+  `ERP_FILES_DIR`, and the API listens on the `PORT` Render gives it.
+
+If a setting is missing, the deploy log names every missing one at once, for example
+`config: a database is required in production: set DATABASE_URL_UNPOOLED ...`. Add them and
+redeploy (**Manual Deploy** → **Deploy latest commit**). An older build that logs
+`start embedded postgres: ... initdb: no such file or directory` means the same thing: no database
+variable was set.
 
 The first build takes 5–10 minutes. The deploy log should show:
 ```
@@ -105,13 +118,13 @@ The first build takes 5–10 minutes. The deploy log should show:
 ```
 Then open `https://<your-service>.onrender.com/healthz`: it answers `{"status":"ok"}`.
 
-**Write down the service URL.** If the name `erp-application-backend` was free, it is
-`https://erp-application-backend.onrender.com`. If not, Render adds a suffix, and you must use the real
-URL in step 4.
+**Write down the service URL.** Render adds a suffix when a name is taken: this deployment's URL is
+`https://erp-application-backend-nngf.onrender.com`. If you create another service, use its real URL
+in step 4.
 
 ## 4. Web on Vercel
 
-The web repository's `vercel.json` sends `/api/*` to `https://erp-application-backend.onrender.com`.
+The web repository's `vercel.json` sends `/api/*` to `https://erp-application-backend-nngf.onrender.com`.
 The browser only talks to Vercel, so no CORS setting is needed. If your Render URL is different, change
 that one `destination` line in `vercel.json` and push.
 

@@ -103,7 +103,7 @@ func Load() (Config, error) {
 		DBOwnerURL:     ownerURL,
 		DBAppURL:       appURL,
 		EmbeddedDir:    env("ERP_EMBEDDED_DIR", ".data/pg"),
-		HTTPAddr:       env("ERP_HTTP_ADDR", ":8080"),
+		HTTPAddr:       env("ERP_HTTP_ADDR", listenAddr()),
 		JWTSecret:      []byte(env("ERP_JWT_SECRET", devSecret)),
 		AccessTTL:      p.dur("ERP_ACCESS_TTL", 15*time.Minute),
 		RefreshTTL:     p.dur("ERP_REFRESH_TTL", 30*24*time.Hour),
@@ -190,11 +190,20 @@ func Load() (Config, error) {
 		return c, errors.New("config: ERP_DB_OWNER_URL is required when ERP_DB_URL is set (migrations run as the owner role)")
 	}
 	if c.Production() {
-		if string(c.JWTSecret) == devSecret || len(c.JWTSecret) < 32 {
-			return c, errors.New("config: ERP_JWT_SECRET must be set to at least 32 characters in production")
-		}
+		// Every missing setting at once, so a hosted service (Render) needs one redeploy, not three.
+		var missing []error
 		if c.Embedded() {
-			return c, errors.New("config: ERP_DB_URL is required in production")
+			missing = append(missing, errors.New("a database is required in production: set DATABASE_URL_UNPOOLED "+
+				"(Neon's direct connection string), or ERP_DB_OWNER_URL and ERP_DB_URL"))
+		}
+		if string(c.JWTSecret) == devSecret || len(c.JWTSecret) < 32 {
+			missing = append(missing, errors.New("ERP_JWT_SECRET must be set to at least 32 characters in production"))
+		}
+		if os.Getenv("ERP_MFA_KEYS") == "" {
+			missing = append(missing, errors.New("ERP_MFA_KEYS must be set in production (k1:<32 random bytes, base64>)"))
+		}
+		if len(missing) > 0 {
+			return c, fmt.Errorf("config: %w", errors.Join(missing...))
 		}
 	} else if c.PlatformToken == "" {
 		c.PlatformToken = "dev-platform-token"
@@ -203,6 +212,15 @@ func Load() (Config, error) {
 		return c, errors.New("config: ERP_JWT_SECRET must be at least 32 characters")
 	}
 	return c, nil
+}
+
+// listenAddr is the default for ERP_HTTP_ADDR: the PORT a host such as Render gives the service,
+// else :8080.
+func listenAddr() string {
+	if p := strings.TrimSpace(os.Getenv("PORT")); p != "" {
+		return ":" + p
+	}
+	return ":8080"
 }
 
 func env(k, def string) string {

@@ -10,6 +10,11 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/api ./cmd/api \
 
 FROM gcr.io/distroless/static-debian12:nonroot
 COPY --from=build /out/ /app/
+# The image is for hosting: production by default, so a service started without its settings stops
+# with the list of what is missing instead of trying the embedded development database. The API
+# listens on the PORT the host gives (Render: 10000), else 8080. Attachments go to a writable folder.
+ENV ERP_ENV=production \
+    ERP_FILES_DIR=/tmp/erp-files
 USER nonroot
 EXPOSE 8080
 ENTRYPOINT ["/app/api"]
