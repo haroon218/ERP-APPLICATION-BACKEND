@@ -33577,6 +33577,12 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "uoms": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/inventory.ItemUnit"
+            }
           }
         }
       },
@@ -33785,6 +33791,39 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "inventory.ItemUnit": {
+        "type": "object",
+        "properties": {
+          "uom_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "code": {
+            "type": "string"
+          },
+          "factor": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "precision": {
+            "type": "integer"
+          },
+          "sale_price": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Decimal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "is_purchase_default": {
+            "type": "boolean"
+          },
+          "is_sales_default": {
+            "type": "boolean"
           }
         }
       },

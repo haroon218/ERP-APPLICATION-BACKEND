@@ -2,6 +2,7 @@ package inventory_test
 
 import (
 	"context"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -606,5 +607,41 @@ func TestCategoriesTree(t *testing.T) {
 	page, err := s.ListItems(f.Ctx, inventory.ItemFilter{CompanyID: f.CompanyID, CategoryID: hair.ID})
 	if err != nil || len(page.Items) != 1 {
 		t.Fatalf("filter by category: %v %d", err, len(page.Items))
+	}
+}
+
+// Pickers offer the units a line may use: the item's own conversions first (default marked), then
+// the other sizes of its unit's kind. Same-size names (pair, set for pcs) are not offered.
+func TestItemSearchOffersUnits(t *testing.T) {
+	f := testkit.StandardCompany(t)
+	s := svc(f)
+	rice, err := s.CreateItem(f.Ctx, inventory.ItemInput{CompanyID: f.CompanyID, Name: "Rice", Uom: "kg",
+		AltUoms: []inventory.AltUom{{UomCode: "bag", Factor: dec.S("25"), PurchaseDefault: true}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateItem(f.Ctx, inventory.ItemInput{CompanyID: f.CompanyID, Name: "Ribbon", Uom: "pcs"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateItem(f.Ctx, inventory.ItemInput{CompanyID: f.CompanyID, Name: "Rhubarb tray", Uom: "tray"}); err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"Rice": "bag=25/true g=0.001/false", "Ribbon": "dozen=12/false", "Rhubarb tray": ""} {
+		page, err := s.ListItems(f.Ctx, inventory.ItemFilter{CompanyID: f.CompanyID, Query: name})
+		if err != nil || len(page.Items) != 1 {
+			t.Fatalf("search %q: %v %d items", name, err, len(page.Items))
+		}
+		var parts []string
+		for _, u := range page.Items[0].Uoms {
+			parts = append(parts, fmt.Sprintf("%s=%s/%v", u.Code, u.Factor.String(), u.IsPurchaseDefault))
+		}
+		if got := strings.Join(parts, " "); got != want {
+			t.Errorf("%s units = %q, want %q", name, got, want)
+		}
+	}
+	// The exact-code path fills them too.
+	page, err := s.ListItems(f.Ctx, inventory.ItemFilter{CompanyID: f.CompanyID, Query: rice.Code})
+	if err != nil || len(page.Items) != 1 || len(page.Items[0].Uoms) != 2 {
+		t.Fatalf("search by code: %v %+v", err, page.Items)
 	}
 }

@@ -52,6 +52,66 @@ type ItemDetail struct {
 	Version       int             `json:"version"`
 	UpdatedAt     time.Time       `json:"updated_at"`
 	DeletedAt     *time.Time      `json:"deleted_at,omitempty"`
+	// Uoms are the units a document line may use besides the base unit: the item's own
+	// conversions (1 bag = 25 kg) first, then the other sizes of the base unit's kind (g for kg, dozen
+	// for pcs; same-size names such as pair or box for pcs are left out).
+	// Filled by ListItems, so pickers can offer them; empty elsewhere.
+	Uoms []ItemUnit `json:"uoms,omitempty"`
+}
+
+// ItemUnit is one unit an item can be bought or sold in: 1 unit = Factor base units.
+type ItemUnit struct {
+	UomID             uuid.UUID    `json:"uom_id"`
+	Code              string       `json:"code"`
+	Factor            dec.Decimal  `json:"factor"`
+	Precision         int32        `json:"precision"`
+	SalePrice         *dec.Decimal `json:"sale_price"`
+	IsPurchaseDefault bool         `json:"is_purchase_default"`
+	IsSalesDefault    bool         `json:"is_sales_default"`
+}
+
+// attachUnits fills Uoms for a page of items, with the conversions Factor (uom.go) accepts.
+func attachUnits(ctx context.Context, tx pgx.Tx, items []ItemDetail) error {
+	if len(items) == 0 {
+		return nil
+	}
+	ids := make([]uuid.UUID, len(items))
+	at := make(map[uuid.UUID]int, len(items))
+	for i, it := range items {
+		ids[i], at[it.ID] = it.ID, i
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT x.item_id, x.uom_id, x.code, x.factor, x.precision, x.sale_price, x.is_purchase_default, x.is_sales_default
+		FROM (
+			SELECT iu.item_id, u.id AS uom_id, u.code, iu.factor, u.precision, iu.sale_price,
+			       iu.is_purchase_default, iu.is_sales_default, 1 AS ord
+			FROM inventory.item_uoms iu JOIN inventory.uoms u ON u.id = iu.uom_id
+			JOIN inventory.items i ON i.id = iu.item_id
+			WHERE iu.item_id = ANY($1) AND iu.uom_id <> i.base_uom_id
+			UNION ALL
+			SELECT i.id, u.id, u.code, round(u.factor_to_ref / b.factor_to_ref, 10), u.precision, NULL::numeric,
+			       false, false, 2
+			FROM inventory.items i
+			JOIN inventory.uoms b ON b.id = i.base_uom_id
+			JOIN inventory.uoms u ON u.category_id = b.category_id AND u.factor_to_ref <> b.factor_to_ref
+			WHERE i.id = ANY($1)
+			  AND NOT EXISTS (SELECT 1 FROM inventory.item_uoms iu WHERE iu.item_id = i.id AND iu.uom_id = u.id)
+		) x
+		ORDER BY x.item_id, x.ord, x.factor, x.code`, ids)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var itemID uuid.UUID
+		var u ItemUnit
+		if err := rows.Scan(&itemID, &u.UomID, &u.Code, &u.Factor, &u.Precision, &u.SalePrice, &u.IsPurchaseDefault, &u.IsSalesDefault); err != nil {
+			return err
+		}
+		i := at[itemID]
+		items[i].Uoms = append(items[i].Uoms, u)
+	}
+	return rows.Err()
 }
 
 const detailCols = `i.id, i.company_id, i.code, i.name, i.description, i.item_type, i.category_id, i.brand_id, i.base_uom_id, u.code,
@@ -136,7 +196,7 @@ func (s *Service) ListItems(ctx context.Context, f ItemFilter) (Page[ItemDetail]
 				return err
 			}
 			if len(page.Items) > 0 {
-				return nil
+				return attachUnits(ctx, tx, page.Items)
 			}
 		}
 		rows, err := tx.Query(ctx, `SELECT `+detailCols+` FROM inventory.items i JOIN inventory.uoms u ON u.id = i.base_uom_id
@@ -153,15 +213,19 @@ func (s *Service) ListItems(ctx context.Context, f ItemFilter) (Page[ItemDetail]
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
 		for rows.Next() {
 			d, err := scanDetail(rows)
 			if err != nil {
+				rows.Close()
 				return err
 			}
 			page.Items = append(page.Items, d)
 		}
-		return rows.Err()
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		return attachUnits(ctx, tx, page.Items)
 	})
 	if err != nil {
 		return page, err
