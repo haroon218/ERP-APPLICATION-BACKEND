@@ -829,6 +829,25 @@ func TestUsersRolesAndFiscalPeriods(t *testing.T) {
 	want(t, auditor.do(http.MethodGet, "/api/v1/audit/log", nil), http.StatusOK)
 	want(t, auditor.do(http.MethodGet, "/api/v1/users", nil), http.StatusForbidden)
 
+	// The user list carries each user's role assignments (the Users screen shows them).
+	listedRoles := func() []core.RoleAssignment {
+		t.Helper()
+		var up page[core.User]
+		r := s.do(http.MethodGet, "/api/v1/users", nil)
+		want(t, r, http.StatusOK)
+		r.json(t, &up)
+		for _, x := range up.Items {
+			if x.ID == u.ID {
+				return x.Roles
+			}
+		}
+		t.Fatalf("user %s not in the list: %s", u.ID, r.body)
+		return nil
+	}
+	if got := listedRoles(); len(got) != 1 || got[0].RoleCode != "auditor" || got[0].RoleName != "Auditor" || got[0].CompanyID == nil || *got[0].CompanyID != tn.CompanyID {
+		t.Fatalf("listed roles: %+v", got)
+	}
+
 	// Role in use cannot be deleted; after removing the assignment it can.
 	want(t, s.do(http.MethodDelete, "/api/v1/roles/"+role.ID.String(), nil), http.StatusConflict)
 	var ras page[core.RoleAssignment]
@@ -841,6 +860,9 @@ func TestUsersRolesAndFiscalPeriods(t *testing.T) {
 	want(t, s.do(http.MethodDelete, "/api/v1/users/"+u.ID.String()+"/roles/"+ras.Items[0].ID.String(), nil), http.StatusNoContent)
 	if r := auditor.do(http.MethodGet, "/api/v1/audit/log", nil); r.status != http.StatusForbidden {
 		t.Fatalf("permission survived removal of the role: status %d", r.status)
+	}
+	if got := listedRoles(); len(got) != 0 {
+		t.Fatalf("listed roles after removal: %+v", got)
 	}
 	want(t, s.do(http.MethodDelete, "/api/v1/roles/"+role.ID.String(), nil), http.StatusNoContent)
 

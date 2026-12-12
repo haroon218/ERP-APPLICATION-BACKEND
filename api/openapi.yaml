@@ -19578,6 +19578,10 @@ components:
         created_at:
           type: "string"
           format: "date-time"
+        roles:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/core.RoleAssignment"
     core.UserInput:
       type: "object"
       properties:

@@ -32,6 +32,9 @@ type User struct {
 	LastLoginAt *time.Time `json:"last_login_at,omitempty"`
 	Version     int        `json:"version"`
 	CreatedAt   time.Time  `json:"created_at"`
+	// Roles are the user's role assignments, sent on the list (GET /users) so the admin screen
+	// shows them without one request per user.
+	Roles []RoleAssignment `json:"roles,omitempty"`
 }
 
 // UserInput creates or updates a user. Password is used on create only.
@@ -66,7 +69,7 @@ func scanUser(row pgx.Row) (User, error) {
 	return u, err
 }
 
-// ListUsers pages through users in creation order (keyset on id).
+// ListUsers pages through users in creation order (keyset on id), each with its role assignments.
 func (s *Service) ListUsers(ctx context.Context, q string, after uuid.UUID, limit int) ([]User, error) {
 	out := []User{}
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -77,17 +80,41 @@ func (s *Service) ListUsers(ctx context.Context, q string, after uuid.UUID, limi
 		if err != nil {
 			return err
 		}
-		defer rows.Close()
-		for rows.Next() {
-			u, err := scanUser(rows)
-			if err != nil {
-				return err
-			}
-			out = append(out, u)
+		out, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (User, error) { return scanUser(row) })
+		if err != nil || len(out) == 0 {
+			return err
 		}
-		return rows.Err()
+		return attachRoles(ctx, tx, out)
 	})
 	return out, err
+}
+
+// attachRoles fills Roles of the given users with one query.
+func attachRoles(ctx context.Context, tx pgx.Tx, users []User) error {
+	at := make(map[uuid.UUID]int, len(users))
+	userIDs := make([]uuid.UUID, len(users))
+	for i, u := range users {
+		at[u.ID] = i
+		userIDs[i] = u.ID
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT ur.user_id, ur.id, ur.role_id, r.code, r.name, ur.company_id, ur.branch_id, ur.warehouse_id
+		FROM core.user_roles ur JOIN core.roles r ON r.id = ur.role_id
+		WHERE ur.user_id = ANY($1) ORDER BY r.name, ur.id`, userIDs)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var userID uuid.UUID
+		var ra RoleAssignment
+		if err := rows.Scan(&userID, &ra.ID, &ra.RoleID, &ra.RoleCode, &ra.RoleName, &ra.CompanyID, &ra.BranchID, &ra.WarehouseID); err != nil {
+			return err
+		}
+		i := at[userID]
+		users[i].Roles = append(users[i].Roles, ra)
+	}
+	return rows.Err()
 }
 
 // GetUser returns one user.
