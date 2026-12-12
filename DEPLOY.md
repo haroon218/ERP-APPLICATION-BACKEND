@@ -4,7 +4,7 @@ The web app (Vercel) sends every `/api/...` request to the API (Render). The API
 migrations and creates the first sign-in on its first start, so there is no manual SQL step.
 
 ```
-browser ──> https://<project>.vercel.app ──/api/*──> https://erp-application-backend-nngf.onrender.com ──> Neon Postgres
+browser ──> https://<project>.vercel.app ──/api/*──> https://erp-application-backend-7vog.onrender.com ──> Neon Postgres
 ```
 
 ## Why the database is on Neon and not on Render
@@ -119,12 +119,12 @@ The first build takes 5–10 minutes. The deploy log should show:
 Then open `https://<your-service>.onrender.com/healthz`: it answers `{"status":"ok"}`.
 
 **Write down the service URL.** Render adds a suffix when a name is taken: this deployment's URL is
-`https://erp-application-backend-nngf.onrender.com`. If you create another service, use its real URL
+`https://erp-application-backend-7vog.onrender.com`. If you create another service, use its real URL
 in step 4.
 
 ## 4. Web on Vercel
 
-The web repository's `vercel.json` sends `/api/*` to `https://erp-application-backend-nngf.onrender.com`.
+The web repository's `vercel.json` sends `/api/*` to `https://erp-application-backend-7vog.onrender.com`.
 The browser only talks to Vercel, so no CORS setting is needed. If your Render URL is different, change
 that one `destination` line in `vercel.json` and push.
 
