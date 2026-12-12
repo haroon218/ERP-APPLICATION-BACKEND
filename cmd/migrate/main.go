@@ -3,13 +3,15 @@
 //	migrate up       apply all pending migrations
 //	migrate status   print the applied version and whether migrations are pending
 //
-// It uses ERP_DB_OWNER_URL, or the embedded PostgreSQL when no database URL is set.
+// It uses ERP_DB_OWNER_URL (or Neon's DATABASE_URL_UNPOOLED / DATABASE_URL), or the embedded
+// PostgreSQL when no database URL is set. A hosted database also gets its erp_app login (ADR-0031).
 package main
 
 import (
 	"context"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"sort"
 	"strconv"
@@ -49,7 +51,13 @@ func run(cmd string) error {
 		ownerURL = emb.OwnerURL()
 	}
 	if cmd == "up" {
-		if err := db.Migrate(ownerURL); err != nil {
+		var err error
+		if cfg.Embedded() {
+			err = db.Migrate(ownerURL)
+		} else {
+			err = db.MigrateHosted(context.Background(), ownerURL, cfg.DBAppURL, slog.New(slog.NewTextHandler(os.Stderr, nil)))
+		}
+		if err != nil {
 			return err
 		}
 	}

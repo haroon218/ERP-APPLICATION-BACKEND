@@ -86,11 +86,22 @@ const devSecret = "dev-only-secret-change-me-0123456789abcdef"
 // Load reads the environment. In production (ERP_ENV=production) secrets must be set explicitly.
 // A variable that is set but cannot be parsed is an error, not a silent default.
 func Load() (Config, error) {
+	// ERP_ENV_FILE (e.g. ../.env.local written by `neon deploy`) fills variables that are not set yet.
+	// Opt-in, so a plain local run keeps the embedded database (ADR-0031).
+	if f := os.Getenv("ERP_ENV_FILE"); f != "" {
+		if err := LoadEnvFile(f); err != nil {
+			return Config{}, fmt.Errorf("config: ERP_ENV_FILE: %w", err)
+		}
+	}
 	var errs []error
 	p := parser{errs: &errs}
+	ownerURL, appURL, dbErr := databaseURLs()
+	if dbErr != nil {
+		errs = append(errs, dbErr)
+	}
 	c := Config{
-		DBOwnerURL:     os.Getenv("ERP_DB_OWNER_URL"),
-		DBAppURL:       os.Getenv("ERP_DB_URL"),
+		DBOwnerURL:     ownerURL,
+		DBAppURL:       appURL,
 		EmbeddedDir:    env("ERP_EMBEDDED_DIR", ".data/pg"),
 		HTTPAddr:       env("ERP_HTTP_ADDR", ":8080"),
 		JWTSecret:      []byte(env("ERP_JWT_SECRET", devSecret)),

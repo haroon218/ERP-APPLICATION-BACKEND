@@ -100,9 +100,15 @@ func MigrateAs(ownerURL, role string) error {
 	}
 	var opts []stdlib.OptionOpenDB
 	if role != "" {
-		if err := prepareOwnerRole(context.Background(), cfg, role); err != nil {
+		use, err := prepareOwnerRole(context.Background(), cfg, role)
+		if err != nil {
 			return err
 		}
+		if !use { // the login itself can own the objects (ADR-0031)
+			role = ""
+		}
+	}
+	if role != "" {
 		setRole := "SET ROLE " + pgx.Identifier{role}.Sanitize()
 		opts = append(opts, stdlib.OptionAfterConnect(func(ctx context.Context, c *pgx.Conn) error {
 			_, err := c.Exec(ctx, setRole)

@@ -24,29 +24,36 @@ import (
 // prepareOwnerRole makes sure role exists and may run the migrations, then hands every object in the
 // application schemas (and goose's version table) that another role owns over to it. The hand-over
 // is a no-op once done, so it is cheap on every start.
-func prepareOwnerRole(ctx context.Context, cfg *pgx.ConnConfig, role string) error {
+//
+// It reports false when the migrations should run as the login itself: the login is not a superuser,
+// the role does not exist, and the login can do the role's job (CREATEROLE and BYPASSRLS), as a hosted
+// database's admin login can (Neon's neondb_owner, ADR-0031).
+func prepareOwnerRole(ctx context.Context, cfg *pgx.ConnConfig, role string) (bool, error) {
 	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer conn.Close(ctx)
 
-	var super, exists, member bool
+	var super, exists, member, capable bool
 	if err := conn.QueryRow(ctx, `
-		SELECT r.rolsuper,
+		SELECT r.rolsuper, r.rolcreaterole AND r.rolbypassrls,
 		       EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1),
 		       CASE WHEN EXISTS (SELECT 1 FROM pg_roles WHERE rolname = $1)
 		            THEN pg_has_role(current_user, $1::name, 'MEMBER') ELSE false END
-		FROM pg_roles r WHERE r.rolname = current_user`, role).Scan(&super, &exists, &member); err != nil {
-		return fmt.Errorf("db: inspect roles: %w", err)
+		FROM pg_roles r WHERE r.rolname = current_user`, role).Scan(&super, &capable, &exists, &member); err != nil {
+		return false, fmt.Errorf("db: inspect roles: %w", err)
+	}
+	if !super && !exists && capable {
+		return false, nil
 	}
 	if _, err := conn.Exec(ctx, `SELECT set_config('erp.owner_role', $1, false)`, role); err != nil {
-		return err
+		return false, err
 	}
 	q := pgx.Identifier{role}.Sanitize()
 	if !super {
 		if !exists || !member {
-			return fmt.Errorf("db: the migration login must be a superuser or a member of role %s; create it as a superuser: "+
+			return false, fmt.Errorf("db: the migration login must be a superuser or a member of role %s; create it as a superuser: "+
 				"CREATE ROLE %s NOLOGIN CREATEROLE BYPASSRLS; GRANT CREATE ON DATABASE <db> TO %s; "+
 				"GRANT USAGE, CREATE ON SCHEMA public TO %s; GRANT %s TO <migration login> (or set ERP_DB_OWNER_ROLE=none)",
 				role, q, q, q, q)
@@ -66,14 +73,14 @@ func prepareOwnerRole(ctx context.Context, cfg *pgx.ConnConfig, role string) err
 		)
 		for _, s := range stmts {
 			if _, err := conn.Exec(ctx, s); err != nil {
-				return fmt.Errorf("db: prepare role %s: %w", role, err)
+				return false, fmt.Errorf("db: prepare role %s: %w", role, err)
 			}
 		}
 	}
 	if _, err := conn.Exec(ctx, handOverObjects); err != nil {
-		return fmt.Errorf("db: hand objects over to %s: %w", role, err)
+		return false, fmt.Errorf("db: hand objects over to %s: %w", role, err)
 	}
-	return nil
+	return true, nil
 }
 
 // handOverObjects changes the owner of the application's objects to the role named in the

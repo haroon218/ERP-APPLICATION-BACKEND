@@ -1,12 +1,13 @@
 # Render Blueprint for the ERP API: a free Docker web service (see DEPLOY.md).
 # The database is NOT on Render: Render's Postgres login cannot bypass Row-Level Security, which the
-# migrations need (ADR-0031). Use a free Neon database and paste its connection strings below.
+# migrations need (ADR-0031). It is the Neon project morning-block-44688524 (AWS us-east-2), so the
+# service runs in Ohio, next to it.
 services:
   - type: web
     name: erp-application-backend
     runtime: docker
     plan: free
-    region: singapore
+    region: ohio
     dockerfilePath: ./Dockerfile
     dockerContext: .
     healthCheckPath: /healthz
@@ -17,15 +18,11 @@ services:
       # Render routes traffic to port 10000 by default.
       - key: ERP_HTTP_ADDR
         value: ":10000"
-      # Neon's admin login (CREATEROLE + BYPASSRLS) runs the migrations as itself.
-      - key: ERP_DB_OWNER_ROLE
-        value: none
-      # postgresql://neondb_owner:<password>@<host>/neondb?sslmode=require   (Neon "direct" string)
-      - key: ERP_DB_OWNER_URL
-        sync: false
-      # postgresql://erp_app:<a new password you choose>@<same host>/neondb?sslmode=require
-      # The API creates erp_app and gives it this password on the first start.
-      - key: ERP_DB_URL
+      # Neon's direct (unpooled) connection string, as `neon deploy` writes it to .env.local:
+      # postgresql://neondb_owner:<password>@ep-....us-east-2.aws.neon.tech/neondb?channel_binding=require&sslmode=require
+      # The API migrates as neondb_owner and creates its own login erp_app, with a password derived
+      # from this one, which Row-Level Security applies to. Nothing else to set.
+      - key: DATABASE_URL_UNPOOLED
         sync: false
       - key: ERP_JWT_SECRET
         generateValue: true

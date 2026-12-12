@@ -50,14 +50,13 @@ func run(log *slog.Logger) error {
 		defer emb.Stop()
 		ownerURL, appURL = emb.OwnerURL(), emb.AppURL()
 	}
-	if err := db.Migrate(ownerURL); err != nil {
-		return err
-	}
-	if !cfg.Embedded() {
-		// Replaces erp_app's development password with the one in ERP_DB_URL (ADR-0031).
-		if err := db.EnsureAppLoginEnv(ctx, ownerURL, appURL); err != nil {
+	if cfg.Embedded() {
+		if err := db.Migrate(ownerURL); err != nil {
 			return err
 		}
+	} else if err := db.MigrateHosted(ctx, ownerURL, appURL, log); err != nil {
+		// The app login gets the password of ERP_DB_URL (ADR-0031).
+		return err
 	}
 	pool, err := db.Connect(ctx, appURL)
 	if err != nil {

@@ -21,22 +21,36 @@ can bypass Row-Level Security (`BYPASSRLS`). Only a superuser can grant that.
 
 ## 1. Database on Neon
 
-1. Sign up at <https://neon.tech> and create a project:
-   - name `erp`
-   - **Postgres 16** (the version the ERP is tested on)
-   - region **AWS Asia Pacific (Singapore)**, close to Render's Singapore region
-2. Open **Connect**. Pick database `neondb` and role `neondb_owner`, and turn **Connection pooling off**
-   so you get the direct connection. Copy the connection string. It looks like:
-   ```
-   postgresql://neondb_owner:AbCd1234@ep-cool-name-123456.ap-southeast-1.aws.neon.tech/neondb?sslmode=require
-   ```
-   If it ends with `&channel_binding=require`, delete that part (keep `?sslmode=require`).
-3. That string is **`ERP_DB_OWNER_URL`**.
-4. Make **`ERP_DB_URL`** from it: replace `neondb_owner:<password>` with `erp_app:<a new password>`.
-   - Use letters and digits only in the new password, so it needs no URL escaping.
-   - Example: `postgresql://erp_app:Q7mX2pL9vR4tK8wZ@ep-cool-name-123456.ap-southeast-1.aws.neon.tech/neondb?sslmode=require`
-   - The API creates the `erp_app` login on its first start and gives it this password.
-   - The API itself always connects as `erp_app`, which Row-Level Security applies to.
+The project is set up with the Neon CLI (`npm i -g neon`, then `neon init` and `neon deploy` in the
+repository root). Its details:
+
+- **Project**: `morning-block-44688524`, branch `production`
+- **Region**: AWS us-east-2 (Ohio)
+- **PostgreSQL**: 18
+
+`neon deploy` writes `DATABASE_URL` (pooled) and **`DATABASE_URL_UNPOOLED`** (direct) to `.env.local`.
+
+The API needs only **`DATABASE_URL_UNPOOLED`**. It must be the direct string: migrations and the API's
+own connection pool need a direct connection, not PgBouncer.
+
+- The API runs the migrations as `neondb_owner`, which has `CREATEROLE` and `BYPASSRLS`.
+- It creates its own login `erp_app`, with a password derived from the owner's, and serves every
+  request as `erp_app`, which Row-Level Security applies to.
+- `channel_binding=require` in the string is supported; keep it.
+- Neon refuses weak role passwords ("insecure password"). That is why the API creates `erp_app` itself
+  instead of migration 0001 creating it with its development password.
+
+To run the API on your machine against this database:
+
+```bash
+cd backend
+ERP_ENV_FILE=../.env.local go run ./cmd/api
+```
+
+Without `ERP_ENV_FILE`, the API uses the embedded local database. A local run therefore never touches
+the Neon production branch by accident.
+
+For a new project, any region works: put the Render service in the matching region.
 
 ## 2. Secrets to prepare
 
@@ -65,8 +79,7 @@ for anyone who has set it up.
 1. <https://dashboard.render.com> → **New** → **Blueprint**, then connect the GitHub repository
    `ERP-APPLICATION-BACKEND`.
 2. Render reads `render.yaml` and asks for the values marked `sync: false`:
-   - `ERP_DB_OWNER_URL`
-   - `ERP_DB_URL`
+   - `DATABASE_URL_UNPOOLED` (from `.env.local`)
    - `ERP_MFA_KEYS`
    - `ERP_ADMIN_EMAIL`
    - `ERP_ADMIN_PASSWORD`
@@ -81,9 +94,9 @@ for anyone who has set it up.
 
 - **Language**: Docker
 - **Instance type**: Free
-- **Region**: Singapore
+- **Region**: Ohio (the same as the Neon database)
 - **Health check path**: `/healthz`
-- **Environment**: every variable in `render.yaml`, including the five secrets above
+- **Environment**: every variable in `render.yaml`, including the four secrets above
 
 The first build takes 5–10 minutes. The deploy log should show:
 ```
