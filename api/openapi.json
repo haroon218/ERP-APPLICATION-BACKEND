@@ -45827,8 +45827,14 @@
           "customer_id": {
             "$ref": "#/components/schemas/UUID"
           },
+          "customer_name": {
+            "type": "string"
+          },
           "warehouse_id": {
             "$ref": "#/components/schemas/UUID"
+          },
+          "warehouse_name": {
+            "type": "string"
           },
           "subtotal": {
             "$ref": "#/components/schemas/Decimal"
@@ -45855,6 +45861,9 @@
             "$ref": "#/components/schemas/Decimal"
           },
           "credit_amount": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "open_amount": {
             "$ref": "#/components/schemas/Decimal"
           },
           "cost_total": {
@@ -45905,14 +45914,23 @@
           "lot_id": {
             "$ref": "#/components/schemas/UUID"
           },
+          "lot_no": {
+            "type": "string"
+          },
           "entered_qty": {
             "$ref": "#/components/schemas/Decimal"
           },
           "entered_uom_id": {
             "$ref": "#/components/schemas/UUID"
           },
+          "uom_code": {
+            "type": "string"
+          },
           "qty": {
             "$ref": "#/components/schemas/Decimal"
+          },
+          "base_uom_code": {
+            "type": "string"
           },
           "qty2": {
             "$ref": "#/components/schemas/Decimal"
@@ -46001,6 +46019,9 @@
           "credit_amount": {
             "$ref": "#/components/schemas/Decimal"
           },
+          "open_amount": {
+            "$ref": "#/components/schemas/Decimal"
+          },
           "profit": {
             "$ref": "#/components/schemas/Decimal"
           },
@@ -46010,6 +46031,12 @@
               "null"
             ],
             "format": "date-time"
+          },
+          "returned_amount": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "returned_profit": {
+            "$ref": "#/components/schemas/Decimal"
           }
         }
       },

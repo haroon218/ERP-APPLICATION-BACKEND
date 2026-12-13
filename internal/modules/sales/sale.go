@@ -1066,9 +1066,12 @@ type InvoiceLine struct {
 	ItemID         uuid.UUID   `json:"item_id"`
 	ItemName       string      `json:"item_name"`
 	LotID          uuid.UUID   `json:"lot_id"`
+	LotNo          string      `json:"lot_no,omitempty"`
 	EnteredQty     dec.Decimal `json:"entered_qty"`
 	EnteredUomID   uuid.UUID   `json:"entered_uom_id"`
-	Qty            dec.Decimal `json:"qty"`
+	UomCode        string      `json:"uom_code,omitempty"` // the unit entered_qty is in
+	Qty            dec.Decimal `json:"qty"`                // base units, like returned_qty
+	BaseUomCode    string      `json:"base_uom_code,omitempty"`
 	Qty2           dec.Decimal `json:"qty2"`
 	PriceBasis     string      `json:"price_basis"`
 	PricedQty      dec.Decimal `json:"priced_qty"`
@@ -1089,32 +1092,41 @@ type InvoiceLine struct {
 
 // Invoice is a stored sale with its lines.
 type Invoice struct {
-	ID         uuid.UUID   `json:"id"`
-	DocNo      string      `json:"doc_no"`
-	Date       time.Time   `json:"doc_date"`
-	Kind       string      `json:"kind"`
-	Status     string      `json:"status"`
-	CustomerID uuid.UUID   `json:"customer_id"`
-	Warehouse  uuid.UUID   `json:"warehouse_id"`
-	Subtotal   dec.Decimal `json:"subtotal"`
-	Discount   dec.Decimal `json:"discount_total"`
-	Rounding   dec.Decimal `json:"rounding"`
-	Tax        dec.Decimal `json:"tax_total"`
-	Taxes      []TaxTotal  `json:"taxes,omitempty"`
-	Total      dec.Decimal `json:"total"`
-	Paid       dec.Decimal `json:"paid_amount"`
-	Credit     dec.Decimal `json:"credit_amount"`
-	CostTotal  dec.Decimal `json:"cost_total"`
-	Profit     dec.Decimal `json:"profit"`
-	DueDate    *time.Time  `json:"due_date"`
-	BelowCost  bool        `json:"below_cost"`
-	JournalID  uuid.UUID   `json:"journal_id"`
+	ID         uuid.UUID `json:"id"`
+	DocNo      string    `json:"doc_no"`
+	Date       time.Time `json:"doc_date"`
+	Kind       string    `json:"kind"`
+	Status     string    `json:"status"`
+	CustomerID uuid.UUID `json:"customer_id"`
+	// CustomerName is empty for a walk-in sale.
+	CustomerName  string      `json:"customer_name,omitempty"`
+	Warehouse     uuid.UUID   `json:"warehouse_id"`
+	WarehouseName string      `json:"warehouse_name"`
+	Subtotal      dec.Decimal `json:"subtotal"`
+	Discount      dec.Decimal `json:"discount_total"`
+	Rounding      dec.Decimal `json:"rounding"`
+	Tax           dec.Decimal `json:"tax_total"`
+	Taxes         []TaxTotal  `json:"taxes,omitempty"`
+	Total         dec.Decimal `json:"total"`
+	Paid          dec.Decimal `json:"paid_amount"`
+	Credit        dec.Decimal `json:"credit_amount"`
+	// Open is what the customer still owes on the sale, after payments and returns.
+	Open      dec.Decimal `json:"open_amount"`
+	CostTotal dec.Decimal `json:"cost_total"`
+	Profit    dec.Decimal `json:"profit"`
+	DueDate   *time.Time  `json:"due_date"`
+	BelowCost bool        `json:"below_cost"`
+	JournalID uuid.UUID   `json:"journal_id"`
 	// PricesIncludeTax says the unit prices include tax.
 	PricesIncludeTax bool          `json:"prices_include_tax"`
 	Lines            []InvoiceLine `json:"lines"`
 }
 
 const zeroUUID = `'00000000-0000-0000-0000-000000000000'::uuid`
+
+// invoiceOpenSQL is what is still owed on invoice v: its open items after payments and returns.
+const invoiceOpenSQL = `coalesce((SELECT sum(o.open_amount) FROM acct.open_items o
+	WHERE o.tenant_id = v.tenant_id AND o.source_type = '` + SrcInvoice + `' AND o.source_id = v.id), 0)`
 
 func getInvoiceTx(ctx context.Context, tx pgx.Tx, invoiceID uuid.UUID) (Invoice, error) {
 	var inv Invoice
@@ -1123,11 +1135,14 @@ func getInvoiceTx(ctx context.Context, tx pgx.Tx, invoiceID uuid.UUID) (Invoice,
 		return inv, err
 	}
 	err = tx.QueryRow(ctx, `
-		SELECT id, doc_no, doc_date, kind, status, coalesce(customer_id, `+zeroUUID+`), warehouse_id, subtotal, discount_total, rounding, total,
-			paid_amount, credit_amount, cost_total, profit, due_date, below_cost, coalesce(journal_id, `+zeroUUID+`), tax_total, prices_include_tax
-		FROM sales.invoices WHERE id = $1 AND doc_date = $2`, invoiceID, date).
-		Scan(&inv.ID, &inv.DocNo, &inv.Date, &inv.Kind, &inv.Status, &inv.CustomerID, &inv.Warehouse, &inv.Subtotal, &inv.Discount, &inv.Rounding,
-			&inv.Total, &inv.Paid, &inv.Credit, &inv.CostTotal, &inv.Profit, &inv.DueDate, &inv.BelowCost, &inv.JournalID, &inv.Tax, &inv.PricesIncludeTax)
+		SELECT v.id, v.doc_no, v.doc_date, v.kind, v.status, coalesce(v.customer_id, `+zeroUUID+`), coalesce(p.name, ''), v.warehouse_id, w.name,
+			v.subtotal, v.discount_total, v.rounding, v.total, v.paid_amount, v.credit_amount, `+invoiceOpenSQL+`, v.cost_total, v.profit, v.due_date,
+			v.below_cost, coalesce(v.journal_id, `+zeroUUID+`), v.tax_total, v.prices_include_tax
+		FROM sales.invoices v JOIN core.warehouses w ON w.id = v.warehouse_id LEFT JOIN core.parties p ON p.id = v.customer_id
+		WHERE v.id = $1 AND v.doc_date = $2`, invoiceID, date).
+		Scan(&inv.ID, &inv.DocNo, &inv.Date, &inv.Kind, &inv.Status, &inv.CustomerID, &inv.CustomerName, &inv.Warehouse, &inv.WarehouseName,
+			&inv.Subtotal, &inv.Discount, &inv.Rounding, &inv.Total, &inv.Paid, &inv.Credit, &inv.Open, &inv.CostTotal, &inv.Profit, &inv.DueDate,
+			&inv.BelowCost, &inv.JournalID, &inv.Tax, &inv.PricesIncludeTax)
 	if err == pgx.ErrNoRows {
 		return inv, apperr.NotFound("invoice")
 	}
@@ -1135,10 +1150,14 @@ func getInvoiceTx(ctx context.Context, tx pgx.Tx, invoiceID uuid.UUID) (Invoice,
 		return inv, err
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT l.id, l.line_no, l.item_id, i.name, coalesce(l.lot_id, `+zeroUUID+`), l.entered_qty, l.entered_uom_id, l.qty, l.qty2, l.price_basis,
+		SELECT l.id, l.line_no, l.item_id, i.name, coalesce(l.lot_id, `+zeroUUID+`), coalesce(lt.lot_no, ''), l.entered_qty, l.entered_uom_id,
+			coalesce(eu.code, ''), l.qty, coalesce(bu.code, ''), l.qty2, l.price_basis,
 			l.priced_qty, l.unit_price, l.discount, l.line_total, coalesce(l.tax_group_id, `+zeroUUID+`), l.tax_amount, l.unit_cost, l.cost_total,
 			l.profit, l.is_free, l.below_cost, l.returned_qty, l.returned_amount, l.returned_cost
 		FROM sales.invoice_lines l JOIN inventory.items i ON i.id = l.item_id
+		LEFT JOIN inventory.lots lt ON lt.id = l.lot_id
+		LEFT JOIN inventory.uoms eu ON eu.id = l.entered_uom_id
+		LEFT JOIN inventory.uoms bu ON bu.id = i.base_uom_id
 		WHERE l.invoice_id = $1 AND l.doc_date = $2 ORDER BY l.line_no`, invoiceID, date)
 	if err != nil {
 		return inv, err
@@ -1147,7 +1166,7 @@ func getInvoiceTx(ctx context.Context, tx pgx.Tx, invoiceID uuid.UUID) (Invoice,
 	taxed := false
 	for rows.Next() {
 		var l InvoiceLine
-		if err := rows.Scan(&l.ID, &l.LineNo, &l.ItemID, &l.ItemName, &l.LotID, &l.EnteredQty, &l.EnteredUomID, &l.Qty, &l.Qty2, &l.PriceBasis,
+		if err := rows.Scan(&l.ID, &l.LineNo, &l.ItemID, &l.ItemName, &l.LotID, &l.LotNo, &l.EnteredQty, &l.EnteredUomID, &l.UomCode, &l.Qty, &l.BaseUomCode, &l.Qty2, &l.PriceBasis,
 			&l.PricedQty, &l.UnitPrice, &l.Discount, &l.LineTotal, &l.TaxGroupID, &l.TaxAmount, &l.UnitCost, &l.CostTotal,
 			&l.Profit, &l.IsFree, &l.BelowCost, &l.ReturnedQty, &l.ReturnedAmount, &l.ReturnedCost); err != nil {
 			return inv, err

@@ -42,8 +42,13 @@ type InvoiceRow struct {
 	Total        dec.Decimal `json:"total"` // with tax
 	Paid         dec.Decimal `json:"paid_amount"`
 	Credit       dec.Decimal `json:"credit_amount"`
+	Open         dec.Decimal `json:"open_amount"` // still owed after payments and returns
 	Profit       dec.Decimal `json:"profit"`
 	DueDate      *time.Time  `json:"due_date"`
+	// ReturnedAmount is the goods value (without tax) customers brought back against the sale;
+	// ReturnedProfit is the profit those goods had made, so Profit − ReturnedProfit is what the sale earns now.
+	ReturnedAmount dec.Decimal `json:"returned_amount"`
+	ReturnedProfit dec.Decimal `json:"returned_profit"`
 }
 
 // ListInvoices returns one page of invoices, newest first, and the cursor of the next page (nil on
@@ -64,8 +69,13 @@ func (s *Service) ListInvoices(ctx context.Context, f InvoiceFilter) ([]InvoiceR
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			SELECT v.id, v.doc_no, v.doc_date, v.kind, v.status, coalesce(v.customer_id, `+zeroUUID+`), coalesce(p.name, ''),
-				v.tax_total, v.total, v.paid_amount, v.credit_amount, v.profit, v.due_date
+				v.tax_total, v.total, v.paid_amount, v.credit_amount, `+invoiceOpenSQL+`, v.profit, v.due_date, r.amount, r.profit
 			FROM sales.invoices v LEFT JOIN core.parties p ON p.id = v.customer_id
+			CROSS JOIN LATERAL (SELECT coalesce(sum(l.returned_amount), 0) AS amount, coalesce(sum(l.returned_amount - l.returned_cost), 0) AS profit
+			                    FROM sales.invoice_lines l WHERE l.invoice_id = v.id AND l.doc_date = v.doc_date
+			                      -- the list's own date bounds again, so the line partitions are pruned too
+			                      AND l.doc_date >= coalesce($4::date, '-infinity'::date) AND l.doc_date <= coalesce($5::date, 'infinity'::date)
+			                      AND l.doc_date <= coalesce($6::date, 'infinity'::date)) r
 			WHERE v.company_id = $1
 			  AND ($2::uuid IS NULL OR v.customer_id = $2) AND ($3::text IS NULL OR v.kind = $3)
 			  AND v.doc_date >= coalesce($4::date, '-infinity'::date)
@@ -81,8 +91,8 @@ func (s *Service) ListInvoices(ctx context.Context, f InvoiceFilter) ([]InvoiceR
 		defer rows.Close()
 		for rows.Next() {
 			var r InvoiceRow
-			if err := rows.Scan(&r.ID, &r.DocNo, &r.Date, &r.Kind, &r.Status, &r.CustomerID, &r.CustomerName, &r.Tax, &r.Total, &r.Paid, &r.Credit, &r.Profit,
-				&r.DueDate); err != nil {
+			if err := rows.Scan(&r.ID, &r.DocNo, &r.Date, &r.Kind, &r.Status, &r.CustomerID, &r.CustomerName, &r.Tax, &r.Total, &r.Paid, &r.Credit, &r.Open, &r.Profit,
+				&r.DueDate, &r.ReturnedAmount, &r.ReturnedProfit); err != nil {
 				return err
 			}
 			out = append(out, r)

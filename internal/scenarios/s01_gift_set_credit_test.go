@@ -88,6 +88,21 @@ func TestS01GiftSetCredit(t *testing.T) {
 	w.eq("return value", ret.Total, "3500")
 	w.eq("return cost", ret.CostTotal, "2300")
 
+	// The invoice screen: who, where, what came back and what is still owed (web Sell → Invoices).
+	got := ok(w.sell.GetInvoice(f.Ctx, inv.ID))
+	if got.CustomerName != "Ali" || got.WarehouseName == "" || got.Lines[0].BaseUomCode == "" || got.Lines[0].UomCode == "" {
+		t.Errorf("invoice names: customer %q, warehouse %q, units %q / %q", got.CustomerName, got.WarehouseName, got.Lines[0].UomCode, got.Lines[0].BaseUomCode)
+	}
+	w.eq("invoice still owed", got.Open, "2500")
+	w.eq("invoice returned qty", got.Lines[0].ReturnedQty, "1")
+	rows, _, err := w.sell.ListInvoices(f.Ctx, sales.InvoiceFilter{CompanyID: f.CompanyID, CustomerID: ali})
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("Ali's invoices: %+v", rows)
+	}
+	w.eq("invoice row still owed", rows[0].Open, "2500")
+	w.eq("invoice row returned", rows[0].ReturnedAmount, "3500")
+	w.eq("invoice row profit after the return", rows[0].Profit.Sub(rows[0].ReturnedProfit), "6000")
+
 	// Ali's khata: sale +21,000, payment −10,000, payment −5,000, return −3,500 = 2,500.
 	k := ok(w.sell.Khata(f.Ctx, sales.KhataFilter{CompanyID: f.CompanyID, PartyID: ali}))
 	want := []struct{ dr, cr, bal string }{{"21000", "0", "21000"}, {"0", "10000", "11000"}, {"0", "5000", "6000"}, {"0", "3500", "2500"}}

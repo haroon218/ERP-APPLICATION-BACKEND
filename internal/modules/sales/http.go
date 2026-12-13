@@ -81,7 +81,7 @@ func (s *Service) Routes() chi.Router {
 		}
 		if !canSeeCost(r.Context()) {
 			for i := range rows {
-				rows[i].Profit = dec.Zero
+				rows[i].Profit, rows[i].ReturnedProfit = dec.Zero, dec.Zero
 			}
 		}
 		page := httpx.Page[InvoiceRow]{Items: rows}
