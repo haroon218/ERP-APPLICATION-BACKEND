@@ -380,22 +380,25 @@ func TestMFAEnforcementLockoutAndAdminReset(t *testing.T) {
 	mgrRes.json(t, &mtok)
 	manager := session{a: a, token: mtok.AccessToken, company: tn.CompanyID.String()}
 	wantCode(t, manager.do(http.MethodDelete, "/api/v1/users/"+tn.OwnerUserID.String()+"/mfa", nil), http.StatusForbidden, "forbidden")
-	wantCode(t, owner.do(http.MethodDelete, "/api/v1/users/"+tn.OwnerUserID.String()+"/mfa", nil), http.StatusConflict, "self_reset")
-	want(t, owner.do(http.MethodDelete, "/api/v1/users/"+acct.ID.String()+"/mfa", nil), http.StatusNoContent)
-	want(t, owner.do(http.MethodPost, "/api/v1/users/"+acct.ID.String()+"/reset-password", map[string]string{"password": "another-password-9"}), http.StatusNoContent)
+	// Credentials are the super admin's (ADR-0032): the account owner is refused, the super admin resets.
+	wantCode(t, owner.do(http.MethodDelete, "/api/v1/users/"+acct.ID.String()+"/mfa", nil), http.StatusForbidden, "forbidden")
+	admin := a.adminSession(tn)
+	want(t, admin.do(http.MethodDelete, "/api/v1/users/"+acct.ID.String()+"/mfa", nil), http.StatusNoContent)
+	want(t, admin.do(http.MethodPost, "/api/v1/users/"+acct.ID.String()+"/reset-password", map[string]string{"password": "another-password-9"}), http.StatusNoContent)
 	res, r = a.loginResult(tn.Slug, acctEmail, "another-password-9")
 	want(t, r, http.StatusOK)
 	if !res.EnrollmentRequired {
 		t.Fatalf("after reset: %s", r.body)
 	}
 
-	// Credential resets cannot reach a user with more permissions than the caller.
+	// Credential resets cannot reach a user with more permissions than the caller, nor the caller itself.
 	mgrRole := roleID(t, owner, "manager")
-	want(t, owner.do(http.MethodPost, "/api/v1/roles", map[string]any{"code": "helpdesk", "name": "Helpdesk",
+	want(t, admin.do(http.MethodPost, "/api/v1/roles", map[string]any{"code": "helpdesk", "name": "Helpdesk",
 		"permissions": []string{core.PermUserView, core.PermUserResetPassword}}), http.StatusCreated)
-	_, hdEmail := a.createUser(owner, tn, "helpdesk")
+	hd, hdEmail := a.createUser(owner, tn, "helpdesk")
 	htok, _ := a.login(tn.Slug, hdEmail, password)
 	helpdesk := session{a: a, token: htok.AccessToken, company: tn.CompanyID.String()}
+	wantCode(t, helpdesk.do(http.MethodDelete, "/api/v1/users/"+hd.ID.String()+"/mfa", nil), http.StatusConflict, "self_reset")
 	wantCode(t, helpdesk.do(http.MethodPost, "/api/v1/users/"+tn.OwnerUserID.String()+"/reset-password", map[string]string{"password": "taken-over-123"}),
 		http.StatusForbidden, "privilege_escalation")
 	wantCode(t, helpdesk.do(http.MethodDelete, "/api/v1/users/"+acct.ID.String()+"/mfa", nil), http.StatusForbidden, "privilege_escalation")
@@ -592,7 +595,7 @@ func TestSupervisorPINAndOverrides(t *testing.T) {
 	want(t, r, http.StatusCreated)
 	var b2 core.Branch
 	r.json(t, &b2)
-	r = owner.do(http.MethodPost, "/api/v1/users", map[string]any{"email": "branchsup@" + tn.Slug + ".test", "full_name": "Branch Sup", "password": password,
+	r = a.adminSession(tn).do(http.MethodPost, "/api/v1/users", map[string]any{"email": "branchsup@" + tn.Slug + ".test", "full_name": "Branch Sup", "password": password,
 		"roles": []map[string]any{{"role_id": roleID(t, owner, "manager"), "company_id": tn.CompanyID, "branch_id": tn.BranchID}}})
 	want(t, r, http.StatusCreated)
 	btok, _ := a.login(tn.Slug, "branchsup@"+tn.Slug+".test", password)
@@ -623,9 +626,9 @@ func TestSupervisorPINAndOverrides(t *testing.T) {
 	// Unknown supervisor looks the same as a wrong PIN.
 	wantCode(t, cashS.do(http.MethodPost, "/api/v1/auth/overrides", req(map[string]any{"supervisor_email": "nobody@nowhere.test"})),
 		http.StatusForbidden, "invalid_pin")
-	// An administrator resets the PIN; the supervisor sets a new one and can approve again.
+	// The super admin resets the PIN (credentials are its, ADR-0032); the supervisor sets a new one and can approve again.
 	wantCode(t, cashS.do(http.MethodDelete, "/api/v1/users/"+sup.ID.String()+"/pin", nil), http.StatusForbidden, "forbidden")
-	want(t, owner.do(http.MethodDelete, "/api/v1/users/"+sup.ID.String()+"/pin", nil), http.StatusNoContent)
+	want(t, a.adminSession(tn).do(http.MethodDelete, "/api/v1/users/"+sup.ID.String()+"/pin", nil), http.StatusNoContent)
 	want(t, supS.do(http.MethodPost, "/api/v1/auth/pin", map[string]string{"password": password, "pin": "7351"}), http.StatusNoContent)
 	want(t, cashS.do(http.MethodPost, "/api/v1/auth/overrides", req(map[string]any{"pin": "7351"})), http.StatusCreated)
 }

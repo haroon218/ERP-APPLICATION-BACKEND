@@ -95,11 +95,17 @@ func TestModuleSwitchesLimitTheCompany(t *testing.T) {
 	// Without a company the answer is tenant-wide: no company, no module switch.
 	none := owner
 	none.company = ""
-	if me = none.me(t); !slices.Equal(me.DeniedPermissions, []string{core.PermCompanyCreate}) {
-		t.Fatalf("tenant-level /auth/me denies %v", me.DeniedPermissions)
+	me = none.me(t)
+	if !slices.Contains(me.DeniedPermissions, core.PermCompanyCreate) {
+		t.Fatalf("tenant-level /auth/me does not deny company creation: %v", me.DeniedPermissions)
+	}
+	for _, p := range me.DeniedPermissions {
+		if !auth.PlatformOnly(p) && !auth.OperatorManaged(p) {
+			t.Errorf("tenant-level /auth/me denies %s, which no module switch reaches without a company", p)
+		}
 	}
 
-	// Roles are tenant-wide: the owner still hands out the cashier role while working in this company.
+	// Roles are tenant-wide: the cashier role is still handed out while this company has POS off.
 	a.createUser(owner, tn, "cashier")
 
 	// The switches are per company: another company of the tenant keeps POS.
@@ -120,6 +126,7 @@ func TestCompanyCreationAndModulesArePlatformOnly(t *testing.T) {
 	ctx := context.Background()
 	tn := a.provision("PlatformOnly")
 	owner := a.ownerSession(tn)
+	admin := a.adminSession(tn)
 
 	wantCode(t, owner.do(http.MethodPost, "/api/v1/companies", map[string]any{"code": "NEW", "name": "New Co"}),
 		http.StatusForbidden, "forbidden")
@@ -134,11 +141,11 @@ func TestCompanyCreationAndModulesArePlatformOnly(t *testing.T) {
 	if slices.Contains(perms.Items, core.PermCompanyCreate) || !slices.Contains(perms.Items, core.PermCompanyEdit) {
 		t.Fatalf("role editor permissions: %d items, company create listed: %v", len(perms.Items), slices.Contains(perms.Items, core.PermCompanyCreate))
 	}
-	wantCode(t, owner.do(http.MethodPost, "/api/v1/roles", map[string]any{"code": "maker", "name": "Company maker",
+	wantCode(t, admin.do(http.MethodPost, "/api/v1/roles", map[string]any{"code": "maker", "name": "Company maker",
 		"permissions": []string{core.PermCompanyView, core.PermCompanyCreate}}), http.StatusUnprocessableEntity, "invalid_input")
 
 	// A grant left from before the rule (migration 0094 deletes these) gives nothing.
-	r = owner.do(http.MethodPost, "/api/v1/roles", map[string]any{"code": "legacy", "name": "Legacy admin",
+	r = admin.do(http.MethodPost, "/api/v1/roles", map[string]any{"code": "legacy", "name": "Legacy admin",
 		"permissions": []string{core.PermCompanyView, core.PermCompanyEdit}})
 	want(t, r, http.StatusCreated)
 	var legacy core.Role
@@ -157,7 +164,8 @@ func TestCompanyCreationAndModulesArePlatformOnly(t *testing.T) {
 		t.Fatalf("a stale role row grants company creation: %v", me.Permissions)
 	}
 
-	// Company edits keep working, but settings.modules stays as the platform set it.
+	// The account admin still edits company details, but settings.modules stays as the
+	// console set it: switches change only through the platform route.
 	a.setModules(tn, tn.CompanyID, `{"pos": false}`)
 	update := func(companyID uuid.UUID, settings string) core.Company {
 		t.Helper()

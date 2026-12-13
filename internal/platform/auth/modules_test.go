@@ -77,14 +77,14 @@ func TestEffectivePermissions(t *testing.T) {
 	defer SetPermissionCatalog(nil)
 
 	// Owner, nothing switched off: everything but the platform-only permission.
-	perms, granted := effectivePermissions(set("*"), nil)
+	perms, granted := effectivePermissions(set("*"), nil, false)
 	owner := tenancy.Identity{Permissions: perms, Granted: granted}
 	if !owner.Can("pos.sale.create") || !owner.Can("anything.added.later") || owner.Can("core.company.create") || owner.CanGrant("core.company.create") {
 		t.Fatalf("owner with all modules on: %v", perms)
 	}
 
 	// Owner, POS and assembly off: POS goes, recipes stay while manufacturing is on.
-	perms, granted = effectivePermissions(set("*"), []string{ModuleAssembly, ModulePOS})
+	perms, granted = effectivePermissions(set("*"), []string{ModuleAssembly, ModulePOS}, false)
 	owner = tenancy.Identity{Permissions: perms, Granted: granted}
 	for p, want := range map[string]bool{
 		"pos.sale.create": false, "reports.pos.view": false, "mfg.assembly.create": false, "core.company.create": false,
@@ -99,11 +99,61 @@ func TestEffectivePermissions(t *testing.T) {
 	}
 
 	// Explicit holder (cashier): the POS entries are removed, the rest stays.
-	perms, granted = effectivePermissions(set("pos.sale.create", "sales.quick_sale.post", "core.company.create"), []string{ModulePOS})
+	perms, granted = effectivePermissions(set("pos.sale.create", "sales.quick_sale.post", "core.company.create"), []string{ModulePOS}, false)
 	if !reflect.DeepEqual(perms, set("sales.quick_sale.post")) {
 		t.Errorf("cashier, pos off: %v", perms)
 	}
 	if !reflect.DeepEqual(granted, set("pos.sale.create", "sales.quick_sale.post")) {
 		t.Errorf("cashier, granted: %v", granted)
+	}
+}
+
+func TestOperatorTier(t *testing.T) {
+	SetPermissionCatalog([]string{"core.company.create", "core.company.edit", "core.company.view", "core.branch.create",
+		"core.warehouse.edit", "core.user.create", "core.user.view", "core.role.edit", "sales.quick_sale.post"})
+	defer SetPermissionCatalog(nil)
+
+	for _, p := range []string{"core.user.create", "core.user.edit", "core.user.reset_password", "core.role.create", "core.role.edit", "core.role.delete"} {
+		if !OperatorManaged(p) {
+			t.Errorf("%s is not operator-managed", p)
+		}
+	}
+	for _, p := range []string{"core.company.view", "core.company.edit", "core.branch.create", "core.warehouse.delete", "core.user.view", "core.role.view", "sales.quick_sale.post", "core.company.create"} {
+		if OperatorManaged(p) {
+			t.Errorf("%s is operator-managed", p)
+		}
+	}
+
+	// The owner's wildcard keeps company details, branches and warehouses, but not users or roles.
+	perms, granted := effectivePermissions(set("*"), nil, false)
+	owner := tenancy.Identity{Permissions: perms, Granted: granted}
+	for p, want := range map[string]bool{
+		"core.user.create": false, "core.role.edit": false, "core.company.create": false,
+		"core.company.edit": true, "core.branch.create": true, "core.warehouse.edit": true,
+		"core.company.view": true, "core.user.view": true, "sales.quick_sale.post": true,
+	} {
+		if owner.Can(p) != want {
+			t.Errorf("owner: Can(%s) = %v", p, !want)
+		}
+	}
+	if owner.CanGrant("core.user.create") {
+		t.Error("the owner must not hand out user management it does not hold")
+	}
+
+	// The super admin granted user management to this account's owner role: it is kept.
+	perms, granted = effectivePermissions(set("*", "core.user.create"), nil, false)
+	owner = tenancy.Identity{Permissions: perms, Granted: granted}
+	if !owner.Can("core.user.create") || owner.Can("core.role.edit") {
+		t.Errorf("owner with an explicit grant: %v", perms)
+	}
+
+	// The operator (platform super admin) holds everything, company creation included,
+	// even with a module switched off it may still configure.
+	perms, granted = effectivePermissions(set("*"), []string{ModulePOS}, true)
+	op := tenancy.Identity{Permissions: perms, Granted: granted}
+	for _, p := range []string{"core.company.create", "core.branch.create", "core.user.create", "core.role.edit", "sales.quick_sale.post"} {
+		if !op.Can(p) {
+			t.Errorf("operator: Can(%s) = false", p)
+		}
 	}
 }

@@ -47,6 +47,7 @@ func (h *HTTP) MountPlatform(r chi.Router) {
 	r.With(guard).Get("/platform/tenants/{id}/companies", h.listTenantCompanies)
 	r.With(guard).Post("/platform/tenants/{id}/companies", h.addTenantCompany)
 	r.With(guard).Put("/platform/tenants/{id}/companies/{companyId}/modules", h.setCompanyModules)
+	r.With(guard).Post("/platform/tenants/{id}/session", h.startOperatorSession)
 }
 
 func (h *HTTP) staticPlatformGuard(next http.Handler) http.Handler {

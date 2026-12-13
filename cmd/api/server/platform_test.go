@@ -72,6 +72,7 @@ func TestAPIKeysOverHTTP(t *testing.T) {
 	a := newAPI(t)
 	tn := a.provision("Keys")
 	owner := a.ownerSession(tn)
+	admin := a.adminSession(tn) // roles are the super admin's (ADR-0032)
 
 	// Create: the key is shown once, scoped, with the default budget.
 	k := createKey(t, owner, map[string]any{"name": "Shop sync", "scopes": []string{"core.branch.view", "core.branch.create", "core.branch.view"}})
@@ -150,7 +151,7 @@ func TestAPIKeysOverHTTP(t *testing.T) {
 
 	// A key cannot outrank its creator: a clerk without core.branch.create cannot mint it, and a
 	// key loses permissions its owner loses.
-	clerkRole := owner.do(http.MethodPost, "/api/v1/roles", map[string]any{"code": "keyclerk", "name": "Key clerk",
+	clerkRole := admin.do(http.MethodPost, "/api/v1/roles", map[string]any{"code": "keyclerk", "name": "Key clerk",
 		"permissions": []string{"core.api_key.create", "core.api_key.view", "core.branch.view"}})
 	want(t, clerkRole, http.StatusCreated)
 	_, clerkEmail := a.createUser(owner, tn, "keyclerk")
@@ -162,7 +163,7 @@ func TestAPIKeysOverHTTP(t *testing.T) {
 	want(t, a.keyed(ck.Key).do(http.MethodGet, "/api/v1/branches", nil), http.StatusOK)
 	var role core.Role
 	clerkRole.json(t, &role)
-	want(t, owner.do(http.MethodPut, "/api/v1/roles/"+role.ID.String(), map[string]any{"code": "keyclerk", "name": "Key clerk",
+	want(t, admin.do(http.MethodPut, "/api/v1/roles/"+role.ID.String(), map[string]any{"code": "keyclerk", "name": "Key clerk",
 		"permissions": []string{"core.api_key.view"}, "version": role.Version}), http.StatusOK)
 	a.authSvc.InvalidateTenant(tn.TenantID)
 	wantCode(t, a.keyed(ck.Key).do(http.MethodGet, "/api/v1/branches", nil), http.StatusForbidden, "forbidden")
@@ -550,7 +551,7 @@ func TestEveryRouteDeclaresAccess(t *testing.T) {
 	a := newAPI(t)
 	tn := a.provision("Deny")
 	owner := a.ownerSession(tn)
-	want(t, owner.do(http.MethodPost, "/api/v1/roles", map[string]any{"code": "nothing", "name": "No permissions", "permissions": []string{}}),
+	want(t, a.adminSession(tn).do(http.MethodPost, "/api/v1/roles", map[string]any{"code": "nothing", "name": "No permissions", "permissions": []string{}}),
 		http.StatusCreated)
 	_, email := a.createUser(owner, tn, "nothing")
 	tok, r := a.login(tn.Slug, email, password)

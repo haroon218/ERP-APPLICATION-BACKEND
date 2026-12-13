@@ -74,7 +74,7 @@ func (s *Service) ListUsers(ctx context.Context, q string, after uuid.UUID, limi
 	out := []User{}
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT `+userCols+` FROM core.users
-			WHERE deleted_at IS NULL AND id > $1
+			WHERE deleted_at IS NULL AND NOT is_system AND id > $1
 			  AND ($2 = '' OR full_name ILIKE '%' || $2 || '%' OR email::text ILIKE '%' || $2 || '%')
 			ORDER BY id LIMIT $3`, after, strings.TrimSpace(q), limit)
 		if err != nil {
@@ -122,7 +122,7 @@ func (s *Service) GetUser(ctx context.Context, id uuid.UUID) (User, error) {
 	var out User
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		var err error
-		out, err = scanUser(tx.QueryRow(ctx, `SELECT `+userCols+` FROM core.users WHERE id = $1 AND deleted_at IS NULL`, id))
+		out, err = scanUser(tx.QueryRow(ctx, `SELECT `+userCols+` FROM core.users WHERE id = $1 AND deleted_at IS NULL AND NOT is_system`, id))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return apperr.NotFound("The user")
 		}
@@ -201,7 +201,7 @@ func (s *Service) UpdateUser(ctx context.Context, id uuid.UUID, in UserInput) (U
 	var out User
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		who, _ := tenancy.From(ctx)
-		before, err := scanUser(tx.QueryRow(ctx, `SELECT `+userCols+` FROM core.users WHERE id = $1 AND deleted_at IS NULL FOR UPDATE`, id))
+		before, err := scanUser(tx.QueryRow(ctx, `SELECT `+userCols+` FROM core.users WHERE id = $1 AND deleted_at IS NULL AND NOT is_system FOR UPDATE`, id))
 		if errors.Is(err, pgx.ErrNoRows) {
 			return apperr.NotFound("The user")
 		}
@@ -306,7 +306,7 @@ func (s *Service) ListUserRoles(ctx context.Context, userID uuid.UUID) ([]RoleAs
 	out := []RoleAssignment{}
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		var exists bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM core.users WHERE id = $1 AND deleted_at IS NULL)`, userID).Scan(&exists); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM core.users WHERE id = $1 AND deleted_at IS NULL AND NOT is_system)`, userID).Scan(&exists); err != nil {
 			return err
 		}
 		if !exists {
@@ -399,7 +399,7 @@ func (s *Service) AssignRole(ctx context.Context, userID uuid.UUID, ra RoleAssig
 	var out RoleAssignment
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		var exists bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM core.users WHERE id = $1 AND deleted_at IS NULL)`, userID).Scan(&exists); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM core.users WHERE id = $1 AND deleted_at IS NULL AND NOT is_system)`, userID).Scan(&exists); err != nil {
 			return err
 		}
 		if !exists {
@@ -574,7 +574,8 @@ func (s *Service) CreateRole(ctx context.Context, in RoleInput) (Role, error) {
 	return out, err
 }
 
-// UpdateRole renames a role and replaces its permissions. System roles cannot be changed; copy them.
+// UpdateRole renames a role and replaces its permissions. Built-in roles change only through the
+// platform super admin (ADR-0032), who decides what each role may see; the owner role never changes.
 func (s *Service) UpdateRole(ctx context.Context, id uuid.UUID, in RoleInput) (Role, error) {
 	if err := in.normalise(); err != nil {
 		return Role{}, err
@@ -591,7 +592,7 @@ func (s *Service) UpdateRole(ctx context.Context, id uuid.UUID, in RoleInput) (R
 		if err != nil {
 			return err
 		}
-		if before.IsSystem {
+		if before.IsSystem && (!who.Operator || before.Code == "owner") {
 			return apperr.Conflict("system_role", "Built-in roles cannot be changed. Create a copy and edit the copy.")
 		}
 		if before.Version != in.Version {
@@ -612,7 +613,7 @@ func (s *Service) UpdateRole(ctx context.Context, id uuid.UUID, in RoleInput) (R
 		if err := insertRolePermissions(ctx, tx, who.TenantID, id, in.Permissions); err != nil {
 			return err
 		}
-		out = Role{ID: id, Code: before.Code, Name: in.Name, Permissions: in.Permissions, Version: before.Version + 1}
+		out = Role{ID: id, Code: before.Code, Name: in.Name, IsSystem: before.IsSystem, Permissions: in.Permissions, Version: before.Version + 1}
 		if out.Permissions == nil {
 			out.Permissions = []string{}
 		}

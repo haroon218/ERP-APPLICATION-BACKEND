@@ -14,6 +14,11 @@ import (
 //
 // Some permissions belong to the platform operator only (creating a company): no tenant role can
 // hold them and "*" does not include them, in any company.
+//
+// Others are operator-managed (ADR-0032): the structure and the access of an account (companies'
+// details, branches, warehouses, users, roles). The owner wildcard does not include them, so a
+// company's own admins do not see those screens; the operator manages them from the console, and may
+// give them to a tenant role explicitly when a customer should manage its own staff.
 
 // Module keys of core.companies.settings.modules that own permissions (core.ModuleKeys is the full
 // list; a core test keeps the two in step). quick_flows is always on and owns nothing here.
@@ -37,11 +42,14 @@ type area struct {
 	modules []string
 	// platform: only the platform operator may do this; no tenant role holds it.
 	platform bool
+	// operator: left out of the owner wildcard; the operator may still grant it to a role.
+	operator bool
 }
 
 var (
 	always       = area{}
 	platformOnly = area{platform: true}
+	operatorTier = area{operator: true}
 )
 
 func of(modules ...string) area { return area{modules: modules} }
@@ -53,11 +61,17 @@ func of(modules ...string) area { return area{modules: modules} }
 // the reports of those areas.
 var permissionAreas = map[string]area{
 	"core.company.create":            platformOnly, // the platform operator adds companies (super admin)
-	"core.company.":                  always,
+	"core.company.":                  always,       // the account's admin keeps company details, branches, warehouses
 	"core.branch.":                   always,
 	"core.warehouse.":                always,
-	"core.user.":                     always,
+	"core.user.":                     always, // users and what each role may see are the super admin's (ADR-0032)
+	"core.user.create":               operatorTier,
+	"core.user.edit":                 operatorTier,
+	"core.user.reset_password":       operatorTier,
 	"core.role.":                     always,
+	"core.role.create":               operatorTier,
+	"core.role.edit":                 operatorTier,
+	"core.role.delete":               operatorTier,
 	"core.party.":                    always,
 	"core.customer.":                 always,
 	"core.customer.set_credit_limit": of(ModuleCredit),
@@ -190,11 +204,27 @@ func PlatformOnly(perm string) bool {
 	return a.platform
 }
 
+// OperatorManaged reports whether the owner wildcard leaves a permission out (account structure and
+// access): only the operator, or a role it was given to explicitly, holds it.
+func OperatorManaged(perm string) bool {
+	a, _ := lookupArea(perm)
+	return a.operator
+}
+
 // platformOnlyPermissions lists the exact permissions reserved to the platform operator.
 func platformOnlyPermissions() []string {
+	return areaPermissions(func(a area) bool { return a.platform })
+}
+
+// operatorManagedPermissions lists the exact permissions the owner wildcard leaves out.
+func operatorManagedPermissions() []string {
+	return areaPermissions(func(a area) bool { return a.operator })
+}
+
+func areaPermissions(keep func(area) bool) []string {
 	var out []string
 	for p, a := range permissionAreas {
-		if a.platform {
+		if keep(a) {
 			out = append(out, p)
 		}
 	}
@@ -261,24 +291,33 @@ func permissionCatalog() []string {
 }
 
 // effectivePermissions turns the permissions of the caller's roles into what the caller may do in
-// the company whose switched-off modules are off.
+// the company whose switched-off modules are off. operator is the platform operator managing the
+// account (its system user): it holds everything, platform-only and operator-managed included.
 //
-//   - granted: the roles' permissions without platform-only ones (with "*", they get false entries).
-//     Handing out roles is checked against it.
+//   - granted: the roles' permissions without platform-only ones (with "*", they get false entries,
+//     and so do operator-managed ones the roles do not name). Handing out roles is checked against it.
 //   - perms: granted without the permissions of switched-off modules. An explicit holder loses the
 //     entry; with "*" every such catalog permission gets a false entry, so "*" still covers
 //     permissions added to the catalog later.
-func effectivePermissions(roles map[string]bool, off []string) (perms, granted map[string]bool) {
+func effectivePermissions(roles map[string]bool, off []string, operator bool) (perms, granted map[string]bool) {
 	const wildcard = "*"
 	granted = make(map[string]bool, len(roles))
+	if operator {
+		granted[wildcard] = true
+	}
 	for p, on := range roles {
-		if on && !PlatformOnly(p) {
+		if on && (operator || !PlatformOnly(p)) {
 			granted[p] = true
 		}
 	}
-	if granted[wildcard] {
+	if granted[wildcard] && !operator {
 		for _, p := range platformOnlyPermissions() {
 			granted[p] = false
+		}
+		for _, p := range operatorManagedPermissions() {
+			if !roles[p] {
+				granted[p] = false
+			}
 		}
 	}
 	if len(off) == 0 {

@@ -25,6 +25,9 @@ func operatorRouteGroups() []group {
 			{m: "PUT", p: "/platform/tenants/{id}/companies/{companyId}/modules", sum: "Set the modules a company may use",
 				desc: "quick_flows is always on. version, when sent, must be the company's current version.",
 				in:   core.ModulesInput{}, out: core.PlatformCompany{}},
+			{m: "POST", p: "/platform/tenants/{id}/session", sum: "Manage an account as the operator",
+				desc: "Operator sign-in only (not the static token). Returns a short tenant access token for the account's system user, which holds every permission in every company; the session is recorded in platform.impersonations. No refresh token: ask again.",
+				in:   core.OperatorSessionInput{}, out: core.OperatorSession{}},
 		}},
 	}
 }

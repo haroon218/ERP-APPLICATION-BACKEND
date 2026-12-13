@@ -309,7 +309,7 @@ func (s *Service) RequestOverride(ctx context.Context, in OverrideRequest) (Over
 		var name string
 		err := tx.QueryRow(ctx, `
 			SELECT id, full_name FROM core.users
-			WHERE deleted_at IS NULL AND ((id = $1 AND $1 <> '00000000-0000-0000-0000-000000000000'::uuid) OR ($2 <> '' AND email = $2))`,
+			WHERE deleted_at IS NULL AND NOT is_system AND ((id = $1 AND $1 <> '00000000-0000-0000-0000-000000000000'::uuid) OR ($2 <> '' AND email = $2))`,
 			in.SupervisorID, in.SupervisorEmail).Scan(&supID, &name)
 		if errors.Is(err, pgx.ErrNoRows) {
 			_, _ = VerifyPassword(dummyHash, in.PIN)

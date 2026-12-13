@@ -26565,6 +26565,59 @@
         }
       }
     },
+    "/api/v1/platform/tenants/{id}/session": {
+      "post": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "Manage an account as the operator",
+        "operationId": "postPlatformTenantsByIdSession",
+        "description": "Operator sign-in only (not the static token). Returns a short tenant access token for the account's system user, which holds every permission in every company; the session is recorded in platform.impersonations. No refresh token: ask again.",
+        "security": [
+          {
+            "platformToken": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/core.OperatorSessionInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/core.OperatorSession"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/api/v1/core/api-keys": {
       "get": {
         "tags": [
@@ -30728,6 +30781,9 @@
           },
           "scope": {
             "$ref": "#/components/schemas/auth.Scope"
+          },
+          "operator": {
+            "type": "boolean"
           }
         }
       },
@@ -31595,6 +31651,31 @@
             "type": "string"
           },
           "key": {
+            "type": "string"
+          }
+        }
+      },
+      "core.OperatorSession": {
+        "type": "object",
+        "properties": {
+          "access_token": {
+            "type": "string"
+          },
+          "token_type": {
+            "type": "string"
+          },
+          "expires_in": {
+            "type": "integer"
+          },
+          "tenant": {
+            "$ref": "#/components/schemas/core.TenantSummary"
+          }
+        }
+      },
+      "core.OperatorSessionInput": {
+        "type": "object",
+        "properties": {
+          "reason": {
             "type": "string"
           }
         }

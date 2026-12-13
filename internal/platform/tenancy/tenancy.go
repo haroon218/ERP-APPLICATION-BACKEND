@@ -26,6 +26,9 @@ type Identity struct {
 	// working in a company without POS can still give a user the cashier role for another company.
 	// Nil means the same as Permissions.
 	Granted map[string]bool
+	// Operator marks the platform super admin working inside the account ("Manage account",
+	// ADR-0032). It may change what the built-in roles grant; nobody else can.
+	Operator bool
 }
 
 // Can reports whether the identity holds a permission.

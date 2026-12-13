@@ -16,6 +16,7 @@ import (
 	"github.com/erp/erp/internal/platform/httpx"
 	"github.com/erp/erp/internal/platform/tenancy"
 	"github.com/erp/erp/internal/shared/apperr"
+	"github.com/erp/erp/internal/shared/ids"
 )
 
 // The operator console (platform super admin): the list of company accounts (tenants), the
@@ -79,6 +80,70 @@ type PlatformCompanyInput struct {
 type ModulesInput struct {
 	Modules []string `json:"modules"`
 	Version int      `json:"version"`
+}
+
+// OperatorSessionInput opens a session in which the operator manages an account.
+type OperatorSessionInput struct {
+	// Reason is kept in platform.impersonations (support ticket, onboarding …).
+	Reason string `json:"reason"`
+}
+
+// OperatorSession is a short tenant access token for the account's system user (ADR-0032). The
+// operator works in the account's own screens with it: companies, branches, warehouses, users,
+// roles and everything else. There is no refresh token; the console asks for a new session.
+type OperatorSession struct {
+	AccessToken string        `json:"access_token"`
+	TokenType   string        `json:"token_type"`
+	ExpiresIn   int           `json:"expires_in"`
+	Tenant      TenantSummary `json:"tenant"`
+}
+
+// systemUserEmail names the operator's system user in every account (not a mailbox).
+const systemUserEmail = "super-admin@platform.invalid"
+
+// StartOperatorSession lets the signed-in operator manage an account: it makes sure the account has
+// its system user, records the session in platform.impersonations and issues the access token.
+// The static bootstrap token cannot do this: a person must be named.
+func (s *Service) StartOperatorSession(ctx context.Context, tenantID uuid.UUID, in OperatorSessionInput) (OperatorSession, error) {
+	caller, ok := auth.PlatformCallerFrom(ctx)
+	if !ok || caller.AdminID == uuid.Nil {
+		return OperatorSession{}, apperr.Forbidden("operator_only", "Sign in as an operator to manage an account.")
+	}
+	if s.Auth == nil {
+		return OperatorSession{}, errors.New("core: operator sessions need the auth service")
+	}
+	out := OperatorSession{TokenType: "Bearer"}
+	var userID uuid.UUID
+	err := s.tenantTx(ctx, tenantID, func(ctx context.Context, tx pgx.Tx) error {
+		t := &out.Tenant
+		if err := tx.QueryRow(ctx, `SELECT id, name, slug, status, created_at FROM platform.tenants WHERE id = $1`, tenantID).
+			Scan(&t.ID, &t.Name, &t.Slug, &t.Status, &t.CreatedAt); err != nil {
+			return err
+		}
+		err := tx.QueryRow(ctx, `SELECT id FROM core.users WHERE tenant_id = $1 AND is_system`, tenantID).Scan(&userID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			// The password hash is not a hash: nothing verifies against it, and sign-in skips
+			// system users anyway.
+			userID = ids.New()
+			_, err = tx.Exec(ctx, `INSERT INTO core.users (id, tenant_id, email, password_hash, full_name, is_system)
+				VALUES ($1, $2, $3, '!', 'Platform super admin', true)`, userID, tenantID, systemUserEmail)
+		}
+		if err != nil {
+			return err
+		}
+		reason := strings.TrimSpace(in.Reason)
+		if reason == "" {
+			reason = "manage account"
+		}
+		_, err = tx.Exec(ctx, `INSERT INTO platform.impersonations (id, admin_id, tenant_id, user_id, reason) VALUES ($1, $2, $3, $4, $5)`,
+			ids.New(), caller.AdminID, tenantID, userID, reason)
+		return err
+	})
+	if err != nil {
+		return OperatorSession{}, err
+	}
+	out.AccessToken, out.ExpiresIn, err = s.Auth.IssueOperatorAccess(tenantID, userID)
+	return out, err
 }
 
 // unknownModule returns the first key of on that is not in ModuleKeys.
@@ -398,6 +463,20 @@ func (h *HTTP) addTenantCompany(w http.ResponseWriter, r *http.Request) {
 	}
 	c, err := h.Svc.AddTenantCompany(r.Context(), tenantID, in)
 	respond(w, r, http.StatusCreated, c, err)
+}
+
+func (h *HTTP) startOperatorSession(w http.ResponseWriter, r *http.Request) {
+	tenantID, err := httpx.PathUUID(r, "id")
+	var in OperatorSessionInput
+	if err == nil && r.ContentLength != 0 {
+		err = httpx.Decode(w, r, &in)
+	}
+	if err != nil {
+		httpx.Error(w, r, err)
+		return
+	}
+	sess, err := h.Svc.StartOperatorSession(r.Context(), tenantID, in)
+	respond(w, r, http.StatusCreated, sess, err)
 }
 
 func (h *HTTP) setCompanyModules(w http.ResponseWriter, r *http.Request) {

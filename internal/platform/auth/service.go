@@ -128,6 +128,14 @@ func (s *Service) issueAccess(tenantID, userID, sessionID uuid.UUID, amr []strin
 	return jwt.NewWithClaims(jwt.SigningMethodHS256, claims).SignedString(s.Secret)
 }
 
+// IssueOperatorAccess issues an access token for the account's system user, through which the
+// platform operator manages the account (ADR-0032). It has no refresh token: the console asks for a
+// new one with the operator's platform token, which passed a second factor.
+func (s *Service) IssueOperatorAccess(tenantID, systemUserID uuid.UUID) (token string, expiresIn int, err error) {
+	token, err = s.issueAccess(tenantID, systemUserID, uuid.Nil, []string{AMRPassword, AMROTP})
+	return token, int(s.AccessTTL.Seconds()), err
+}
+
 // ParseAccess verifies an access token and returns the tenant and user it names.
 func (s *Service) ParseAccess(token string) (tenantID, userID uuid.UUID, err error) {
 	tenantID, userID, _, err = s.parseAccess(token)
@@ -250,7 +258,7 @@ func (s *Service) Login(ctx context.Context, tenantSlug, email, password string)
 		err := tx.QueryRow(ctx, `
 			SELECT u.id, u.password_hash, u.is_active, m.login_locked_until
 			FROM core.users u LEFT JOIN core.user_mfa m ON m.user_id = u.id
-			WHERE u.email = $1 AND u.deleted_at IS NULL
+			WHERE u.email = $1 AND u.deleted_at IS NULL AND NOT u.is_system
 			FOR UPDATE OF u`, email).Scan(&userID, &hash, &active, &lockedUntil)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
@@ -483,6 +491,9 @@ type Authz struct {
 	Scope      Scope
 	CompanyIDs []uuid.UUID // companies the user has a role in; empty with AllCompanies
 	AllCompany bool        // the user has a tenant-wide role row
+	// Operator is the account's system user, through which the platform operator manages the
+	// account (ADR-0032): every company, every permission.
+	Operator bool
 }
 
 // Can reports whether the resolved permissions allow perm.
@@ -515,12 +526,18 @@ func (s *Service) Resolve(ctx context.Context, tenantID, userID, companyID uuid.
 	az := Authz{Permissions: map[string]bool{}}
 	tctx := tenancy.WithIdentity(ctx, tenancy.Identity{TenantID: tenantID, UserID: userID})
 	err := tenancy.WithTx(tctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `SELECT is_active AND deleted_at IS NULL FROM core.users WHERE id = $1`, userID).Scan(&az.Active)
+		err := tx.QueryRow(ctx, `SELECT is_active AND deleted_at IS NULL, is_system FROM core.users WHERE id = $1`, userID).
+			Scan(&az.Active, &az.Operator)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
 		if err != nil {
 			return err
+		}
+		if az.Operator {
+			// The operator's system user has no role rows: it reaches every company and branch.
+			az.AllCompany, az.HasAccess = true, true
+			az.Scope.AllBranches, az.Scope.AllWarehouses = true, true
 		}
 		rows, err := tx.Query(ctx, `
 			SELECT ur.company_id, ur.branch_id, ur.warehouse_id, rp.permission
@@ -588,7 +605,7 @@ func (s *Service) Resolve(ctx context.Context, tenantID, userID, companyID uuid.
 			}
 			az.ModulesOff = ModulesOff(modules)
 		}
-		az.Permissions, az.Granted = effectivePermissions(az.Permissions, az.ModulesOff)
+		az.Permissions, az.Granted = effectivePermissions(az.Permissions, az.ModulesOff, az.Operator)
 		for id := range companies {
 			az.CompanyIDs = append(az.CompanyIDs, id)
 		}

@@ -18,7 +18,6 @@ import (
 // operatorBearer creates an operator, signs in with two factors and returns the bearer header.
 func operatorBearer(t *testing.T, a *api) (map[string]string, uuid.UUID) {
 	t.Helper()
-	clk := a.withClock()
 	email := "console-" + uuid.NewString()[:8] + "@platform.test"
 	r := a.do(http.MethodPost, "/api/v1/platform/admins", map[string]string{"email": email, "full_name": "Console", "password": password},
 		map[string]string{"X-Platform-Token": platformToken})
@@ -33,7 +32,7 @@ func operatorBearer(t *testing.T, a *api) (map[string]string, uuid.UUID) {
 	want(t, r, http.StatusOK)
 	var enr auth.Enrollment
 	r.json(t, &enr)
-	r = a.do(http.MethodPost, "/api/v1/platform/auth/mfa/verify", map[string]string{"mfa_token": res.MFAToken, "code": totp(t, enr.Secret, clk.now())}, nil)
+	r = a.do(http.MethodPost, "/api/v1/platform/auth/mfa/verify", map[string]string{"mfa_token": res.MFAToken, "code": totp(t, enr.Secret, a.authSvc.Now())}, nil)
 	want(t, r, http.StatusOK)
 	var tok auth.PlatformTokens
 	r.json(t, &tok)
@@ -271,4 +270,142 @@ func TestPlatformConsoleAccounts(t *testing.T) {
 	if stored := storedModules(t, a, plain[0].ID); len(stored) != len(core.ModuleKeys) || !stored["pos"] || stored["hr"] {
 		t.Fatalf("first switch of an old company: %v", stored)
 	}
+}
+
+// adminSession is the platform super admin managing tn's account ("Manage account"):
+// a tenant session for the account's hidden system user, scoped to tn's first company.
+func (a *api) adminSession(tn tenant) session {
+	a.t.Helper()
+	if s, ok := a.admins[tn.TenantID]; ok {
+		return s
+	}
+	s := a.operatorSessionFor(tn.TenantID, tn.CompanyID)
+	if a.admins == nil {
+		a.admins = map[uuid.UUID]session{}
+	}
+	a.admins[tn.TenantID] = s
+	return s
+}
+
+func (a *api) operatorSessionFor(tenantID, companyID uuid.UUID) session {
+	a.t.Helper()
+	bearer, _ := operatorBearer(a.t, a)
+	r := a.do(http.MethodPost, "/api/v1/platform/tenants/"+tenantID.String()+"/session", map[string]string{"reason": "test"}, bearer)
+	want(a.t, r, http.StatusCreated)
+	var os core.OperatorSession
+	r.json(a.t, &os)
+	return session{a: a, token: os.AccessToken, company: companyID.String()}
+}
+
+// ADR-0032: the platform super admin manages an account from the console ("Manage account"): a
+// short tenant session for the account's hidden system user, holding every permission. The
+// account's owner keeps company details, branches and warehouses; users and what each role may
+// see are the super admin's.
+func TestSuperAdminManagesAnAccount(t *testing.T) {
+	a := newAPI(t)
+	ctx := context.Background()
+	tn := a.provision("Managed")
+	owner := a.ownerSession(tn)
+	sessionPath := "/api/v1/platform/tenants/" + tn.TenantID.String() + "/session"
+
+	// Only a signed-in operator may open one: the static token has no one to audit.
+	wantCode(t, a.do(http.MethodPost, sessionPath, map[string]string{}, map[string]string{"X-Platform-Token": platformToken}),
+		http.StatusForbidden, "operator_only")
+	want(t, owner.do(http.MethodPost, sessionPath, map[string]string{}), http.StatusUnauthorized)
+	bearer, adminID := operatorBearer(t, a)
+	want(t, a.do(http.MethodPost, "/api/v1/platform/tenants/"+uuid.NewString()+"/session", map[string]string{}, bearer), http.StatusNotFound)
+
+	r := a.do(http.MethodPost, sessionPath, map[string]string{"reason": "set up the shop"}, bearer)
+	want(t, r, http.StatusCreated)
+	var os core.OperatorSession
+	r.json(t, &os)
+	if os.AccessToken == "" || os.TokenType != "Bearer" || os.ExpiresIn <= 0 || os.Tenant.ID != tn.TenantID || os.Tenant.Slug != tn.Slug {
+		t.Fatalf("session: %s", r.body)
+	}
+	admin := session{a: a, token: os.AccessToken, company: tn.CompanyID.String()}
+	me := admin.me(t)
+	if !me.Operator || !slices.Equal(me.Permissions, []string{"*"}) || len(me.DeniedPermissions) != 0 || len(me.Companies) != 1 {
+		t.Fatalf("super admin /auth/me: %+v", me)
+	}
+	if ownerMe := owner.me(t); ownerMe.Operator || !slices.Contains(ownerMe.DeniedPermissions, core.PermUserCreate) {
+		t.Fatalf("owner /auth/me: %+v", ownerMe)
+	}
+
+	// The audit trail names the operator, the account and the reason.
+	var reason string
+	if err := a.db.Owner.QueryRow(ctx, `SELECT reason FROM platform.impersonations WHERE admin_id = $1 AND tenant_id = $2`,
+		adminID, tn.TenantID).Scan(&reason); err != nil || reason != "set up the shop" {
+		t.Fatalf("impersonation row: %q, %v", reason, err)
+	}
+
+	// Inside the account: a second company, a branch, a warehouse, a user.
+	r = admin.do(http.MethodPost, "/api/v1/companies", map[string]any{"code": "PHARMA", "name": "City Pharmacy"})
+	want(t, r, http.StatusCreated)
+	var co core.Company
+	r.json(t, &co)
+	if me = admin.me(t); len(me.Companies) != 2 {
+		t.Fatalf("the super admin does not see the new company: %+v", me.Companies)
+	}
+	want(t, admin.do(http.MethodPost, "/api/v1/branches", map[string]any{"code": "B2", "name": "Mall Kiosk"}), http.StatusCreated)
+	want(t, admin.do(http.MethodPost, "/api/v1/warehouses", map[string]any{"code": "W2", "name": "Back Store", "branch_id": tn.BranchID}), http.StatusCreated)
+	cashier, cashierEmail := a.createUser(owner, tn, "cashier")
+
+	// The owner runs branches and warehouses, never users or roles.
+	want(t, owner.do(http.MethodPost, "/api/v1/branches", map[string]any{"code": "B3", "name": "Owner's Branch"}), http.StatusCreated)
+	want(t, owner.do(http.MethodPost, "/api/v1/warehouses", map[string]any{"code": "W3", "name": "Owner's Store", "branch_id": tn.BranchID}), http.StatusCreated)
+	wantCode(t, owner.do(http.MethodPost, "/api/v1/companies", map[string]any{"code": "MINE", "name": "Mine"}), http.StatusForbidden, "forbidden")
+	wantCode(t, owner.do(http.MethodPost, "/api/v1/users", map[string]any{"email": "x@" + tn.Slug + ".test", "full_name": "X", "password": password}),
+		http.StatusForbidden, "forbidden")
+	cashierRole := roleID(t, owner, "cashier")
+	wantCode(t, owner.do(http.MethodPut, "/api/v1/roles/"+cashierRole.String(), map[string]any{"code": "cashier", "name": "Cashier",
+		"permissions": []string{"pos.sale.create"}, "version": 1}), http.StatusForbidden, "forbidden")
+
+	// What a role sees: the super admin narrows the built-in cashier role; the cashier's menu follows.
+	var roles page[core.Role]
+	r = admin.do(http.MethodGet, "/api/v1/roles", nil)
+	want(t, r, http.StatusOK)
+	r.json(t, &roles)
+	var cr core.Role
+	for _, x := range roles.Items {
+		if x.Code == "cashier" {
+			cr = x
+		}
+	}
+	r = admin.do(http.MethodPut, "/api/v1/roles/"+cr.ID.String(), map[string]any{"code": "cashier", "name": "Till operator",
+		"permissions": []string{"pos.sale.create", "pos.shift.open", "pos.shift.close", "sales.quick_sale.post"}, "version": cr.Version})
+	want(t, r, http.StatusOK)
+	tok, r := a.login(tn.Slug, cashierEmail, password)
+	want(t, r, http.StatusOK)
+	cs := session{a: a, token: tok.AccessToken, company: tn.CompanyID.String()}
+	if got := cs.me(t).Permissions; !slices.Equal(got, []string{"pos.sale.create", "pos.shift.close", "pos.shift.open", "sales.quick_sale.post"}) {
+		t.Fatalf("cashier permissions after the edit: %v", got)
+	}
+	ownerRole := roleID(t, owner, "owner")
+	wantCode(t, admin.do(http.MethodPut, "/api/v1/roles/"+ownerRole.String(), map[string]any{"code": "owner", "name": "Owner",
+		"permissions": []string{"sales.quick_sale.post"}, "version": 1}), http.StatusConflict, "system_role")
+
+	// The super admin may hand user management to the account: a role that names it explicitly.
+	want(t, admin.do(http.MethodPost, "/api/v1/roles", map[string]any{"code": "useradmin", "name": "User admin",
+		"permissions": []string{core.PermUserView, core.PermUserCreate, core.PermRoleView}}), http.StatusCreated)
+	want(t, admin.do(http.MethodPost, "/api/v1/users/"+tn.OwnerUserID.String()+"/roles",
+		map[string]any{"role_id": roleID(t, owner, "useradmin"), "company_id": tn.CompanyID}), http.StatusCreated)
+	want(t, owner.do(http.MethodPost, "/api/v1/users", map[string]any{"email": "new@" + tn.Slug + ".test", "full_name": "New", "password": password}),
+		http.StatusCreated)
+
+	// The system user is invisible to the account and cannot sign in.
+	var users page[core.User]
+	r = owner.do(http.MethodGet, "/api/v1/users?limit=200", nil)
+	want(t, r, http.StatusOK)
+	r.json(t, &users)
+	for _, u := range users.Items {
+		if u.ID == me.User.ID || strings.HasSuffix(u.Email, "@platform.invalid") {
+			t.Fatalf("the super admin's system user is listed: %s", r.body)
+		}
+	}
+	want(t, owner.do(http.MethodGet, "/api/v1/users/"+me.User.ID.String(), nil), http.StatusNotFound)
+	if _, r := a.login(tn.Slug, me.User.Email, "!"); r.status != http.StatusUnauthorized {
+		t.Fatalf("the system user signed in: %d", r.status)
+	}
+	_ = cashier
+	_ = co
 }

@@ -134,6 +134,8 @@ type Me struct {
 	// (ADR-0032). An explicit holder simply does not get them in Permissions.
 	DeniedPermissions []string `json:"denied_permissions"`
 	Scope             Scope    `json:"scope"`
+	// Operator: the platform super admin is managing this account ("Manage account", ADR-0032).
+	Operator bool `json:"operator,omitempty"`
 }
 
 // MeCompany is a company the user can switch to.
@@ -201,5 +203,6 @@ func (h *Handlers) me(w http.ResponseWriter, r *http.Request) {
 	sort.Strings(out.Permissions)
 	sort.Strings(out.DeniedPermissions)
 	out.Scope = ScopeFrom(ctx)
+	out.Operator = id.Operator
 	httpx.JSON(w, http.StatusOK, out)
 }

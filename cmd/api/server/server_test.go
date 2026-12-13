@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -60,6 +61,7 @@ type api struct {
 	h       http.Handler
 	db      *testdb.DB
 	authSvc *auth.Service
+	admins  map[uuid.UUID]session // super admin sessions by tenant, see adminSession
 }
 
 func newAPI(t *testing.T) *api {
@@ -223,10 +225,13 @@ func roleID(t *testing.T, s session, code string) uuid.UUID {
 	return uuid.Nil
 }
 
+// createUser adds a user with one role in tn's first company. Users are managed by the
+// platform super admin (ADR-0032), so the request goes through tn's admin session; owner
+// is only used to look the role up.
 func (a *api) createUser(owner session, tn tenant, role string) (core.User, string) {
 	a.t.Helper()
 	email := role + "-" + uuid.NewString()[:8] + "@" + tn.Slug + ".test"
-	r := owner.do(http.MethodPost, "/api/v1/users", map[string]any{
+	r := a.adminSession(tn).do(http.MethodPost, "/api/v1/users", map[string]any{
 		"email": email, "full_name": "Test " + role, "password": password,
 		"roles": []map[string]any{{"role_id": roleID(a.t, owner, role), "company_id": tn.CompanyID}},
 	})
@@ -314,8 +319,10 @@ func TestProvisioning(t *testing.T) {
 	if len(me.Permissions) != 1 || me.Permissions[0] != "*" {
 		t.Fatalf("owner permissions: %v", me.Permissions)
 	}
-	// The owner wildcard leaves out creating companies (platform operator only); no module is off.
-	if len(me.DeniedPermissions) != 1 || me.DeniedPermissions[0] != core.PermCompanyCreate {
+	// The owner wildcard leaves out creating companies (platform only) and managing users and roles
+	// (the platform super admin's, ADR-0032); no module is off.
+	if !slices.Equal(me.DeniedPermissions, []string{core.PermCompanyCreate, "core.role.create", "core.role.delete", "core.role.edit",
+		"core.user.create", "core.user.edit", core.PermUserResetPassword}) {
 		t.Fatalf("owner denied permissions: %v", me.DeniedPermissions)
 	}
 
@@ -373,7 +380,7 @@ func TestLoginFailurePathsAndHistory(t *testing.T) {
 	owner := a.ownerSession(tn)
 	inactive, inactiveEmail := a.createUser(owner, tn, "cashier")
 	off := false
-	want(t, owner.do(http.MethodPut, "/api/v1/users/"+inactive.ID.String(), map[string]any{
+	want(t, a.adminSession(tn).do(http.MethodPut, "/api/v1/users/"+inactive.ID.String(), map[string]any{
 		"email": inactiveEmail, "full_name": inactive.FullName, "is_active": off, "version": inactive.Version,
 	}), http.StatusOK)
 
@@ -561,7 +568,7 @@ func TestPermissionsAndCompanyScope(t *testing.T) {
 	}
 
 	// Privilege escalation: someone who can edit users cannot hand out a role with more than they hold.
-	want(t, owner.do(http.MethodPost, "/api/v1/roles", map[string]any{"code": "useradmin", "name": "User admin",
+	want(t, a.adminSession(tn).do(http.MethodPost, "/api/v1/roles", map[string]any{"code": "useradmin", "name": "User admin",
 		"permissions": []string{core.PermUserView, core.PermUserEdit, core.PermRoleView}}), http.StatusCreated)
 	_, managerEmail := a.createUser(owner, tn, "useradmin")
 	mtok, r := a.login(tn.Slug, managerEmail, password)
@@ -574,7 +581,7 @@ func TestPermissionsAndCompanyScope(t *testing.T) {
 	}
 
 	// Deactivating a user ends the access granted by tokens already issued.
-	want(t, owner.do(http.MethodPut, "/api/v1/users/"+cashierUser.ID.String(), map[string]any{
+	want(t, a.adminSession(tn).do(http.MethodPut, "/api/v1/users/"+cashierUser.ID.String(), map[string]any{
 		"email": cashierEmail, "full_name": cashierUser.FullName, "is_active": false, "version": cashierUser.Version,
 	}), http.StatusOK)
 	if r := cashier.do(http.MethodGet, "/api/v1/auth/me", nil); r.status != http.StatusUnauthorized {
@@ -617,7 +624,7 @@ func TestTenantIsolationThroughTheAPI(t *testing.T) {
 		case strings.Contains(c.path, "/branches/"):
 			body = map[string]any{"code": "X", "name": "X", "version": 1}
 		}
-		r := sa.do(c.method, c.path, body)
+		r := a.adminSession(ta).do(c.method, c.path, body) // the super admin's session is bound to tenant A as well
 		if r.status != http.StatusNotFound {
 			t.Errorf("%s %s: status %d, want 404; body %s", c.method, c.path, r.status, r.body)
 		}
@@ -637,8 +644,8 @@ func TestTenantIsolationThroughTheAPI(t *testing.T) {
 	}
 
 	// Same email can exist in both tenants, and each signs in to its own.
-	want(t, sa.do(http.MethodPost, "/api/v1/users", map[string]any{"email": "shared@example.test", "full_name": "Shared A", "password": password}), http.StatusCreated)
-	want(t, sb.do(http.MethodPost, "/api/v1/users", map[string]any{"email": "shared@example.test", "full_name": "Shared B", "password": password}), http.StatusCreated)
+	want(t, a.adminSession(ta).do(http.MethodPost, "/api/v1/users", map[string]any{"email": "shared@example.test", "full_name": "Shared A", "password": password}), http.StatusCreated)
+	want(t, a.adminSession(tb).do(http.MethodPost, "/api/v1/users", map[string]any{"email": "shared@example.test", "full_name": "Shared B", "password": password}), http.StatusCreated)
 	tok, r := a.login(ta.Slug, "shared@example.test", password)
 	want(t, r, http.StatusOK)
 	r = session{a: a, token: tok.AccessToken}.do(http.MethodGet, "/api/v1/auth/me", nil)
@@ -815,9 +822,17 @@ func TestIdempotency(t *testing.T) {
 func TestUsersRolesAndFiscalPeriods(t *testing.T) {
 	a := newAPI(t)
 	tn := a.provision("Admin")
-	s := a.ownerSession(tn)
+	// Users and roles are the platform super admin's (ADR-0032); the account owner only reads them.
+	owner := a.ownerSession(tn)
+	wantCode(t, owner.do(http.MethodPost, "/api/v1/roles", map[string]any{"code": "auditor", "name": "Auditor", "permissions": []string{core.PermAuditLogView}}),
+		http.StatusForbidden, "forbidden")
+	wantCode(t, owner.do(http.MethodPost, "/api/v1/users", map[string]any{"email": "nope@x.test", "full_name": "Nope", "password": password}),
+		http.StatusForbidden, "forbidden")
+	want(t, owner.do(http.MethodGet, "/api/v1/users", nil), http.StatusOK)
+	want(t, owner.do(http.MethodGet, "/api/v1/roles", nil), http.StatusOK)
+	s := a.adminSession(tn)
 
-	// Custom role: create, update with version, system roles are immutable.
+	// Custom role: create, update with version, the owner role is immutable.
 	r := s.do(http.MethodPost, "/api/v1/roles", map[string]any{"code": "auditor", "name": "Auditor", "permissions": []string{core.PermAuditLogView, core.PermUserView}})
 	want(t, r, http.StatusCreated)
 	var role core.Role
