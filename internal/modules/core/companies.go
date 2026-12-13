@@ -314,6 +314,9 @@ func (s *Service) UpdateCompany(ctx context.Context, id uuid.UUID, in CompanyInp
 		if before.Version != in.Version {
 			return errVersion("The company")
 		}
+		if err := checkValuationChange(ctx, tx, id, before.Settings, in.Settings); err != nil {
+			return err
+		}
 		out, err = scanCompany(tx.QueryRow(ctx, `
 			UPDATE core.companies SET name = $2, legal_name = $3, tax_id = $4, country = $5, timezone = $6,
 				fiscal_year_start_month = $7,
@@ -331,6 +334,43 @@ func (s *Service) UpdateCompany(ctx context.Context, id uuid.UUID, in CompanyInp
 		return audit.Write(ctx, tx, "core.company", id, audit.ActionUpdate, before, out)
 	})
 	return out, err
+}
+
+// companyValuation is the stock valuation a company's settings name; empty means weighted average.
+func companyValuation(settings json.RawMessage) string {
+	var m struct {
+		Valuation string `json:"valuation_method"`
+	}
+	_ = json.Unmarshal(settings, &m)
+	if m.Valuation == "" {
+		return "wavg"
+	}
+	return m.Valuation
+}
+
+// checkValuationChange allows a new company valuation only while no item valued by it holds stock:
+// FIFO and FEFO cost a sale from the layers recorded when stock came in, and stock received under
+// weighted average has none (ADR-0034).
+func checkValuationChange(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, before, after json.RawMessage) error {
+	from, to := companyValuation(before), companyValuation(after)
+	if from == to {
+		return nil
+	}
+	switch to {
+	case "wavg", "fifo", "fefo":
+	default:
+		return apperr.Validation("bad_valuation", "stock valuation must be wavg, fifo or fefo, not %q", to)
+	}
+	var held bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM inventory.stock_balances b JOIN inventory.items i ON i.id = b.item_id
+		               WHERE b.company_id = $1 AND coalesce(i.valuation_method, '') = '' AND (b.qty <> 0 OR b.qty2 <> 0))`, companyID).Scan(&held); err != nil {
+		return err
+	}
+	if held {
+		return apperr.Conflict("has_stock", "the stock valuation cannot change while items valued by it have stock; it is set before the first purchase")
+	}
+	return nil
 }
 
 // ---------- branches ----------
