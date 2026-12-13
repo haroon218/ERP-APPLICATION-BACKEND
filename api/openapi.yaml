@@ -1629,6 +1629,48 @@ paths:
                 "$ref": "#/components/schemas/inventory.ItemDetail"
         default:
           "$ref": "#/components/responses/Problem"
+  "/api/v1/inventory/serials":
+    get:
+      tags:
+        - "inventory"
+      summary: "Find serial numbers / IMEIs"
+      operationId: "getInventorySerials"
+      description: "Units whose serial contains q (newest first): bill, invoice, customer and warranty end.\n\nPermission: inventory.item.view."
+      x-permission: "inventory.item.view"
+      parameters:
+        - name: "q"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "item_id"
+          in: "query"
+          required: false
+          schema:
+            "$ref": "#/components/schemas/UUID"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                required:
+                  - "items"
+                properties:
+                  items:
+                    type: "array"
+                    items:
+                      "$ref": "#/components/schemas/inventory.SerialRow"
+                  next_cursor:
+                    "$ref": "#/components/schemas/Cursor"
+        default:
+          "$ref": "#/components/responses/Problem"
   "/api/v1/inventory/items/lookup":
     get:
       tags:
@@ -21933,6 +21975,48 @@ components:
           type: "boolean"
         is_active:
           type: "boolean"
+    inventory.SerialRow:
+      type: "object"
+      properties:
+        id:
+          "$ref": "#/components/schemas/UUID"
+        serial_no:
+          type: "string"
+        item_id:
+          "$ref": "#/components/schemas/UUID"
+        item_code:
+          type: "string"
+        item_name:
+          type: "string"
+        status:
+          type: "string"
+        cost:
+          "$ref": "#/components/schemas/Decimal"
+        purchased_at:
+          type:
+            - "string"
+            - "null"
+          format: "date-time"
+        bill_no:
+          type: "string"
+        sold_at:
+          type:
+            - "string"
+            - "null"
+          format: "date-time"
+        invoice_id:
+          anyOf:
+            - "$ref": "#/components/schemas/UUID"
+            - type: "null"
+        invoice_no:
+          type: "string"
+        customer_name:
+          type: "string"
+        warranty_until:
+          type:
+            - "string"
+            - "null"
+          format: "date-time"
     inventory.StockDetailRow:
       type: "object"
       properties:
@@ -25407,6 +25491,10 @@ components:
             - type: "null"
         track_mode:
           type: "string"
+        tracking:
+          type: "string"
+        serial:
+          type: "string"
         secondary_uom:
           type: "string"
         kg_price:
@@ -26884,6 +26972,10 @@ components:
           anyOf:
             - "$ref": "#/components/schemas/UUID"
             - type: "null"
+        serials:
+          type: "array"
+          items:
+            type: "string"
         count_method:
           type: "string"
         qty2:
@@ -29841,6 +29933,10 @@ components:
       properties:
         item_id:
           "$ref": "#/components/schemas/UUID"
+        serials:
+          type: "array"
+          items:
+            type: "string"
         qty:
           "$ref": "#/components/schemas/Decimal"
         uom_id:

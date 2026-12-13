@@ -395,6 +395,7 @@ func routeGroups() []group {
 			{m: "GET", p: "/inventory/items", sum: "List items", perm: "inventory.item.view",
 				q: append(qs("q", "type", "status", "deleted:bool", "category_id:uuid", "template_id:uuid"), paging...), out: inventory.ItemDetail{}, wrap: wrapItems},
 			{m: "POST", p: "/inventory/items", sum: "Create an item", perm: "inventory.item.create", in: inventory_CreateItemRequest{}, out: inventory.ItemDetail{}},
+			{m: "GET", p: "/inventory/serials", sum: "Find serial numbers / IMEIs", desc: "Units whose serial contains q (newest first): bill, invoice, customer and warranty end.", perm: "inventory.item.view", q: qs("q", "item_id:uuid", "limit:int"), out: inventory.SerialRow{}, wrap: wrapItems},
 			{m: "GET", p: "/inventory/items/lookup", sum: "Find an item by barcode, code or scale barcode", perm: "inventory.item.view", q: qs("barcode!"), out: inventory.BarcodeHit{}},
 			{m: "GET", p: "/inventory/items/{id}", sum: "Get an item", perm: "inventory.item.view", out: inventory.ItemDetail{}},
 			{m: "PATCH", p: "/inventory/items/{id}", sum: "Change an item (send version)", perm: "inventory.item.edit", in: inventory.ItemPatch{}, out: inventory.ItemDetail{}},

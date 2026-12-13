@@ -1109,6 +1109,9 @@ func (s *Service) CancelInvoice(ctx context.Context, in CancelInput) error {
 			WHERE id = $1 AND doc_date = $4`, in.InvoiceID, userID(ctx), nullStr(in.Reason), invDate); err != nil {
 			return err
 		}
+		if err := inventory.ReleaseSerials(ctx, tx, in.InvoiceID); err != nil {
+			return err
+		}
 		return s.emit(ctx, tx, "sales.invoice.cancelled", map[string]any{"invoice_id": in.InvoiceID, "company_id": in.CompanyID, "doc_no": docNo})
 	})
 }

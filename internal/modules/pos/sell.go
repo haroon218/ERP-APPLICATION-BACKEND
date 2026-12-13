@@ -50,7 +50,10 @@ type LookupResult struct {
 	// TrackMode is dual for an item kept in two measures (sets and their weight); SecondaryUom is its
 	// second unit and KgPrice the sale price of one kg of it (the item's kg unit), so the register can
 	// sell it by the weight on the scale (Scenario 11). KgPrice is 0 when the item has no kg price.
-	TrackMode    string      `json:"track_mode"`
+	TrackMode string `json:"track_mode"`
+	// Tracking is none, lot or serial; Serial is the serial / IMEI that was scanned (it found the item).
+	Tracking     string      `json:"tracking"`
+	Serial       string      `json:"serial,omitempty"`
 	SecondaryUom string      `json:"secondary_uom"`
 	KgPrice      dec.Decimal `json:"kg_price"`
 	// Lots are the batches the register may sell now, first to expire first (the order an automatic
@@ -136,6 +139,20 @@ func (s *Service) Lookup(ctx context.Context, terminalID uuid.UUID, code string)
 		if apperr.Code(err) != "not_found" {
 			return err
 		}
+		// A serial / IMEI in stock finds its item (electronics: the cashier scans the box).
+		var serialItem uuid.UUID
+		switch err := tx.QueryRow(ctx, `SELECT item_id FROM inventory.serials WHERE company_id = $1 AND serial_no = $2 AND status = 'in_stock' LIMIT 1`,
+			id.CompanyID, code).Scan(&serialItem); err {
+		case nil:
+			if out, err = lookupTx(ctx, tx, id.CompanyID, terminalID, "", &serialItem); err != nil {
+				return err
+			}
+			out.Qty, out.Source, out.Serial = dec.I(1), "serial", code
+			return nil
+		case pgx.ErrNoRows:
+		default:
+			return err
+		}
 		return s.lookupScale(ctx, tx, id.CompanyID, terminalID, code, &out)
 	})
 	return out, err
@@ -206,6 +223,7 @@ func lookupTx(ctx context.Context, tx pgx.Tx, companyID, terminalID uuid.UUID, c
 		out.MinPrice = *minPrice
 	}
 	out.Price = dec.Cost(out.Price)
+	out.Tracking = tracking
 	if tracking == "lot" {
 		rows, err := tx.Query(ctx, lookupLotsSQL, companyID, out.ItemID, warehouseID)
 		if err != nil {

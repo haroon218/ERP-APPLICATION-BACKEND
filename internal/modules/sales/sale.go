@@ -21,6 +21,8 @@ import (
 // SaleLine is one line of a sale.
 type SaleLine struct {
 	ItemID uuid.UUID `json:"item_id"`
+	// Serials are the serial numbers / IMEIs sold, one per base unit; required for a serial-tracked item.
+	Serials []string `json:"serials"`
 	// Qty is the quantity in the line's unit (UomID or Uom code; the item's base unit when both are empty).
 	Qty   dec.Decimal `json:"qty"`
 	UomID uuid.UUID   `json:"uom_id"`
@@ -806,6 +808,7 @@ func (s *Service) postLine(ctx context.Context, tx pgx.Tx, env saleEnv, lineNo i
 		qty, qty2, cost dec.Decimal
 	}
 	var compRows []compRow
+	var serialID uuid.UUID // the unit sold, when the line sold one serial
 	switch {
 	case l.preCost != nil:
 		cost, qty2 = dec.Money(*l.preCost), l.preQty2
@@ -827,6 +830,11 @@ func (s *Service) postLine(ctx context.Context, tx pgx.Tx, env saleEnv, lineNo i
 		}
 		if lotID == uuid.Nil && len(lots) == 1 && len(posted) > 0 {
 			lotID = posted[0].Move.LotID
+		}
+		if fromState == inventory.StateAvailable {
+			if serialID, err = inventory.IssueSerials(ctx, tx, env.companyID, item, conv.Qty, l.Serials, env.invoiceID, env.date); err != nil {
+				return lo, err
+			}
 		}
 	case len(p.comps) > 0:
 		for _, c := range p.comps {
@@ -881,11 +889,11 @@ func (s *Service) postLine(ctx context.Context, tx pgx.Tx, env saleEnv, lineNo i
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO sales.invoice_lines (id, tenant_id, company_id, invoice_id, doc_date, line_no, item_id, lot_id, entered_qty, entered_uom_id, uom_factor,
 			qty, qty2, price_uom_id, price_basis, priced_qty, unit_price, discount, line_total, unit_cost, cost_total, profit, is_free, below_cost,
-			from_state, delivery_line_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26)`,
+			from_state, delivery_line_id, serial_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)`,
 		lineID, env.tenantID, env.companyID, env.invoiceID, env.date, lineNo, item.ID, nullUUID(lotID), entered, uomID, dec.Cost(conv.Factor),
 		conv.Qty, qty2, nullUUID(priceUomID), basis, pricedQty, dec.Cost(price), discount, lineTotal, unitCost, cost, lineTotal.Sub(cost),
-		l.IsFree, below, fromState, nullUUID(l.deliveryLineID)); err != nil {
+		l.IsFree, below, fromState, nullUUID(l.deliveryLineID), nullUUID(serialID)); err != nil {
 		return lo, err
 	}
 	for _, c := range compRows {

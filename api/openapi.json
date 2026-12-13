@@ -2686,6 +2686,72 @@
         }
       }
     },
+    "/api/v1/inventory/serials": {
+      "get": {
+        "tags": [
+          "inventory"
+        ],
+        "summary": "Find serial numbers / IMEIs",
+        "operationId": "getInventorySerials",
+        "description": "Units whose serial contains q (newest first): bill, invoice, customer and warranty end.\n\nPermission: inventory.item.view.",
+        "x-permission": "inventory.item.view",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/inventory.SerialRow"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/api/v1/inventory/items/lookup": {
       "get": {
         "tags": [
@@ -35286,6 +35352,72 @@
           }
         }
       },
+      "inventory.SerialRow": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "serial_no": {
+            "type": "string"
+          },
+          "item_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "item_code": {
+            "type": "string"
+          },
+          "item_name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "purchased_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "bill_no": {
+            "type": "string"
+          },
+          "sold_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "invoice_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "invoice_no": {
+            "type": "string"
+          },
+          "customer_name": {
+            "type": "string"
+          },
+          "warranty_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
       "inventory.StockDetailRow": {
         "type": "object",
         "properties": {
@@ -40771,6 +40903,12 @@
           "track_mode": {
             "type": "string"
           },
+          "tracking": {
+            "type": "string"
+          },
+          "serial": {
+            "type": "string"
+          },
           "secondary_uom": {
             "type": "string"
           },
@@ -43121,6 +43259,12 @@
                 "type": "null"
               }
             ]
+          },
+          "serials": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "count_method": {
             "type": "string"
@@ -47832,6 +47976,12 @@
         "properties": {
           "item_id": {
             "$ref": "#/components/schemas/UUID"
+          },
+          "serials": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "qty": {
             "$ref": "#/components/schemas/Decimal"

@@ -245,6 +245,9 @@ func (s *Service) CancelBill(ctx context.Context, in CancelInput) (Bill, error) 
 				version = version + 1, updated_at = now(), updated_by = $2 WHERE id = $1`, b.ID, nullUUID(id.UserID), in.Reason); err != nil {
 			return err
 		}
+		if err := inventory.DropSerials(ctx, tx, b.ID); err != nil {
+			return err
+		}
 		if out, err = loadBill(ctx, tx, companyID, b.ID, false); err != nil {
 			return err
 		}

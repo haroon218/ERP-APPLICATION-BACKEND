@@ -1,6 +1,7 @@
 package inventory
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"strings"
@@ -8,6 +9,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/erp/erp/internal/platform/auth"
 	"github.com/erp/erp/internal/platform/httpx"
@@ -108,6 +110,19 @@ func (s *Service) mount(r chi.Router) {
 			Lots: body.Lots, Expiry: body.Expiry, CostByLot: body.CostByLot, Valuation: body.Valuation, SecondaryUom: body.SecondaryUnit,
 			StdQty2PerQty: body.StdQty2PerQty, CountMethod: body.CountMethod, AltUoms: body.AltUoms})
 		return http.StatusCreated, d, err
+	}))
+	// Serial numbers / IMEI lookup (warranty claims, "where is this unit").
+	r.Get("/inventory/serials", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		itemID, err := httpx.QueryUUID(r, "item_id")
+		if err != nil {
+			return 0, nil, err
+		}
+		var items []SerialRow
+		err = tenancy.WithTx(r.Context(), s.Pool, func(ctx context.Context, tx pgx.Tx) error {
+			items, err = FindSerials(ctx, tx, id.CompanyID, r.URL.Query().Get("q"), itemID, queryInt(r, "limit"))
+			return err
+		})
+		return http.StatusOK, httpx.Page[SerialRow]{Items: items}, err
 	}))
 	r.Get("/inventory/items/lookup", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
 		hit, err := s.Lookup(r.Context(), id.CompanyID, r.URL.Query().Get("barcode"))

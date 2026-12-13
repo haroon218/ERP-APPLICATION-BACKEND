@@ -56,6 +56,8 @@ type QuickPurchaseLine struct {
 	// TaxGroupID sets the tax of the line. Nil resolves it (item, category, vendor, company
 	// default); the zero uuid means no tax.
 	TaxGroupID *uuid.UUID `json:"tax_group_id"`
+	// Serials are the serial numbers / IMEIs of a serial-tracked item, one per base unit.
+	Serials []string `json:"serials"`
 	Capture
 }
 
@@ -438,6 +440,9 @@ func QuickPurchaseTx(ctx context.Context, tx pgx.Tx, in QuickPurchaseInput) (Pur
 		moves[i] = inventory.Move{
 			Date: date, ItemID: r.Item.ID, LotID: r.LotID, WarehouseID: warehouseID, Qty: r.Qty, Qty2: r.Qty2, Value: &value,
 			MoveType: "purchase", SourceType: SrcVendorBill, SourceID: billID, SourceLineID: lineIDs[i], PartyID: v.ID,
+		}
+		if err := inventory.ReceiveSerials(ctx, tx, companyID, r.Item, warehouseID, r.Qty, l.Serials, dec.Div(value, r.Qty), date, billID); err != nil {
+			return out, err
 		}
 		jl = append(jl, acct.Dr(acct.RoleInventory, value).WithItem(r.Item.ID, r.Item.CategoryID))
 		out.Lines = append(out.Lines, PurchasedLine{
