@@ -453,6 +453,13 @@ func (s *Service) Routes() chi.Router {
 		}
 		return docPageOf(rows, next), nil
 	}))
+	r.With(auth.Require("sales.order.view")).Get("/orders/{id}", get(func(r *http.Request) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.GetOrder(r.Context(), companyOf(r), id)
+	}))
 	r.With(auth.Require("sales.delivery.view")).Get("/deliveries", get(func(r *http.Request) (any, error) {
 		f, err := docFilter(r)
 		if err != nil {

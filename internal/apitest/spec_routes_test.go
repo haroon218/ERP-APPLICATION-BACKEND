@@ -580,6 +580,7 @@ func routeGroups() []group {
 			{m: "POST", p: "/quotations", sum: "Create a sales quotation", perm: "sales.quotation.create", in: sales.QuotationInput{}, out: sales.DocResult{}},
 			{m: "POST", p: "/orders", sum: "Create a sales order", perm: "sales.order.post", in: sales.OrderInput{}, out: sales.OrderResult{}},
 			{m: "POST", p: "/orders/{id}/cancel", sum: "Cancel a sales order", perm: "sales.order.cancel", in: common_Reason{}, out: common_StatusResult{}, st: 200},
+			{m: "GET", p: "/orders/{id}", sum: "A sales order with its lines", perm: "sales.order.view", out: sales.OrderDetail{}},
 			{m: "POST", p: "/orders/{id}/deliveries", sum: "Deliver a sales order", perm: "sales.delivery.post", in: sales.DeliveryInput{}, out: sales.DeliveryResult{}},
 			{m: "POST", p: "/orders/{id}/invoice", sum: "Invoice a sales order", perm: "sales.invoice.post", in: sales.OrderInvoiceInput{}, out: sales.SaleResult{}},
 			{m: "GET", p: "/profit/{by}", sum: "Profit by lines, invoices, products or customers", desc: "by is lines, invoices, products or customers.", perm: sales.PermProfitView,

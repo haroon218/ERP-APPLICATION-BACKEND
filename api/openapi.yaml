@@ -6389,6 +6389,29 @@ paths:
                 "$ref": "#/components/schemas/common.StatusResult"
         default:
           "$ref": "#/components/responses/Problem"
+  "/api/v1/sales/orders/{id}":
+    get:
+      tags:
+        - "sales"
+      summary: "A sales order with its lines"
+      operationId: "getSalesOrdersById"
+      description: "Permission: sales.order.view."
+      x-permission: "sales.order.view"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/sales.OrderDetail"
+        default:
+          "$ref": "#/components/responses/Problem"
   "/api/v1/sales/orders/{id}/deliveries":
     post:
       tags:
@@ -29503,6 +29526,74 @@ components:
         qty:
           "$ref": "#/components/schemas/Decimal"
         sale_value:
+          "$ref": "#/components/schemas/Decimal"
+    sales.OrderDetail:
+      type: "object"
+      properties:
+        id:
+          "$ref": "#/components/schemas/UUID"
+        doc_no:
+          type: "string"
+        doc_date:
+          type: "string"
+          format: "date-time"
+        expected_date:
+          type:
+            - "string"
+            - "null"
+          format: "date-time"
+        status:
+          type: "string"
+        customer_id:
+          "$ref": "#/components/schemas/UUID"
+        customer_name:
+          type: "string"
+        warehouse_id:
+          "$ref": "#/components/schemas/UUID"
+        warehouse_name:
+          type: "string"
+        tax_total:
+          "$ref": "#/components/schemas/Decimal"
+        total:
+          "$ref": "#/components/schemas/Decimal"
+        qty:
+          "$ref": "#/components/schemas/Decimal"
+        qty_delivered:
+          "$ref": "#/components/schemas/Decimal"
+        qty_invoiced:
+          "$ref": "#/components/schemas/Decimal"
+        quotation_id:
+          "$ref": "#/components/schemas/UUID"
+        notes:
+          type: "string"
+        lines:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/sales.OrderDetailLine"
+    sales.OrderDetailLine:
+      type: "object"
+      properties:
+        id:
+          "$ref": "#/components/schemas/UUID"
+        line_no:
+          type: "integer"
+        item_id:
+          "$ref": "#/components/schemas/UUID"
+        item_name:
+          type: "string"
+        uom:
+          type: "string"
+        qty:
+          "$ref": "#/components/schemas/Decimal"
+        qty_delivered:
+          "$ref": "#/components/schemas/Decimal"
+        qty_invoiced:
+          "$ref": "#/components/schemas/Decimal"
+        unit_price:
+          "$ref": "#/components/schemas/Decimal"
+        line_total:
+          "$ref": "#/components/schemas/Decimal"
+        tax_amount:
           "$ref": "#/components/schemas/Decimal"
     sales.OrderInput:
       type: "object"

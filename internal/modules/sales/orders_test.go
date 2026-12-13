@@ -49,6 +49,14 @@ func TestQuotationOrderDeliveryInvoice(t *testing.T) {
 	if dl1.OrderStatus != "partially_delivered" {
 		t.Errorf("order status %s", dl1.OrderStatus)
 	}
+	od := must(s.GetOrder(f.Ctx, f.CompanyID, so.ID))
+	if od.Status != "partially_delivered" || od.QuotationID != q.ID || od.CustomerName != "Omar" || len(od.Lines) != 1 || od.Lines[0].ItemName != "Chair" {
+		t.Errorf("order detail %+v", od)
+	}
+	eq(t, "detail delivered", od.Lines[0].QtyDelivered, "2")
+	eq(t, "detail qty", od.Qty, "5")
+	_, err = s.GetOrder(f.Ctx, f.CompanyID, uuid.New())
+	wantCode(t, err, "not_found")
 	dl2 := must(s.DeliverOrder(f.Ctx, sales.DeliveryInput{CompanyID: f.CompanyID, OrderID: so.ID, Date: testkit.Day(4)}))
 	f.AssertInvariants()
 	eq(t, "delivery 2 cost", dl2.CostTotal, "300")
