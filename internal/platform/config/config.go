@@ -129,7 +129,7 @@ func Load() (Config, error) {
 		AdminEmail:     strings.TrimSpace(os.Getenv("ERP_ADMIN_EMAIL")),
 		AdminPassword:  os.Getenv("ERP_ADMIN_PASSWORD"),
 		AdminTenant:    env("ERP_ADMIN_TENANT", "main"),
-		AdminName:      env("ERP_ADMIN_NAME", "Super Admin"),
+		AdminName:      env("ERP_ADMIN_NAME", "Owner"),
 		AdminCompany:   env("ERP_ADMIN_COMPANY", "My Company"),
 		AdminCurrency:  os.Getenv("ERP_ADMIN_CURRENCY"),
 		AdminTimezone:  os.Getenv("ERP_ADMIN_TIMEZONE"),

@@ -207,7 +207,7 @@ func TestLoadAdminSeed(t *testing.T) {
 	if err != nil || !c.SeedAdmin() {
 		t.Fatalf("both set: seed=%v err=%v", c.SeedAdmin(), err)
 	}
-	if c.AdminTenant != "main" || c.AdminName != "Super Admin" || c.AdminCompany != "My Company" || c.AdminCurrency != "" {
+	if c.AdminTenant != "main" || c.AdminName != "Owner" || c.AdminCompany != "My Company" || c.AdminCurrency != "" {
 		t.Fatalf("defaults: %+v", c)
 	}
 	t.Setenv("ERP_ADMIN_TENANT", "acme")
