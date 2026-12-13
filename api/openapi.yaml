@@ -544,6 +544,41 @@ paths:
                 "$ref": "#/components/schemas/core.ProvisionResult"
         default:
           "$ref": "#/components/responses/Problem"
+    get:
+      tags:
+        - "platform"
+      summary: "Company accounts, newest first"
+      operationId: "getPlatformTenants"
+      description: "q matches the short name (slug) or the name."
+      security:
+        - platformToken: []
+        - bearerAuth: []
+      parameters:
+        - name: "q"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - "$ref": "#/components/parameters/Limit"
+        - "$ref": "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                required:
+                  - "items"
+                properties:
+                  items:
+                    type: "array"
+                    items:
+                      "$ref": "#/components/schemas/core.TenantSummary"
+                  next_cursor:
+                    "$ref": "#/components/schemas/Cursor"
+        default:
+          "$ref": "#/components/responses/Problem"
   "/api/v1/permissions":
     get:
       tags:
@@ -16324,6 +16359,130 @@ paths:
                 "$ref": "#/components/schemas/mfg.ConvertResult"
         default:
           "$ref": "#/components/responses/Problem"
+  "/api/v1/platform/tenants/{id}":
+    get:
+      tags:
+        - "platform"
+      summary: "A company account with its owners' sign-in emails"
+      operationId: "getPlatformTenantsById"
+      security:
+        - platformToken: []
+        - bearerAuth: []
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/core.TenantDetail"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/platform/tenants/{id}/companies":
+    get:
+      tags:
+        - "platform"
+      summary: "Companies of an account with the modules each may use"
+      operationId: "getPlatformTenantsByIdCompanies"
+      description: "modules lists the module keys switched on; a company without a modules setting has every module on."
+      security:
+        - platformToken: []
+        - bearerAuth: []
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                required:
+                  - "items"
+                properties:
+                  items:
+                    type: "array"
+                    items:
+                      "$ref": "#/components/schemas/core.PlatformCompany"
+                  next_cursor:
+                    "$ref": "#/components/schemas/Cursor"
+        default:
+          "$ref": "#/components/responses/Problem"
+    post:
+      tags:
+        - "platform"
+      summary: "Add a company to an account"
+      operationId: "postPlatformTenantsByIdCompanies"
+      description: "Creates the company with its HQ branch, MAIN warehouse, fiscal periods and seed data. modules left out: the industry template's, or all."
+      security:
+        - platformToken: []
+        - bearerAuth: []
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/core.PlatformCompanyInput"
+      responses:
+        "201":
+          description: "Created."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/core.PlatformCompany"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/platform/tenants/{id}/companies/{companyId}/modules":
+    put:
+      tags:
+        - "platform"
+      summary: "Set the modules a company may use"
+      operationId: "putPlatformTenantsByIdCompaniesByCompanyIdModules"
+      description: "quick_flows is always on. version, when sent, must be the company's current version."
+      security:
+        - platformToken: []
+        - bearerAuth: []
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+        - name: "companyId"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/core.ModulesInput"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/core.PlatformCompany"
+        default:
+          "$ref": "#/components/responses/Problem"
   "/api/v1/core/api-keys":
     get:
       tags:
@@ -19407,6 +19566,15 @@ components:
           type: "array"
           items:
             "$ref": "#/components/schemas/UUID"
+    core.ModulesInput:
+      type: "object"
+      properties:
+        modules:
+          type: "array"
+          items:
+            type: "string"
+        version:
+          type: "integer"
     core.NewAPIKey:
       type: "object"
       properties:
@@ -19456,6 +19624,57 @@ components:
           type: "string"
         key:
           type: "string"
+    core.PlatformCompany:
+      type: "object"
+      properties:
+        id:
+          "$ref": "#/components/schemas/UUID"
+        code:
+          type: "string"
+        name:
+          type: "string"
+        base_currency:
+          type: "string"
+        timezone:
+          type: "string"
+        industry_template:
+          type:
+            - "string"
+            - "null"
+        modules:
+          type: "array"
+          items:
+            type: "string"
+        version:
+          type: "integer"
+        created_at:
+          type: "string"
+          format: "date-time"
+    core.PlatformCompanyInput:
+      type: "object"
+      properties:
+        code:
+          type: "string"
+        name:
+          type: "string"
+        legal_name:
+          type: "string"
+        base_currency:
+          type: "string"
+        tax_id:
+          type: "string"
+        country:
+          type: "string"
+        timezone:
+          type: "string"
+        industry_template:
+          type: "string"
+        fiscal_year_start_month:
+          type: "integer"
+        modules:
+          type: "array"
+          items:
+            type: "string"
     core.ProvisionInput:
       type: "object"
       properties:
@@ -19481,6 +19700,10 @@ components:
           type: "string"
         owner_password:
           type: "string"
+        modules:
+          type: "array"
+          items:
+            type: "string"
     core.ProvisionResult:
       type: "object"
       properties:
@@ -19551,6 +19774,38 @@ components:
             type: "string"
         version:
           type: "integer"
+    core.TenantDetail:
+      type: "object"
+      properties:
+        id:
+          "$ref": "#/components/schemas/UUID"
+        name:
+          type: "string"
+        slug:
+          type: "string"
+        status:
+          type: "string"
+        created_at:
+          type: "string"
+          format: "date-time"
+        owner_emails:
+          type: "array"
+          items:
+            type: "string"
+    core.TenantSummary:
+      type: "object"
+      properties:
+        id:
+          "$ref": "#/components/schemas/UUID"
+        name:
+          type: "string"
+        slug:
+          type: "string"
+        status:
+          type: "string"
+        created_at:
+          type: "string"
+          format: "date-time"
     core.User:
       type: "object"
       properties:
