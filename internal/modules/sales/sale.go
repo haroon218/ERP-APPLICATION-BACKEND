@@ -61,6 +61,9 @@ type SaleLine struct {
 	modDelta    dec.Decimal
 	parentIdx   int
 	modOptionID uuid.UUID
+	// A deal's part (R2, ADR-0039): its list value, which weighs its share of the deal's revenue.
+	dealPart   bool
+	dealWeight dec.Decimal
 
 	// Set by the delivery → invoice flow: stock already left on the delivery at this cost.
 	preCost        *dec.Decimal
@@ -125,6 +128,8 @@ type SaleLineResult struct {
 	// ParentLineID is the line a modifier child line was chosen on; Note the choices and instruction.
 	ParentLineID uuid.UUID `json:"parent_line_id"`
 	Note         string    `json:"note,omitempty"`
+	// DealShare: a deal part's share of the deal's revenue (R2).
+	DealShare *dec.Decimal `json:"deal_share,omitempty"`
 }
 
 // SaleResult is what a posted sale did. Total = Subtotal − Discount + Rounding + Tax.
@@ -275,7 +280,11 @@ func (s *Service) CreateSaleTx(ctx context.Context, tx pgx.Tx, in SaleInput) (Sa
 	if in.Installments != nil && cust == nil {
 		return out, apperr.Validation("customer_required", "an installment plan needs a customer")
 	}
-	if in.Lines, err = expandModifiers(ctx, tx, in.Lines); err != nil {
+	saleAt := time.Now()
+	if in.OfflineAt != nil {
+		saleAt = *in.OfflineAt
+	}
+	if in.Lines, err = expandModifiers(ctx, tx, in.Lines, saleAt); err != nil {
 		return out, err
 	}
 
@@ -370,6 +379,10 @@ func (s *Service) CreateSaleTx(ctx context.Context, tx pgx.Tx, in SaleInput) (Sa
 	// keeps its unit price; its revenue, line total and profit become the amount without tax.
 	dt, entries, err := taxSaleLines(ctx, tx, env, in.PricesIncludeTax, preps, lines)
 	if err != nil {
+		return out, err
+	}
+
+	if err := setDealShares(ctx, tx, preps, lines); err != nil {
 		return out, err
 	}
 
@@ -1146,8 +1159,9 @@ type InvoiceLine struct {
 	ReturnedAmount dec.Decimal `json:"returned_amount"`
 	ReturnedCost   dec.Decimal `json:"returned_cost"`
 	// ParentLineID: the line this menu choice was made on; Note: choices and instruction (R1).
-	ParentLineID uuid.UUID `json:"parent_line_id"`
-	Note         string    `json:"note,omitempty"`
+	ParentLineID uuid.UUID    `json:"parent_line_id"`
+	Note         string       `json:"note,omitempty"`
+	DealShare    *dec.Decimal `json:"deal_share,omitempty"`
 }
 
 // Invoice is a stored sale with its lines.
@@ -1214,7 +1228,7 @@ func getInvoiceTx(ctx context.Context, tx pgx.Tx, invoiceID uuid.UUID) (Invoice,
 			coalesce(eu.code, ''), l.qty, coalesce(bu.code, ''), l.qty2, l.price_basis,
 			l.priced_qty, l.unit_price, l.discount, l.line_total, coalesce(l.tax_group_id, `+zeroUUID+`), l.tax_amount, l.unit_cost, l.cost_total,
 			l.profit, l.is_free, l.below_cost, l.returned_qty, l.returned_amount, l.returned_cost,
-			coalesce(l.parent_line_id, `+zeroUUID+`), coalesce(l.note, '')
+			coalesce(l.parent_line_id, `+zeroUUID+`), coalesce(l.note, ''), l.deal_share
 		FROM sales.invoice_lines l JOIN inventory.items i ON i.id = l.item_id
 		LEFT JOIN inventory.lots lt ON lt.id = l.lot_id
 		LEFT JOIN inventory.uoms eu ON eu.id = l.entered_uom_id
@@ -1229,7 +1243,7 @@ func getInvoiceTx(ctx context.Context, tx pgx.Tx, invoiceID uuid.UUID) (Invoice,
 		var l InvoiceLine
 		if err := rows.Scan(&l.ID, &l.LineNo, &l.ItemID, &l.ItemName, &l.LotID, &l.LotNo, &l.EnteredQty, &l.EnteredUomID, &l.UomCode, &l.Qty, &l.BaseUomCode, &l.Qty2, &l.PriceBasis,
 			&l.PricedQty, &l.UnitPrice, &l.Discount, &l.LineTotal, &l.TaxGroupID, &l.TaxAmount, &l.UnitCost, &l.CostTotal,
-			&l.Profit, &l.IsFree, &l.BelowCost, &l.ReturnedQty, &l.ReturnedAmount, &l.ReturnedCost, &l.ParentLineID, &l.Note); err != nil {
+			&l.Profit, &l.IsFree, &l.BelowCost, &l.ReturnedQty, &l.ReturnedAmount, &l.ReturnedCost, &l.ParentLineID, &l.Note, &l.DealShare); err != nil {
 			return inv, err
 		}
 		taxed = taxed || l.TaxGroupID != uuid.Nil

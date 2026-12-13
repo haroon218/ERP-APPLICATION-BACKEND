@@ -2872,6 +2872,136 @@
         }
       }
     },
+    "/api/v1/inventory/deals": {
+      "get": {
+        "tags": [
+          "inventory"
+        ],
+        "summary": "List deals (fixed-price bundles with choice slots)",
+        "operationId": "getInventoryDeals",
+        "description": "Permission: inventory.item.view.",
+        "x-permission": "inventory.item.view",
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/inventory.Deal"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "inventory"
+        ],
+        "summary": "Create a deal (makes its service item)",
+        "operationId": "postInventoryDeals",
+        "description": "Permission: pos.menu.manage.",
+        "x-permission": "pos.menu.manage",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/inventory.DealInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inventory.Deal"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/inventory/deals/{id}": {
+      "put": {
+        "tags": [
+          "inventory"
+        ],
+        "summary": "Change a deal: price, window and slots (slots and parts left out are switched off)",
+        "operationId": "putInventoryDealsById",
+        "description": "Permission: pos.menu.manage.",
+        "x-permission": "pos.menu.manage",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/inventory.DealInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inventory.Deal"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/api/v1/inventory/menu": {
       "get": {
         "tags": [
@@ -34670,6 +34800,161 @@
           }
         }
       },
+      "inventory.Deal": {
+        "type": "object",
+        "properties": {
+          "item_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "price": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "window": {
+            "$ref": "#/components/schemas/inventory.DealWindow"
+          },
+          "slots": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/inventory.DealSlot"
+            }
+          },
+          "list_value": {
+            "$ref": "#/components/schemas/Decimal"
+          }
+        }
+      },
+      "inventory.DealInput": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "price": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "window": {
+            "$ref": "#/components/schemas/inventory.DealWindow"
+          },
+          "slots": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/inventory.DealSlotInput"
+            }
+          }
+        }
+      },
+      "inventory.DealPart": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "item_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "item_name": {
+            "type": "string"
+          },
+          "qty": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "upgrade": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "list_price": {
+            "$ref": "#/components/schemas/Decimal"
+          }
+        }
+      },
+      "inventory.DealPartInput": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "item_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "qty": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "upgrade": {
+            "$ref": "#/components/schemas/Decimal"
+          }
+        }
+      },
+      "inventory.DealSlot": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pick": {
+            "type": "integer"
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/inventory.DealPart"
+            }
+          }
+        }
+      },
+      "inventory.DealSlotInput": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "name": {
+            "type": "string"
+          },
+          "pick": {
+            "type": "integer"
+          },
+          "parts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/inventory.DealPartInput"
+            }
+          }
+        }
+      },
+      "inventory.DealWindow": {
+        "type": "object",
+        "properties": {
+          "days": {
+            "type": "integer"
+          },
+          "from_time": {
+            "type": "string"
+          },
+          "to_time": {
+            "type": "string"
+          },
+          "valid_from": {
+            "type": "string"
+          },
+          "valid_to": {
+            "type": "string"
+          },
+          "is_active": {
+            "type": "boolean"
+          }
+        }
+      },
       "inventory.ExpiryRow": {
         "type": "object",
         "properties": {
@@ -35406,6 +35691,12 @@
                 "$ref": "#/components/schemas/UUID"
               }
             }
+          },
+          "deals": {
+            "type": "object",
+            "additionalProperties": {
+              "$ref": "#/components/schemas/inventory.DealWindow"
+            }
           }
         }
       },
@@ -35416,6 +35707,9 @@
             "$ref": "#/components/schemas/UUID"
           },
           "name": {
+            "type": "string"
+          },
+          "kind": {
             "type": "string"
           },
           "min_choices": {
@@ -47209,6 +47503,16 @@
           },
           "note": {
             "type": "string"
+          },
+          "deal_share": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Decimal"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -48665,6 +48969,16 @@
           },
           "note": {
             "type": "string"
+          },
+          "deal_share": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Decimal"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },

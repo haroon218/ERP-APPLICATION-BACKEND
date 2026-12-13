@@ -32,6 +32,7 @@ type ModifierOption struct {
 type ModifierGroup struct {
 	ID         uuid.UUID        `json:"id"`
 	Name       string           `json:"name"`
+	Kind       string           `json:"kind"` // choice (menu choices) or slot (a deal's part, ADR-0039)
 	MinChoices int              `json:"min_choices"`
 	MaxChoices int              `json:"max_choices"` // 0 = any number
 	IsActive   bool             `json:"is_active"`
@@ -63,6 +64,7 @@ type GroupInput struct {
 type Menu struct {
 	Groups []ModifierGroup        `json:"groups"`
 	Items  map[string][]uuid.UUID `json:"items"` // item id → group ids in order
+	Deals  map[string]DealWindow  `json:"deals"` // deal item id → when it may be sold
 }
 
 func companyOf(ctx context.Context) (uuid.UUID, error) {
@@ -113,7 +115,7 @@ func (s *Service) SaveModifierGroup(ctx context.Context, groupID uuid.UUID, in G
 			}
 		} else {
 			tag, err := tx.Exec(ctx, `UPDATE inventory.modifier_groups SET name = $3, min_choices = $4, max_choices = $5, is_active = $6, updated_at = now()
-				WHERE id = $1 AND company_id = $2`, groupID, companyID, in.Name, in.MinChoices, in.MaxChoices, isActive)
+				WHERE id = $1 AND company_id = $2 AND kind = 'choice'`, groupID, companyID, in.Name, in.MinChoices, in.MaxChoices, isActive)
 			if err != nil {
 				return dupName(err)
 			}
@@ -159,7 +161,7 @@ func (s *Service) SaveModifierGroup(ctx context.Context, groupID uuid.UUID, in G
 		if _, err := tx.Exec(ctx, `UPDATE inventory.modifier_options SET is_active = false WHERE group_id = $1 AND NOT (id = ANY($2))`, groupID, keep); err != nil {
 			return err
 		}
-		groups, err := loadGroups(ctx, tx, companyID, true, groupID)
+		groups, err := loadGroups(ctx, tx, companyID, true, groupID, "")
 		if err != nil {
 			return err
 		}
@@ -170,7 +172,7 @@ func (s *Service) SaveModifierGroup(ctx context.Context, groupID uuid.UUID, in G
 }
 
 func dupName(err error) error {
-	if err != nil && strings.Contains(err.Error(), "modifier_groups_company_id_name_key") {
+	if err != nil && (strings.Contains(err.Error(), "modifier_groups_choice_name_ux") || strings.Contains(err.Error(), "modifier_groups_slot_name_ux")) {
 		return apperr.Conflict("duplicate_name", "a group with this name already exists")
 	}
 	return err
@@ -192,7 +194,7 @@ func (s *Service) SetModifierItems(ctx context.Context, groupID uuid.UUID, itemI
 	return tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		tid, _ := tenancy.From(ctx)
 		var ok bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM inventory.modifier_groups WHERE id = $1 AND company_id = $2)`, groupID, companyID).Scan(&ok); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM inventory.modifier_groups WHERE id = $1 AND company_id = $2 AND kind = 'choice')`, groupID, companyID).Scan(&ok); err != nil {
 			return err
 		}
 		if !ok {
@@ -238,7 +240,7 @@ func (s *Service) ListModifierGroups(ctx context.Context, all bool) ([]ModifierG
 	}
 	var out []ModifierGroup
 	err = tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
-		out, err = loadGroups(ctx, tx, companyID, all, uuid.Nil)
+		out, err = loadGroups(ctx, tx, companyID, all, uuid.Nil, "choice")
 		return err
 	})
 	return out, err
@@ -246,8 +248,20 @@ func (s *Service) ListModifierGroups(ctx context.Context, all bool) ([]ModifierG
 
 // GetMenu returns the active groups with their active options and the item → groups map, for registers.
 func (s *Service) GetMenu(ctx context.Context) (Menu, error) {
-	out := Menu{Groups: []ModifierGroup{}, Items: map[string][]uuid.UUID{}}
-	groups, err := s.ListModifierGroups(ctx, false)
+	out := Menu{Groups: []ModifierGroup{}, Items: map[string][]uuid.UUID{}, Deals: map[string]DealWindow{}}
+	companyID, err := companyOf(ctx)
+	if err != nil {
+		return out, err
+	}
+	var groups []ModifierGroup
+	err = tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if groups, err = loadGroups(ctx, tx, companyID, false, uuid.Nil, ""); err != nil {
+			return err
+		}
+		out.Deals, err = dealWindows(ctx, tx, companyID)
+		return err
+	})
 	if err != nil {
 		return out, err
 	}
@@ -265,10 +279,6 @@ func (s *Service) GetMenu(ctx context.Context) (Menu, error) {
 		return out, nil
 	}
 	// Each item's groups in the order they were attached (Size before Toppings).
-	companyID, err := companyOf(ctx)
-	if err != nil {
-		return out, err
-	}
 	err = tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			SELECT l.item_id, l.group_id FROM inventory.item_modifier_groups l
@@ -292,18 +302,19 @@ func (s *Service) GetMenu(ctx context.Context) (Menu, error) {
 	return out, err
 }
 
-func loadGroups(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, all bool, only uuid.UUID) ([]ModifierGroup, error) {
+// loadGroups reads groups with options and items; kind "" = both kinds.
+func loadGroups(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, all bool, only uuid.UUID, kind string) ([]ModifierGroup, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT g.id, g.name, g.min_choices, g.max_choices, g.is_active
+		SELECT g.id, g.name, g.kind, g.min_choices, g.max_choices, g.is_active
 		FROM inventory.modifier_groups g
-		WHERE g.company_id = $1 AND ($2 OR g.is_active) AND ($3::uuid IS NULL OR g.id = $3)
-		ORDER BY g.name`, companyID, all || only != uuid.Nil, nullID(only))
+		WHERE g.company_id = $1 AND ($2 OR g.is_active) AND ($3::uuid IS NULL OR g.id = $3) AND ($4 = '' OR g.kind = $4)
+		ORDER BY g.name`, companyID, all || only != uuid.Nil, nullID(only), kind)
 	if err != nil {
 		return nil, err
 	}
 	groups, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (ModifierGroup, error) {
 		var g ModifierGroup
-		err := r.Scan(&g.ID, &g.Name, &g.MinChoices, &g.MaxChoices, &g.IsActive)
+		err := r.Scan(&g.ID, &g.Name, &g.Kind, &g.MinChoices, &g.MaxChoices, &g.IsActive)
 		g.Options, g.ItemIDs, g.ItemNames = []ModifierOption{}, []uuid.UUID{}, []string{}
 		return g, err
 	})
@@ -369,6 +380,8 @@ type ChosenOption struct {
 	Price   dec.Decimal
 	ItemID  uuid.UUID
 	Qty     dec.Decimal
+	// Slot: the option is a part of a deal (sold at 0; its price is an upgrade on the deal).
+	Slot bool
 }
 
 // ResolveModifiers checks the options chosen on one unit of item against the item's groups (each
@@ -376,7 +389,7 @@ type ChosenOption struct {
 // and returns them in the groups' order.
 func ResolveModifiers(ctx context.Context, tx pgx.Tx, itemID uuid.UUID, itemName string, chosen []uuid.UUID) ([]ChosenOption, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT g.id, g.name, g.min_choices, g.max_choices
+		SELECT g.id, g.name, g.min_choices, g.max_choices, g.kind = 'slot'
 		FROM inventory.item_modifier_groups l JOIN inventory.modifier_groups g ON g.id = l.group_id
 		WHERE l.item_id = $1 AND g.is_active ORDER BY l.sort`, itemID)
 	if err != nil {
@@ -386,10 +399,11 @@ func ResolveModifiers(ctx context.Context, tx pgx.Tx, itemID uuid.UUID, itemName
 		id       uuid.UUID
 		name     string
 		min, max int
+		slot     bool
 	}
 	groups, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (grp, error) {
 		var g grp
-		return g, r.Scan(&g.id, &g.name, &g.min, &g.max)
+		return g, r.Scan(&g.id, &g.name, &g.min, &g.max, &g.slot)
 	})
 	if err != nil {
 		return nil, err
@@ -434,6 +448,7 @@ func ResolveModifiers(ctx context.Context, tx pgx.Tx, itemID uuid.UUID, itemName
 		}
 		for _, id := range chosen {
 			if o := picked[id]; o.GroupID == g.id {
+				o.Slot = g.slot
 				out = append(out, o)
 			}
 		}

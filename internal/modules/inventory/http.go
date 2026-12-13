@@ -159,6 +159,31 @@ func (s *Service) mount(r chi.Router) {
 		out, err := s.GetMenu(r.Context())
 		return http.StatusOK, out, err
 	}))
+	// ---- deals (R2, ADR-0039) ----
+	r.Get("/inventory/deals", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		out, err := s.ListDeals(r.Context())
+		return http.StatusOK, map[string]any{"items": out}, err
+	}))
+	r.Post("/inventory/deals", h("pos.menu.manage", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		var in DealInput
+		if err := httpx.Decode(w, r, &in); err != nil {
+			return 0, nil, err
+		}
+		out, err := s.SaveDeal(r.Context(), uuid.Nil, in)
+		return http.StatusCreated, out, err
+	}))
+	r.Put("/inventory/deals/{id}", h("pos.menu.manage", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		var in DealInput
+		if err := httpx.Decode(w, r, &in); err != nil {
+			return 0, nil, err
+		}
+		out, err := s.SaveDeal(r.Context(), id, in)
+		return http.StatusOK, out, err
+	}))
 	// Serial numbers / IMEI lookup (warranty claims, "where is this unit").
 	r.Get("/inventory/serials", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
 		itemID, err := httpx.QueryUUID(r, "item_id")
