@@ -346,6 +346,7 @@
         ],
         "summary": "The signed-in user, tenant, companies and permissions",
         "operationId": "getAuthMe",
+        "description": "With X-Company-Id the permissions are those of that company: denied_permissions lists what is taken away even from \"*\" (modules the platform switched off for the company, and platform-only permissions such as creating a company).",
         "security": [
           {
             "bearerAuth": []
@@ -1009,7 +1010,7 @@
         ],
         "summary": "Create a company",
         "operationId": "postCompanies",
-        "description": "Permission: core.company.create.",
+        "description": "No tenant role holds this permission: companies are added by the platform operator (ADR-0032), so tenant callers get 403.\n\nPermission: core.company.create.",
         "x-permission": "core.company.create",
         "security": [
           {
@@ -1099,7 +1100,7 @@
         ],
         "summary": "Update a company (send version)",
         "operationId": "putCompaniesById",
-        "description": "Permission: core.company.edit.",
+        "description": "settings.modules is kept as stored: the module switches belong to the platform operator.\n\nPermission: core.company.edit.",
         "x-permission": "core.company.edit",
         "security": [
           {
@@ -30442,6 +30443,12 @@
             ]
           },
           "permissions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "denied_permissions": {
             "type": "array",
             "items": {
               "type": "string"

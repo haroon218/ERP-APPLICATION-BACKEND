@@ -22,6 +22,7 @@ import (
 	"github.com/erp/erp/internal/platform/cache"
 	"github.com/erp/erp/internal/platform/events"
 	"github.com/erp/erp/internal/platform/httpx"
+	"github.com/erp/erp/internal/platform/tenancy"
 	"github.com/erp/erp/internal/platform/testdb"
 )
 
@@ -183,6 +184,18 @@ func (a *api) login(slug, email, pw string) (auth.Tokens, resp) {
 	return tok, r
 }
 
+// addCompany adds a company to a tenant the way the platform operator does, as a trusted in-process
+// caller: no tenant role may create companies (ADR-0032).
+func (a *api) addCompany(tn tenant, in core.CompanyInput) core.Company {
+	a.t.Helper()
+	ctx := tenancy.WithIdentity(context.Background(), tenancy.Identity{TenantID: tn.TenantID, UserID: tn.OwnerUserID})
+	c, err := (&core.Service{Pool: a.db.App, Auth: a.authSvc}).CreateCompany(ctx, in)
+	if err != nil {
+		a.t.Fatalf("add company %s: %v", in.Code, err)
+	}
+	return c
+}
+
 func (a *api) ownerSession(tn tenant) session {
 	a.t.Helper()
 	tok, r := a.login(tn.Slug, tn.email, password)
@@ -301,6 +314,10 @@ func TestProvisioning(t *testing.T) {
 	if len(me.Permissions) != 1 || me.Permissions[0] != "*" {
 		t.Fatalf("owner permissions: %v", me.Permissions)
 	}
+	// The owner wildcard leaves out creating companies (platform operator only); no module is off.
+	if len(me.DeniedPermissions) != 1 || me.DeniedPermissions[0] != core.PermCompanyCreate {
+		t.Fatalf("owner denied permissions: %v", me.DeniedPermissions)
+	}
 
 	// What provisioning created: HQ branch, MAIN warehouse, 7 system roles, 12 open periods.
 	var branches page[core.Branch]
@@ -331,11 +348,11 @@ func TestProvisioning(t *testing.T) {
 		t.Fatalf("%d fiscal periods, want 12", len(periods.Items))
 	}
 
-	// A second company in the same tenant also runs the seeders.
+	// A second company in the same tenant also runs the seeders. The owner cannot add it: the
+	// platform operator does.
 	r = s.do(http.MethodPost, "/api/v1/companies", map[string]any{"code": "SUB", "name": "Alpha Subsidiary", "base_currency": "USD"})
-	want(t, r, http.StatusCreated)
-	var c2 core.Company
-	r.json(t, &c2)
+	want(t, r, http.StatusForbidden)
+	c2 := a.addCompany(tn, core.CompanyInput{Code: "SUB", Name: "Alpha Subsidiary", BaseCurrency: "USD"})
 	seedMu.Lock()
 	_, ok = seeded[c2.ID]
 	seedMu.Unlock()
@@ -515,10 +532,7 @@ func TestPermissionsAndCompanyScope(t *testing.T) {
 	}
 
 	// A second company: the cashier has no role there.
-	r = owner.do(http.MethodPost, "/api/v1/companies", map[string]any{"code": "TWO", "name": "Second Company"})
-	want(t, r, http.StatusCreated)
-	var c2 core.Company
-	r.json(t, &c2)
+	c2 := a.addCompany(tn, core.CompanyInput{Code: "TWO", Name: "Second Company"})
 	other := cashier
 	other.company = c2.ID.String()
 	r = other.do(http.MethodGet, "/api/v1/auth/me", nil)
@@ -992,13 +1006,17 @@ func TestOutboxEventsFromTheAPIAreDispatched(t *testing.T) {
 }
 
 // Every permission a mounted route requires must be in the core catalog; otherwise only the owner
-// wildcard could ever reach that route and custom roles could not be given it.
+// wildcard could ever reach that route and custom roles could not be given it. It must also belong
+// to a module (or be declared always on), so the platform's module switches reach the route.
 func TestEveryRequiredPermissionIsInCatalog(t *testing.T) {
 	newAPI(t) // builds the router, which records the permissions passed to auth.Require/RequireAny
 	var missing []string
 	for _, p := range auth.RequiredPermissions() {
 		if !core.IsPermission(p) {
 			missing = append(missing, p)
+		}
+		if _, ok := auth.PermissionModules(p); !ok {
+			missing = append(missing, p+" (no module in auth.permissionAreas)")
 		}
 	}
 	if len(missing) > 0 {

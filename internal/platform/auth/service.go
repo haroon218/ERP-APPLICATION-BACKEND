@@ -470,13 +470,23 @@ func (s Scope) InWarehouse(id uuid.UUID) bool {
 
 // Authz is the result of resolving a user's roles for a company.
 type Authz struct {
-	Active      bool
-	HasAccess   bool // the user has at least one role row that applies to the company
+	Active    bool
+	HasAccess bool // the user has at least one role row that applies to the company
+	// Permissions is what the user may do in the company: the roles' permissions without
+	// platform-only ones and without those of modules switched off for the company (ADR-0032).
+	// A false entry denies a permission even to "*"; check with Can.
 	Permissions map[string]bool
-	Scope       Scope
-	CompanyIDs  []uuid.UUID // companies the user has a role in; empty with AllCompanies
-	AllCompany  bool        // the user has a tenant-wide role row
+	// Granted is the roles' permissions before the module switches (for handing out roles).
+	Granted map[string]bool
+	// ModulesOff are the module keys switched off for the company (settings.modules), sorted.
+	ModulesOff []string
+	Scope      Scope
+	CompanyIDs []uuid.UUID // companies the user has a role in; empty with AllCompanies
+	AllCompany bool        // the user has a tenant-wide role row
 }
+
+// Can reports whether the resolved permissions allow perm.
+func (a Authz) Can(perm string) bool { return tenancy.Allows(a.Permissions, perm) }
 
 func authzKey(tenantID, userID, companyID uuid.UUID) string {
 	return fmt.Sprintf("authz:%s:%s:%s", tenantID, userID, companyID)
@@ -487,13 +497,16 @@ func (s *Service) InvalidateUser(tenantID, userID uuid.UUID) {
 	s.Cache.DeletePrefix(fmt.Sprintf("authz:%s:%s:", tenantID, userID))
 }
 
-// InvalidateTenant drops the cached permissions of every user of a tenant (call after a role changes).
+// InvalidateTenant drops the cached permissions of every user of a tenant (call after a role
+// changes, or after the platform switches a module of one of its companies on or off).
 func (s *Service) InvalidateTenant(tenantID uuid.UUID) {
 	s.Cache.DeletePrefix(fmt.Sprintf("authz:%s:", tenantID))
 }
 
 // Resolve loads the user's effective permissions and scope. companyID uuid.Nil means "no active
-// company": the permissions are the union over all the user's roles, for tenant-level endpoints.
+// company": the permissions are the union over all the user's roles, for tenant-level endpoints,
+// and no module switch applies. With a company, the permissions of modules switched off in its
+// settings are taken away (ADR-0032). Platform-only permissions are never included.
 func (s *Service) Resolve(ctx context.Context, tenantID, userID, companyID uuid.UUID) (Authz, error) {
 	key := authzKey(tenantID, userID, companyID)
 	if v, ok := s.Cache.Get(key); ok {
@@ -558,19 +571,24 @@ func (s *Service) Resolve(ctx context.Context, tenantID, userID, companyID uuid.
 		}
 		rows.Close()
 		// A tenant-wide role covers every company of the tenant, but only companies that exist:
-		// an id from another tenant is invisible under RLS and must not be accepted.
+		// an id from another tenant is invisible under RLS and must not be accepted. The same read
+		// brings the company's module switches.
 		if companyID != uuid.Nil && az.HasAccess {
-			var exists bool
-			if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM core.companies WHERE id = $1 AND deleted_at IS NULL)`, companyID).Scan(&exists); err != nil {
-				return err
-			}
-			if !exists {
+			var modules []byte
+			err := tx.QueryRow(ctx, `SELECT settings->'modules' FROM core.companies WHERE id = $1 AND deleted_at IS NULL`, companyID).Scan(&modules)
+			if errors.Is(err, pgx.ErrNoRows) {
 				az.HasAccess = false
 				az.Permissions = map[string]bool{}
+				az.Granted = map[string]bool{}
 				az.Scope = Scope{}
 				return nil
 			}
+			if err != nil {
+				return err
+			}
+			az.ModulesOff = ModulesOff(modules)
 		}
+		az.Permissions, az.Granted = effectivePermissions(az.Permissions, az.ModulesOff)
 		for id := range companies {
 			az.CompanyIDs = append(az.CompanyIDs, id)
 		}

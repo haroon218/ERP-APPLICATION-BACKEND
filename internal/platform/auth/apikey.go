@@ -220,7 +220,7 @@ func (s *Service) authenticateAPIKey(r *http.Request, raw string) (context.Conte
 	}
 	perms := make(map[string]bool, len(rec.Scopes))
 	for _, p := range rec.Scopes {
-		if az.Permissions[p] || az.Permissions["*"] {
+		if az.Can(p) {
 			perms[p] = true
 		}
 	}

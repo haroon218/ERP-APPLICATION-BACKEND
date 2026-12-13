@@ -125,10 +125,15 @@ type Me struct {
 		Name string    `json:"name"`
 		Slug string    `json:"slug"`
 	} `json:"tenant"`
-	Companies   []MeCompany `json:"companies"`
-	CompanyID   *uuid.UUID  `json:"company_id,omitempty"`
-	Permissions []string    `json:"permissions"`
-	Scope       Scope       `json:"scope"`
+	Companies []MeCompany `json:"companies"`
+	CompanyID *uuid.UUID  `json:"company_id,omitempty"`
+	// Permissions the user holds in the active company; "*" means every permission not denied.
+	Permissions []string `json:"permissions"`
+	// DeniedPermissions are taken away even from "*": the permissions of modules the platform
+	// switched off for the active company, and platform-only ones such as creating a company
+	// (ADR-0032). An explicit holder simply does not get them in Permissions.
+	DeniedPermissions []string `json:"denied_permissions"`
+	Scope             Scope    `json:"scope"`
 }
 
 // MeCompany is a company the user can switch to.
@@ -185,10 +190,16 @@ func (h *Handlers) me(w http.ResponseWriter, r *http.Request) {
 		out.CompanyID = &c
 	}
 	out.Permissions = make([]string, 0, len(id.Permissions))
-	for p := range id.Permissions {
-		out.Permissions = append(out.Permissions, p)
+	out.DeniedPermissions = []string{}
+	for p, on := range id.Permissions {
+		if on {
+			out.Permissions = append(out.Permissions, p)
+		} else {
+			out.DeniedPermissions = append(out.DeniedPermissions, p)
+		}
 	}
 	sort.Strings(out.Permissions)
+	sort.Strings(out.DeniedPermissions)
 	out.Scope = ScopeFrom(ctx)
 	httpx.JSON(w, http.StatusOK, out)
 }

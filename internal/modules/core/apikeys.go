@@ -105,6 +105,10 @@ func (in *APIKeyInput) validate(who tenancy.Identity, now time.Time) error {
 			fields["scopes"] = "unknown permission " + p
 			continue
 		}
+		if auth.PlatformOnly(p) {
+			fields["scopes"] = "only the platform operator can do this: " + p
+			continue
+		}
 		if seen[p] {
 			continue
 		}

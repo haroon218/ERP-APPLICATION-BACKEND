@@ -6,12 +6,14 @@ import (
 	"path"
 	"sort"
 	"strings"
+
+	"github.com/erp/erp/internal/platform/auth"
 )
 
 // Permissions follow module.resource.action (docs/15-security-and-rbac.md).
 // Constants exist for the permissions checked in Go code; the full list comes from AllPermissions.
 const (
-	PermAll = "*" // owner: every permission, including ones added later
+	PermAll = "*" // owner: every permission, including ones added later (not platform-only ones, nor those of switched-off modules)
 
 	PermCompanyView            = "core.company.view"
 	PermCompanyCreate          = "core.company.create"
@@ -129,10 +131,24 @@ func init() {
 		allPermissions = append(allPermissions, p)
 	}
 	sort.Strings(allPermissions)
+	// The owner wildcard loses the permissions of switched-off modules through the catalog (ADR-0032).
+	auth.SetPermissionCatalog(allPermissions)
 }
 
 // AllPermissions returns the fixed catalog, sorted.
 func AllPermissions() []string { return append([]string(nil), allPermissions...) }
+
+// GrantablePermissions returns the catalog without the platform-only permissions (creating a
+// company): what a tenant role can hold. The role editor lists these.
+func GrantablePermissions() []string {
+	out := make([]string, 0, len(allPermissions))
+	for _, p := range allPermissions {
+		if !auth.PlatformOnly(p) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
 
 // IsPermission reports whether p is in the catalog (or is the owner wildcard).
 func IsPermission(p string) bool { return p == PermAll || permissionSet[p] }
@@ -150,6 +166,9 @@ func expand(include []string, exclude ...string) []string {
 	}
 	var out []string
 	for _, p := range allPermissions {
+		if auth.PlatformOnly(p) {
+			continue // no tenant role holds these
+		}
 		in := false
 		for _, pat := range include {
 			if match(pat, p) {

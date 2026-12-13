@@ -351,8 +351,7 @@ func (s *Service) RequestOverride(ctx context.Context, in OverrideRequest) (Over
 		if err != nil {
 			return err
 		}
-		can := func(p string) bool { return az.Permissions[PermAllWildcard] || az.Permissions[p] }
-		if !az.Active || !az.HasAccess || !can(PermOverrideGrant) || !can(in.Action) || !az.Scope.InBranch(in.BranchID) {
+		if !az.Active || !az.HasAccess || !az.Can(PermOverrideGrant) || !az.Can(in.Action) || !az.Scope.InBranch(in.BranchID) {
 			fail = apperr.Forbidden("supervisor_not_authorized", "This supervisor may not approve %q in this branch.", in.Action)
 			return nil
 		}
