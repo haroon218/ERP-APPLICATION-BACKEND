@@ -119,11 +119,13 @@ type OpenRow struct {
 	DueDate    time.Time   `json:"due_date"`
 	Amount     dec.Decimal `json:"amount"`
 	Open       dec.Decimal `json:"open_amount"`
+	// InstallmentNo numbers the installments of a loan or an installment plan (0 for a plain bill).
+	InstallmentNo int `json:"installment_no,omitempty"`
 }
 
 // ListOpenItems returns a party's unsettled items, oldest due first, locking them when lock is set.
 func ListOpenItems(ctx context.Context, tx pgx.Tx, companyID, partyID uuid.UUID, side string, lock bool) ([]OpenRow, error) {
-	q := `SELECT id, source_type, source_id, doc_no, doc_date, due_date, amount, open_amount
+	q := `SELECT id, source_type, source_id, doc_no, doc_date, due_date, amount, open_amount, coalesce(installment_no, 0)
 	      FROM acct.open_items
 	      WHERE company_id = $1 AND party_id = $2 AND side = $3 AND open_amount <> 0
 	      ORDER BY due_date, doc_date, id`
@@ -138,7 +140,7 @@ func ListOpenItems(ctx context.Context, tx pgx.Tx, companyID, partyID uuid.UUID,
 	var out []OpenRow
 	for rows.Next() {
 		var r OpenRow
-		if err := rows.Scan(&r.ID, &r.SourceType, &r.SourceID, &r.DocNo, &r.Date, &r.DueDate, &r.Amount, &r.Open); err != nil {
+		if err := rows.Scan(&r.ID, &r.SourceType, &r.SourceID, &r.DocNo, &r.Date, &r.DueDate, &r.Amount, &r.Open, &r.InstallmentNo); err != nil {
 			return nil, err
 		}
 		out = append(out, r)

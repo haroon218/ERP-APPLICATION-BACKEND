@@ -18507,6 +18507,8 @@ components:
           "$ref": "#/components/schemas/Decimal"
         open_amount:
           "$ref": "#/components/schemas/Decimal"
+        installment_no:
+          type: "integer"
     acct.PaymentResult:
       type: "object"
       properties:
@@ -29133,6 +29135,10 @@ components:
         available_credit:
           "$ref": "#/components/schemas/Decimal"
         open_items:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/acct.OpenRow"
+        loan_items:
           type: "array"
           items:
             "$ref": "#/components/schemas/acct.OpenRow"

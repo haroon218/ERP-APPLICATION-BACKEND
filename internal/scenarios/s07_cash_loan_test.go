@@ -47,6 +47,19 @@ func TestS07CashLoan(t *testing.T) {
 		t.Errorf("after 3: %d of 4 paid, want 2", got.PaidCount)
 	}
 	w.eq("after 3: revenue", w.cr("4100"), "0")
+	// Receive Payment shows the unpaid installments, oldest due first, apart from trade bills.
+	out := ok(w.sell.Outstanding(f.Ctx, f.CompanyID, bilal, testkit.Day(61)))
+	w.eq("after 3: outstanding loan", out.LoanBalance, "5000")
+	if len(out.OpenItems) != 0 || len(out.LoanItems) != 2 {
+		t.Fatalf("after 3: %d bills and %d installments open, want 0 and 2", len(out.OpenItems), len(out.LoanItems))
+	}
+	if got := out.LoanItems[0].DueDate.Format("2006-01-02"); got != "2027-03-31" {
+		t.Errorf("oldest open installment due %s, want 2027-03-31", got)
+	}
+	w.eq("open installment", out.LoanItems[0].Open, "2500")
+	if out.LoanItems[0].InstallmentNo != 3 || out.LoanItems[0].DocNo != loan.DocNo {
+		t.Errorf("oldest open installment is %s no. %d, want %s no. 3", out.LoanItems[0].DocNo, out.LoanItems[0].InstallmentNo, loan.DocNo)
+	}
 	repay(91)
 	repay(121)
 	w.eq("after 5: cash", w.acc("1100"), "100000")

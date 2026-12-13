@@ -200,9 +200,11 @@ type Outstanding struct {
 	CreditLimit     dec.Decimal    `json:"credit_limit"`
 	AvailableCredit dec.Decimal    `json:"available_credit"`
 	OpenItems       []acct.OpenRow `json:"open_items"`
+	// LoanItems are the unpaid loan installments, oldest due first (empty without a loan balance).
+	LoanItems []acct.OpenRow `json:"loan_items"`
 }
 
-// Outstanding returns a customer's balance, overdue amount and open bills as of a date.
+// Outstanding returns a customer's balance, overdue amount, open bills and unpaid loan installments as of a date.
 func (s *Service) Outstanding(ctx context.Context, companyID, partyID uuid.UUID, asOf time.Time) (Outstanding, error) {
 	companyID = s.company(ctx, companyID)
 	asOf = docDate(asOf)
@@ -221,6 +223,11 @@ func (s *Service) Outstanding(ctx context.Context, companyID, partyID uuid.UUID,
 		}
 		if out.OpenItems, err = acct.ListOpenItems(ctx, tx, companyID, partyID, acct.SideAR, false); err != nil {
 			return err
+		}
+		if !out.LoanBalance.IsZero() {
+			if out.LoanItems, err = acct.ListOpenItems(ctx, tx, companyID, partyID, acct.SideLoan, false); err != nil {
+				return err
+			}
 		}
 		for _, o := range out.OpenItems {
 			switch {
