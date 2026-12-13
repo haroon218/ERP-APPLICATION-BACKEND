@@ -23882,8 +23882,8 @@
         ],
         "summary": "Chart of accounts (by code)",
         "operationId": "getAcctAccounts",
-        "description": "Permission: acct.account.view.",
-        "x-permission": "acct.account.view",
+        "description": "Permission: acct.account.view or acct.expense.create.",
+        "x-permission": "acct.account.view or acct.expense.create",
         "parameters": [
           {
             "name": "type",
@@ -24547,6 +24547,184 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/acct.ExpenseResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "acct"
+        ],
+        "summary": "Expenses, newest first",
+        "operationId": "getAcctExpenses",
+        "description": "Permission: acct.expense.view or acct.expense.create.",
+        "x-permission": "acct.expense.view or acct.expense.create",
+        "parameters": [
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "account_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/acct.ExpenseRow"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/acct/expenses/{id}": {
+      "get": {
+        "tags": [
+          "acct"
+        ],
+        "summary": "Get an expense with its lines",
+        "operationId": "getAcctExpensesById",
+        "description": "Permission: acct.expense.view or acct.expense.create.",
+        "x-permission": "acct.expense.view or acct.expense.create",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/acct.ExpenseDetail"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/acct/expenses/{id}/cancel": {
+      "post": {
+        "tags": [
+          "acct"
+        ],
+        "summary": "Cancel an expense",
+        "operationId": "postAcctExpensesByIdCancel",
+        "description": "Posts a reversal journal; the expense keeps its number with status cancelled.\n\nPermission: acct.expense.cancel.",
+        "x-permission": "acct.expense.cancel",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/acct.CancelExpenseInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/acct.ExpenseDetail"
                 }
               }
             }
@@ -28782,6 +28960,21 @@
           }
         }
       },
+      "acct.CancelExpenseInput": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string"
+          },
+          "doc_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          }
+        }
+      },
       "acct.CashBook": {
         "type": "object",
         "properties": {
@@ -29146,6 +29339,107 @@
           }
         }
       },
+      "acct.ExpenseDetail": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "doc_no": {
+            "type": "string"
+          },
+          "doc_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "paid_from_account_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "paid_from_code": {
+            "type": "string"
+          },
+          "paid_from": {
+            "type": "string"
+          },
+          "party_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "party_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "status": {
+            "type": "string"
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "accounts": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "journal_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "reversal_journal_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cancelled_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "cancel_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/acct.ExpenseLineRow"
+            }
+          }
+        }
+      },
       "acct.ExpenseInput": {
         "type": "object",
         "properties": {
@@ -29193,6 +29487,32 @@
           }
         }
       },
+      "acct.ExpenseLineRow": {
+        "type": "object",
+        "properties": {
+          "line_no": {
+            "type": "integer"
+          },
+          "account_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "account_code": {
+            "type": "string"
+          },
+          "account_name": {
+            "type": "string"
+          },
+          "amount": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "memo": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "acct.ExpenseResult": {
         "type": "object",
         "properties": {
@@ -29207,6 +29527,68 @@
           },
           "journal_id": {
             "$ref": "#/components/schemas/UUID"
+          }
+        }
+      },
+      "acct.ExpenseRow": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "doc_no": {
+            "type": "string"
+          },
+          "doc_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "paid_from_account_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "paid_from_code": {
+            "type": "string"
+          },
+          "paid_from": {
+            "type": "string"
+          },
+          "party_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "party_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "status": {
+            "type": "string"
+          },
+          "notes": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "accounts": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },

@@ -83,7 +83,8 @@ func (s *Service) Routes() chi.Router {
 	r.Use(auth.RequireCompany)
 
 	// Chart of accounts.
-	r.With(auth.Require(PermAccountView)).Get("/accounts", get(func(r *http.Request) (any, error) {
+	// Whoever records an expense picks its expense head from the chart.
+	r.With(auth.RequireAny(PermAccountView, PermExpenseCreate)).Get("/accounts", get(func(r *http.Request) (any, error) {
 		limit, err := httpx.Limit(r, 100, 500)
 		if err != nil {
 			return nil, err
@@ -220,6 +221,57 @@ func (s *Service) Routes() chi.Router {
 	r.With(auth.Require(PermExpenseCreate)).Post("/expenses", post(http.StatusCreated, func(r *http.Request, in ExpenseInput) (any, error) {
 		in.CompanyID = companyOf(r)
 		return s.RecordExpense(r.Context(), in)
+	}))
+	expenseView := auth.RequireAny(PermExpenseView, PermExpenseCreate)
+	r.With(expenseView).Get("/expenses", get(func(r *http.Request) (any, error) {
+		limit, err := httpx.Limit(r, 50, 200)
+		if err != nil {
+			return nil, err
+		}
+		q := r.URL.Query()
+		f := ExpenseFilter{CompanyID: companyOf(r), Status: q.Get("status"), Q: q.Get("q"), Limit: limit}
+		if f.From, err = queryDate(r, "from"); err != nil {
+			return nil, err
+		}
+		if f.To, err = queryDate(r, "to"); err != nil {
+			return nil, err
+		}
+		if a := q.Get("account_id"); a != "" {
+			if f.AccountID, err = uuid.Parse(a); err != nil {
+				return nil, apperr.Validation("invalid_query", "account_id must be a UUID")
+			}
+		}
+		var c ExpenseCursor
+		if ok, err := httpx.DecodeCursor(r, &c); err != nil {
+			return nil, err
+		} else if ok {
+			f.After = &c
+		}
+		items, err := s.ListExpenses(r.Context(), f)
+		if err != nil {
+			return nil, err
+		}
+		page := httpx.Page[ExpenseRow]{Items: items}
+		if len(items) == limit {
+			last := items[len(items)-1]
+			page.NextCursor = httpx.EncodeCursor(ExpenseCursor{Date: last.Date.Format(dateLayout), ID: last.ID})
+		}
+		return page, nil
+	}))
+	r.With(expenseView).Get("/expenses/{id}", get(func(r *http.Request) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.GetExpense(r.Context(), companyOf(r), id)
+	}))
+	r.With(auth.Require(PermExpenseCancel)).Post("/expenses/{id}/cancel", post(http.StatusOK, func(r *http.Request, in CancelExpenseInput) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		in.CompanyID, in.ExpenseID = companyOf(r), id
+		return s.CancelExpense(r.Context(), in)
 	}))
 	r.With(auth.RequireAny(PermBankAccountView, PermReceiptCreate, PermPaymentCreate, PermExpenseCreate, PermChequeCreate)).
 		Get("/bank-accounts", get(s.bankAccountsList))

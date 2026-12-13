@@ -20,6 +20,7 @@ const (
 
 	PermExpenseView   = "acct.expense.view"
 	PermExpenseCreate = "acct.expense.create"
+	PermExpenseCancel = "acct.expense.cancel"
 
 	PermBankAccountView   = "acct.bank_account.view"
 	PermBankAccountCreate = "acct.bank_account.create"
