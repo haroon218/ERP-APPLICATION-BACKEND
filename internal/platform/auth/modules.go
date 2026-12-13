@@ -126,6 +126,7 @@ var permissionAreas = map[string]area{
 
 	"pos.":       of(ModulePOS),
 	"pos.table.": of(ModuleRestaurant), // dining tables (ADR-0035)
+	"pos.menu.":  of(ModuleRestaurant), // menu choices (ADR-0038)
 
 	"mfg.assembly.":    of(ModuleAssembly), // assembly, break bulk, mix, repack, disassembly, lot trace
 	"mfg.bom.":         of(ModuleAssembly, ModuleManufacturing),

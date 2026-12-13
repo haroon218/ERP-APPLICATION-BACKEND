@@ -112,6 +112,9 @@ type (
 		BranchID    *uuid.UUID `json:"branch_id"`
 		WarehouseID *uuid.UUID `json:"warehouse_id"`
 	}
+	inventory_ModifierItemsRequest struct {
+		ItemIDs []uuid.UUID `json:"item_ids"`
+	}
 	inventory_CreateItemRequest struct {
 		Code          string             `json:"code"`
 		Name          string             `json:"name"`
@@ -395,6 +398,11 @@ func routeGroups() []group {
 			{m: "GET", p: "/inventory/items", sum: "List items", perm: "inventory.item.view",
 				q: append(qs("q", "type", "status", "deleted:bool", "category_id:uuid", "template_id:uuid"), paging...), out: inventory.ItemDetail{}, wrap: wrapItems},
 			{m: "POST", p: "/inventory/items", sum: "Create an item", perm: "inventory.item.create", in: inventory_CreateItemRequest{}, out: inventory.ItemDetail{}},
+			{m: "GET", p: "/inventory/modifier-groups", sum: "List menu choice groups (sizes, toppings, add-ons)", perm: "inventory.item.view", q: qs("all:bool"), out: inventory.ModifierGroup{}, wrap: wrapItems},
+			{m: "POST", p: "/inventory/modifier-groups", sum: "Create a menu choice group", perm: "pos.menu.manage", in: inventory.GroupInput{}, out: inventory.ModifierGroup{}},
+			{m: "PUT", p: "/inventory/modifier-groups/{id}", sum: "Change a menu choice group (options left out are switched off)", perm: "pos.menu.manage", in: inventory.GroupInput{}, out: inventory.ModifierGroup{}, st: 200},
+			{m: "PUT", p: "/inventory/modifier-groups/{id}/items", sum: "Set the items a choice group applies to", perm: "pos.menu.manage", in: inventory_ModifierItemsRequest{}, out: inventory_ModifierItemsRequest{}, st: 200},
+			{m: "GET", p: "/inventory/menu", sum: "Menu choices for the till: active groups and which items use them", perm: "inventory.item.view", out: inventory.Menu{}},
 			{m: "GET", p: "/inventory/serials", sum: "Find serial numbers / IMEIs", desc: "Units whose serial contains q (newest first): bill, invoice, customer and warranty end.", perm: "inventory.item.view", q: qs("q", "item_id:uuid", "limit:int"), out: inventory.SerialRow{}, wrap: wrapItems},
 			{m: "GET", p: "/inventory/items/lookup", sum: "Find an item by barcode, code or scale barcode", perm: "inventory.item.view", q: qs("barcode!"), out: inventory.BarcodeHit{}},
 			{m: "GET", p: "/inventory/items/{id}", sum: "Get an item", perm: "inventory.item.view", out: inventory.ItemDetail{}},

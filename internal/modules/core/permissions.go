@@ -109,6 +109,8 @@ var specialPermissions = []string{
 	"pos.stored_value.manage",
 	"pos.fiscal.manage",
 	"pos.table.manage",
+	// restaurant menu choices (R1, ADR-0038)
+	"pos.menu.manage",
 }
 
 var (

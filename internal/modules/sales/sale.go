@@ -50,6 +50,17 @@ type SaleLine struct {
 	// TaxGroupID is the output tax of the line. Nil resolves it (item, category, customer, company
 	// default); the zero uuid means no tax.
 	TaxGroupID *uuid.UUID `json:"tax_group_id"`
+	// Modifiers are the menu choices for one unit of the item (inventory.modifier_options, R1). A
+	// price-only option adds its price to the line's price; an option that sells an item becomes a
+	// child line right after this one. Note is the cook's instruction, printed on receipt and ticket.
+	Modifiers []uuid.UUID `json:"modifiers"`
+	Note      string      `json:"note"`
+
+	// Set by expandModifiers: what the chosen price-only options add per unit, the 1-based index of
+	// the line a child line was chosen on, and the option that made it.
+	modDelta    dec.Decimal
+	parentIdx   int
+	modOptionID uuid.UUID
 
 	// Set by the delivery → invoice flow: stock already left on the delivery at this cost.
 	preCost        *dec.Decimal
@@ -111,6 +122,9 @@ type SaleLineResult struct {
 	CostTotal  dec.Decimal `json:"cost_total"`
 	Profit     dec.Decimal `json:"profit"`
 	BelowCost  bool        `json:"below_cost"`
+	// ParentLineID is the line a modifier child line was chosen on; Note the choices and instruction.
+	ParentLineID uuid.UUID `json:"parent_line_id"`
+	Note         string    `json:"note,omitempty"`
 }
 
 // SaleResult is what a posted sale did. Total = Subtotal − Discount + Rounding + Tax.
@@ -166,9 +180,10 @@ type compPrep struct {
 }
 
 type linePrep struct {
-	in    SaleLine
-	item  inventory.Item
-	comps []compPrep
+	in           SaleLine
+	item         inventory.Item
+	comps        []compPrep
+	parentLineID uuid.UUID
 }
 
 type lineOut struct {
@@ -260,6 +275,9 @@ func (s *Service) CreateSaleTx(ctx context.Context, tx pgx.Tx, in SaleInput) (Sa
 	if in.Installments != nil && cust == nil {
 		return out, apperr.Validation("customer_required", "an installment plan needs a customer")
 	}
+	if in.Lines, err = expandModifiers(ctx, tx, in.Lines); err != nil {
+		return out, err
+	}
 
 	// Phase 1: load items, resolve combos, lock every cost pool involved in a stable order.
 	itemIDs := make([]uuid.UUID, 0, len(in.Lines))
@@ -338,6 +356,9 @@ func (s *Service) CreateSaleTx(ctx context.Context, tx pgx.Tx, in SaleInput) (Sa
 	// Phase 2: post each line.
 	lines := make([]lineOut, 0, len(preps))
 	for i, p := range preps {
+		if p.in.parentIdx > 0 {
+			p.parentLineID = lines[p.in.parentIdx-1].res.ID
+		}
 		lo, err := s.postLine(ctx, tx, env, i+1, p)
 		if err != nil {
 			return out, err
@@ -761,6 +782,13 @@ func (s *Service) postLine(ctx context.Context, tx pgx.Tx, env saleEnv, lineNo i
 			return lo, err
 		}
 	}
+	// Price-only menu choices (R1) add to the price after the price check: they are not a price change.
+	if !l.IsFree && l.modDelta.IsPositive() {
+		if l.Amount.IsPositive() {
+			return lo, apperr.Validation("bad_amount_line", "line %d: a line with menu choices cannot be sold by amount", lineNo)
+		}
+		price = price.Add(l.modDelta)
+	}
 
 	// Quantity. "Sell by amount" derives it from the amount (ADR-0005).
 	entered := l.Qty
@@ -889,11 +917,11 @@ func (s *Service) postLine(ctx context.Context, tx pgx.Tx, env saleEnv, lineNo i
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO sales.invoice_lines (id, tenant_id, company_id, invoice_id, doc_date, line_no, item_id, lot_id, entered_qty, entered_uom_id, uom_factor,
 			qty, qty2, price_uom_id, price_basis, priced_qty, unit_price, discount, line_total, unit_cost, cost_total, profit, is_free, below_cost,
-			from_state, delivery_line_id, serial_id)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27)`,
+			from_state, delivery_line_id, serial_id, parent_line_id, modifier_option_id, note)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30)`,
 		lineID, env.tenantID, env.companyID, env.invoiceID, env.date, lineNo, item.ID, nullUUID(lotID), entered, uomID, dec.Cost(conv.Factor),
 		conv.Qty, qty2, nullUUID(priceUomID), basis, pricedQty, dec.Cost(price), discount, lineTotal, unitCost, cost, lineTotal.Sub(cost),
-		l.IsFree, below, fromState, nullUUID(l.deliveryLineID), nullUUID(serialID)); err != nil {
+		l.IsFree, below, fromState, nullUUID(l.deliveryLineID), nullUUID(serialID), nullUUID(p.parentLineID), nullUUID(l.modOptionID), nullStr(l.Note)); err != nil {
 		return lo, err
 	}
 	for _, c := range compRows {
@@ -915,7 +943,8 @@ func (s *Service) postLine(ctx context.Context, tx pgx.Tx, env saleEnv, lineNo i
 
 	lo.gross, lo.discount = gross, discount
 	lo.res = SaleLineResult{ID: lineID, ItemID: item.ID, LotID: lotID, Qty: conv.Qty, Qty2: qty2, UnitPrice: price,
-		LineTotal: lineTotal, UnitCost: unitCost, CostTotal: cost, Profit: lineTotal.Sub(cost), BelowCost: below}
+		LineTotal: lineTotal, UnitCost: unitCost, CostTotal: cost, Profit: lineTotal.Sub(cost), BelowCost: below,
+		ParentLineID: p.parentLineID, Note: l.Note}
 	return lo, nil
 }
 
@@ -1116,6 +1145,9 @@ type InvoiceLine struct {
 	ReturnedQty    dec.Decimal `json:"returned_qty"`
 	ReturnedAmount dec.Decimal `json:"returned_amount"`
 	ReturnedCost   dec.Decimal `json:"returned_cost"`
+	// ParentLineID: the line this menu choice was made on; Note: choices and instruction (R1).
+	ParentLineID uuid.UUID `json:"parent_line_id"`
+	Note         string    `json:"note,omitempty"`
 }
 
 // Invoice is a stored sale with its lines.
@@ -1181,7 +1213,8 @@ func getInvoiceTx(ctx context.Context, tx pgx.Tx, invoiceID uuid.UUID) (Invoice,
 		SELECT l.id, l.line_no, l.item_id, i.name, coalesce(l.lot_id, `+zeroUUID+`), coalesce(lt.lot_no, ''), l.entered_qty, l.entered_uom_id,
 			coalesce(eu.code, ''), l.qty, coalesce(bu.code, ''), l.qty2, l.price_basis,
 			l.priced_qty, l.unit_price, l.discount, l.line_total, coalesce(l.tax_group_id, `+zeroUUID+`), l.tax_amount, l.unit_cost, l.cost_total,
-			l.profit, l.is_free, l.below_cost, l.returned_qty, l.returned_amount, l.returned_cost
+			l.profit, l.is_free, l.below_cost, l.returned_qty, l.returned_amount, l.returned_cost,
+			coalesce(l.parent_line_id, `+zeroUUID+`), coalesce(l.note, '')
 		FROM sales.invoice_lines l JOIN inventory.items i ON i.id = l.item_id
 		LEFT JOIN inventory.lots lt ON lt.id = l.lot_id
 		LEFT JOIN inventory.uoms eu ON eu.id = l.entered_uom_id
@@ -1196,7 +1229,7 @@ func getInvoiceTx(ctx context.Context, tx pgx.Tx, invoiceID uuid.UUID) (Invoice,
 		var l InvoiceLine
 		if err := rows.Scan(&l.ID, &l.LineNo, &l.ItemID, &l.ItemName, &l.LotID, &l.LotNo, &l.EnteredQty, &l.EnteredUomID, &l.UomCode, &l.Qty, &l.BaseUomCode, &l.Qty2, &l.PriceBasis,
 			&l.PricedQty, &l.UnitPrice, &l.Discount, &l.LineTotal, &l.TaxGroupID, &l.TaxAmount, &l.UnitCost, &l.CostTotal,
-			&l.Profit, &l.IsFree, &l.BelowCost, &l.ReturnedQty, &l.ReturnedAmount, &l.ReturnedCost); err != nil {
+			&l.Profit, &l.IsFree, &l.BelowCost, &l.ReturnedQty, &l.ReturnedAmount, &l.ReturnedCost, &l.ParentLineID, &l.Note); err != nil {
 			return inv, err
 		}
 		taxed = taxed || l.TaxGroupID != uuid.Nil

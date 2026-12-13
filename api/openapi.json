@@ -2686,6 +2686,218 @@
         }
       }
     },
+    "/api/v1/inventory/modifier-groups": {
+      "get": {
+        "tags": [
+          "inventory"
+        ],
+        "summary": "List menu choice groups (sizes, toppings, add-ons)",
+        "operationId": "getInventoryModifierGroups",
+        "description": "Permission: inventory.item.view.",
+        "x-permission": "inventory.item.view",
+        "parameters": [
+          {
+            "name": "all",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/inventory.ModifierGroup"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "inventory"
+        ],
+        "summary": "Create a menu choice group",
+        "operationId": "postInventoryModifierGroups",
+        "description": "Permission: pos.menu.manage.",
+        "x-permission": "pos.menu.manage",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/inventory.GroupInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inventory.ModifierGroup"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/inventory/modifier-groups/{id}": {
+      "put": {
+        "tags": [
+          "inventory"
+        ],
+        "summary": "Change a menu choice group (options left out are switched off)",
+        "operationId": "putInventoryModifierGroupsById",
+        "description": "Permission: pos.menu.manage.",
+        "x-permission": "pos.menu.manage",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/inventory.GroupInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inventory.ModifierGroup"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/inventory/modifier-groups/{id}/items": {
+      "put": {
+        "tags": [
+          "inventory"
+        ],
+        "summary": "Set the items a choice group applies to",
+        "operationId": "putInventoryModifierGroupsByIdItems",
+        "description": "Permission: pos.menu.manage.",
+        "x-permission": "pos.menu.manage",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/inventory.ModifierItemsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inventory.ModifierItemsRequest"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/inventory/menu": {
+      "get": {
+        "tags": [
+          "inventory"
+        ],
+        "summary": "Menu choices for the till: active groups and which items use them",
+        "operationId": "getInventoryMenu",
+        "description": "Permission: inventory.item.view.",
+        "x-permission": "inventory.item.view",
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inventory.Menu"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/api/v1/inventory/serials": {
       "get": {
         "tags": [
@@ -34519,6 +34731,32 @@
           }
         }
       },
+      "inventory.GroupInput": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "min_choices": {
+            "type": "integer"
+          },
+          "max_choices": {
+            "type": "integer"
+          },
+          "is_active": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/inventory.OptionInput"
+            }
+          }
+        }
+      },
       "inventory.ImportError": {
         "type": "object",
         "properties": {
@@ -35148,6 +35386,130 @@
           },
           "reason": {
             "type": "string"
+          }
+        }
+      },
+      "inventory.Menu": {
+        "type": "object",
+        "properties": {
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/inventory.ModifierGroup"
+            }
+          },
+          "items": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "$ref": "#/components/schemas/UUID"
+              }
+            }
+          }
+        }
+      },
+      "inventory.ModifierGroup": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "name": {
+            "type": "string"
+          },
+          "min_choices": {
+            "type": "integer"
+          },
+          "max_choices": {
+            "type": "integer"
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "options": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/inventory.ModifierOption"
+            }
+          },
+          "item_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          },
+          "item_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "inventory.ModifierItemsRequest": {
+        "type": "object",
+        "properties": {
+          "item_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        }
+      },
+      "inventory.ModifierOption": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sort": {
+            "type": "integer"
+          },
+          "price": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "item_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "item_name": {
+            "type": "string"
+          },
+          "qty": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "is_active": {
+            "type": "boolean"
+          }
+        }
+      },
+      "inventory.OptionInput": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "name": {
+            "type": "string"
+          },
+          "price": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "item_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "qty": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "is_active": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         }
       },
@@ -46841,6 +47203,12 @@
           },
           "returned_cost": {
             "$ref": "#/components/schemas/Decimal"
+          },
+          "parent_line_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "note": {
+            "type": "string"
           }
         }
       },
@@ -48238,6 +48606,15 @@
                 "type": "null"
               }
             ]
+          },
+          "modifiers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          },
+          "note": {
+            "type": "string"
           }
         }
       },
@@ -48282,6 +48659,12 @@
           },
           "below_cost": {
             "type": "boolean"
+          },
+          "parent_line_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "note": {
+            "type": "string"
           }
         }
       },

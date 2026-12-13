@@ -111,6 +111,54 @@ func (s *Service) mount(r chi.Router) {
 			StdQty2PerQty: body.StdQty2PerQty, CountMethod: body.CountMethod, AltUoms: body.AltUoms})
 		return http.StatusCreated, d, err
 	}))
+	// ---- menu modifiers (R1, ADR-0038) ----
+	r.Get("/inventory/modifier-groups", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		out, err := s.ListModifierGroups(r.Context(), r.URL.Query().Get("all") == "true")
+		return http.StatusOK, map[string]any{"items": out}, err
+	}))
+	r.Post("/inventory/modifier-groups", h("pos.menu.manage", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		var in GroupInput
+		if err := httpx.Decode(w, r, &in); err != nil {
+			return 0, nil, err
+		}
+		out, err := s.SaveModifierGroup(r.Context(), uuid.Nil, in)
+		return http.StatusCreated, out, err
+	}))
+	r.Put("/inventory/modifier-groups/{id}", h("pos.menu.manage", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		gid, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		var in GroupInput
+		if err := httpx.Decode(w, r, &in); err != nil {
+			return 0, nil, err
+		}
+		out, err := s.SaveModifierGroup(r.Context(), gid, in)
+		return http.StatusOK, out, err
+	}))
+	r.Put("/inventory/modifier-groups/{id}/items", h("pos.menu.manage", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		gid, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		var in struct {
+			ItemIDs []uuid.UUID `json:"item_ids"`
+		}
+		if err := httpx.Decode(w, r, &in); err != nil {
+			return 0, nil, err
+		}
+		if in.ItemIDs == nil {
+			in.ItemIDs = []uuid.UUID{}
+		}
+		if err := s.SetModifierItems(r.Context(), gid, in.ItemIDs); err != nil {
+			return 0, nil, err
+		}
+		return http.StatusOK, map[string]any{"id": gid, "item_ids": in.ItemIDs}, nil
+	}))
+	r.Get("/inventory/menu", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		out, err := s.GetMenu(r.Context())
+		return http.StatusOK, out, err
+	}))
 	// Serial numbers / IMEI lookup (warranty claims, "where is this unit").
 	r.Get("/inventory/serials", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
 		itemID, err := httpx.QueryUUID(r, "item_id")
