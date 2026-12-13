@@ -54,7 +54,7 @@ func init() {
 	// Industry template sections (docs/03 §5.1), applied after the seeders. The chart comes first so
 	// reason codes can rely on its account roles.
 	core.RegisterTemplateSection("chart_of_accounts", acct.ApplyChartTemplate)
-	core.RegisterTemplateSection("uoms", inventory.ApplyUomTemplate)
+	core.RegisterAdditiveTemplateSection("uoms", inventory.ApplyUomTemplate)
 	core.RegisterTemplateSection("categories", inventory.ApplyCategoryTemplate)
-	core.RegisterTemplateSection("reason_codes", inventory.ApplyReasonCodeTemplate)
+	core.RegisterAdditiveTemplateSection("reason_codes", inventory.ApplyReasonCodeTemplate)
 }

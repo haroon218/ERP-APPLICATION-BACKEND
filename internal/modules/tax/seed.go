@@ -37,8 +37,9 @@ func SeedCompany(ctx context.Context, tx pgx.Tx, tenantID, companyID uuid.UUID) 
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO acct.account_roles (id, tenant_id, company_id, role, account_id) VALUES ($1, $2, $3, $4, $5)
-			ON CONFLICT DO NOTHING`, ids.New(), tenantID, companyID, a.role, accountID); err != nil {
+			INSERT INTO acct.account_roles (id, tenant_id, company_id, role, account_id)
+			SELECT $1, $2, $3, $4, $5 WHERE EXISTS (SELECT 1 FROM acct.accounts WHERE id = $5 AND type = $6)
+			ON CONFLICT DO NOTHING`, ids.New(), tenantID, companyID, a.role, accountID, a.typ); err != nil {
 			return err
 		}
 	}

@@ -136,7 +136,9 @@ var defaultChart = []seedAccount{
 }
 
 // SeedCompany creates the default chart of accounts and role mapping for a new company.
-// It is idempotent.
+// It is idempotent and also runs on existing companies at start (ADR-0033): a missing account is
+// added; an existing one keeps its name, and a role is mapped to it only when it is unmapped and the
+// account has the expected type.
 func SeedCompany(ctx context.Context, tx pgx.Tx, tenantID, companyID uuid.UUID) error {
 	for _, a := range defaultChart {
 		var accountID uuid.UUID
@@ -154,9 +156,9 @@ func SeedCompany(ctx context.Context, tx pgx.Tx, tenantID, companyID uuid.UUID) 
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO acct.account_roles (id, tenant_id, company_id, role, account_id)
-			VALUES ($1, $2, $3, $4, $5)
+			SELECT $1, $2, $3, $4, $5 WHERE EXISTS (SELECT 1 FROM acct.accounts WHERE id = $5 AND type = $6)
 			ON CONFLICT DO NOTHING`,
-			ids.New(), tenantID, companyID, a.role, accountID); err != nil {
+			ids.New(), tenantID, companyID, a.role, accountID, a.typ); err != nil {
 			return err
 		}
 	}

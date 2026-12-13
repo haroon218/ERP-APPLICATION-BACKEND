@@ -150,6 +150,14 @@ and the operator `ERP_ADMIN_EMAIL`.
   environment. After the first deploy you may delete `ERP_ADMIN_PASSWORD` from Render; if you do, also
   delete `ERP_ADMIN_EMAIL`, because the two must be set together.
 
+## Reference data patch on every start (ADR-0033)
+
+After start-up, in the background, the API adds whatever reference data is missing to every company of
+every account: default units, reason codes, accounts and account roles, built-in roles, the units and
+reason codes of the company's industry template, and the fiscal year that contains today. It only adds:
+names, settings and role permissions you changed are kept, and nothing is deleted. The log shows
+`reference data patched` with the number of companies. To turn it off, set `ERP_PATCH_DATA=false`.
+
 ## Limits of the free plans
 
 - **The API sleeps.** Render stops a free service after 15 minutes without traffic, and the next request

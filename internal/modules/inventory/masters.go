@@ -103,7 +103,7 @@ func SeedCompany(ctx context.Context, tx pgx.Tx, tenantID, companyID uuid.UUID) 
 	_, err := tx.Exec(ctx, `
 		INSERT INTO inventory.item_categories (id, tenant_id, company_id, code, name, path)
 		SELECT $1, $2, $3, 'GENERAL', 'General', '/GENERAL/'
-		WHERE NOT EXISTS (SELECT 1 FROM inventory.item_categories WHERE company_id = $3 AND code = 'GENERAL' AND deleted_at IS NULL)`,
+		WHERE NOT EXISTS (SELECT 1 FROM inventory.item_categories WHERE company_id = $3 AND code = 'GENERAL')`,
 		ids.New(), tenantID, companyID)
 	return err
 }
@@ -113,6 +113,37 @@ type Settings struct {
 	Valuation     string // wavg (default), fifo, fefo
 	NegativeStock string // block (default), warn, allow
 	UnpackLabor   string // loss (default) or spread
+	// From the industry template's item_defaults (docs/22 §4), as item feature names: features a new
+	// stock item starts with, and features every stock item must keep (pharmacy: lot and expiry).
+	ItemFeatures      []string
+	MandatoryFeatures []string
+}
+
+// templateFeatures maps the item feature keys of the industry templates (core.ItemFeatureKeys) to the
+// item features a new item can start with. The others need data first (variants, dual unit, recipe)
+// or are not item features here (scale barcode, warranty, landed cost) and are not preset.
+var templateFeatures = map[string]string{
+	"multi_uom": FeatureMultiUnit, "lot": FeatureLot, "expiry": FeatureExpiry, "serial": FeatureSerial, "bins": FeatureBins,
+}
+
+func itemFeatureNames(keys []string) []string {
+	out := make([]string, 0, len(keys))
+	for _, k := range keys {
+		if f, ok := templateFeatures[k]; ok {
+			out = append(out, f)
+		}
+	}
+	return out
+}
+
+// Mandatory reports whether every stock item of the company must have the feature.
+func (s Settings) Mandatory(feature string) bool {
+	for _, f := range s.MandatoryFeatures {
+		if f == feature || (feature == FeatureLot && f == FeatureExpiry) {
+			return true // expiry lives on lots, so mandatory expiry makes lots mandatory too
+		}
+	}
+	return false
 }
 
 // LoadSettings reads the inventory settings of a company.
@@ -128,9 +159,14 @@ func LoadSettings(ctx context.Context, tx pgx.Tx, companyID uuid.UUID) (Settings
 		Valuation     string `json:"valuation_method"`
 		NegativeStock string `json:"negative_stock"`
 		UnpackLabor   string `json:"unpack_labor"`
+		ItemDefaults  struct {
+			Features  []string `json:"features"`
+			Mandatory []string `json:"mandatory"`
+		} `json:"item_defaults"`
 	}
 	_ = json.Unmarshal(raw, &m)
-	s := Settings{Valuation: m.Valuation, NegativeStock: m.NegativeStock, UnpackLabor: m.UnpackLabor}
+	s := Settings{Valuation: m.Valuation, NegativeStock: m.NegativeStock, UnpackLabor: m.UnpackLabor,
+		ItemFeatures: itemFeatureNames(m.ItemDefaults.Features), MandatoryFeatures: itemFeatureNames(m.ItemDefaults.Mandatory)}
 	if s.Valuation == "" {
 		s.Valuation = "wavg"
 	}
@@ -298,6 +334,20 @@ func CreateItemTx(ctx context.Context, tx pgx.Tx, in ItemInput) (Item, error) {
 			return Item{}, err
 		}
 	}
+	// Industry template defaults (docs/22 §4): a new stock item starts with the template's item
+	// features, and the mandatory ones (pharmacy: lot and expiry) are always on.
+	preset := map[string]bool{}
+	if (Item{ItemType: in.ItemType}).Stocked() {
+		st, err := LoadSettings(ctx, tx, in.CompanyID)
+		if err != nil {
+			return Item{}, err
+		}
+		for _, f := range append(append([]string{}, st.ItemFeatures...), st.MandatoryFeatures...) {
+			preset[f] = true
+		}
+		in.Lots = in.Lots || preset[FeatureLot]
+		in.Expiry = in.Expiry || preset[FeatureExpiry]
+	}
 	features := map[string]bool{}
 	tracking := "none"
 	if in.Lots || in.Expiry || in.CostByLot {
@@ -321,8 +371,15 @@ func CreateItemTx(ctx context.Context, tx pgx.Tx, in ItemInput) (Item, error) {
 		secondary, std, trackMode = &sid, &in.StdQty2PerQty, "dual"
 		features[FeatureDualUnit] = true
 	}
-	if len(in.AltUoms) > 0 {
+	if len(in.AltUoms) > 0 || preset[FeatureMultiUnit] {
 		features[FeatureMultiUnit] = true
+	}
+	if preset[FeatureSerial] && tracking == "none" {
+		tracking = "serial"
+		features[FeatureSerial] = true
+	}
+	if preset[FeatureBins] {
+		features[FeatureBins] = true
 	}
 	if in.ItemType == "kit" || in.ItemType == "combo" {
 		features[FeatureRecipe] = true

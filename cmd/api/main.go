@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/erp/erp/cmd/api/server"
+	"github.com/erp/erp/internal/modules/core"
 	"github.com/erp/erp/internal/platform/auth"
 	"github.com/erp/erp/internal/platform/cache"
 	"github.com/erp/erp/internal/platform/config"
@@ -120,6 +121,25 @@ func run(log *slog.Logger) error {
 		return err
 	}
 
+	// Reference data patch (ADR-0033): adds the units, reason codes, accounts, roles and fiscal year a
+	// newer release brings to every existing company. It runs beside the server, so start-up and health
+	// checks do not wait for it.
+	patchDone := make(chan struct{})
+	go func() {
+		defer close(patchDone)
+		if !cfg.PatchData {
+			return
+		}
+		start := time.Now()
+		res, err := core.PatchReferenceData(ctx, pool, log, core.PatchOptions{Now: start})
+		if err != nil {
+			log.Warn("reference data patch stopped", "err", err)
+			return
+		}
+		log.Info("reference data patched", "accounts", res.Tenants, "companies", res.Companies, "failed", res.Failed,
+			"took", time.Since(start).Round(time.Millisecond).String())
+	}()
+
 	dispatcherDone := make(chan struct{})
 	go func() {
 		defer close(dispatcherDone)
@@ -176,5 +196,6 @@ func run(log *slog.Logger) error {
 	}
 	stop()
 	<-dispatcherDone
+	<-patchDone
 	return err
 }

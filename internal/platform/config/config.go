@@ -70,6 +70,10 @@ type Config struct {
 	AdminCompany  string
 	AdminCurrency string
 	AdminTimezone string
+
+	// PatchData (ERP_PATCH_DATA, default on) adds missing reference data (units, reason codes, accounts,
+	// built-in roles, the current fiscal year) to every existing company on start (ADR-0033).
+	PatchData bool
 }
 
 // SeedAdmin reports whether the first sign-in should be seeded.
@@ -129,6 +133,7 @@ func Load() (Config, error) {
 		AdminCompany:   env("ERP_ADMIN_COMPANY", "My Company"),
 		AdminCurrency:  os.Getenv("ERP_ADMIN_CURRENCY"),
 		AdminTimezone:  os.Getenv("ERP_ADMIN_TIMEZONE"),
+		PatchData:      p.boolean("ERP_PATCH_DATA", true),
 	}
 	if (c.AdminEmail == "") != (c.AdminPassword == "") {
 		errs = append(errs, errors.New("ERP_ADMIN_EMAIL and ERP_ADMIN_PASSWORD must be set together"))

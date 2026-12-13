@@ -472,6 +472,15 @@ func (s *Service) SetFeature(ctx context.Context, itemID uuid.UUID, feature stri
 		}
 		feats := map[string]bool{}
 		_ = json.Unmarshal(cur.Features, &feats)
+		if !on && (Item{ItemType: cur.ItemType}).Stocked() {
+			st, err := LoadSettings(ctx, tx, cur.CompanyID)
+			if err != nil {
+				return err
+			}
+			if st.Mandatory(feature) {
+				return apperr.Conflict("feature_mandatory", "%s is required for every item of this company (set by its industry template)", featureLabel(feature))
+			}
+		}
 		switch feature {
 		case FeatureLot:
 			if err := blockIfStock("lot tracking"); err != nil {
@@ -587,6 +596,23 @@ func (s *Service) SetFeature(ctx context.Context, itemID uuid.UUID, feature stri
 			EventItemUpdated, map[string]any{"item_id": itemID, "feature": feature, "on": on})
 	})
 	return out, err
+}
+
+// featureLabel names a feature in messages.
+func featureLabel(feature string) string {
+	switch feature {
+	case FeatureLot:
+		return "Batch (lot) tracking"
+	case FeatureExpiry:
+		return "Expiry tracking"
+	case FeatureSerial:
+		return "Serial numbers"
+	case FeatureMultiUnit:
+		return "More units"
+	case FeatureBins:
+		return "Bin locations"
+	}
+	return feature
 }
 
 func itoa(n int) string {
