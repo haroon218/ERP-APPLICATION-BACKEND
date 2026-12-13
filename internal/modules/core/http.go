@@ -41,6 +41,12 @@ func (h *HTTP) MountPlatform(r chi.Router) {
 	}
 	r.With(guard).Post("/platform/tenants", h.provision)
 	r.With(guard).Get("/platform/industry-templates", h.listIndustryTemplates)
+	// Operator console (platform_accounts.go): accounts, their companies and modules.
+	r.With(guard).Get("/platform/tenants", h.listTenants)
+	r.With(guard).Get("/platform/tenants/{id}", h.getTenant)
+	r.With(guard).Get("/platform/tenants/{id}/companies", h.listTenantCompanies)
+	r.With(guard).Post("/platform/tenants/{id}/companies", h.addTenantCompany)
+	r.With(guard).Put("/platform/tenants/{id}/companies/{companyId}/modules", h.setCompanyModules)
 }
 
 func (h *HTTP) staticPlatformGuard(next http.Handler) http.Handler {

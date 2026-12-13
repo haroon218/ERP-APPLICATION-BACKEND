@@ -81,6 +81,9 @@ type ProvisionInput struct {
 	OwnerName        string `json:"owner_name"`
 	OwnerEmail       string `json:"owner_email"`
 	OwnerPassword    string `json:"owner_password"`
+	// Modules are the areas the first company may use (keys of ModuleKeys; quick_flows is always
+	// on). Left out: the industry template's modules, or every module without a template.
+	Modules []string `json:"modules"`
 }
 
 // ProvisionResult identifies what was created.
@@ -138,6 +141,9 @@ func (in *ProvisionInput) normalise() error {
 	if in.OwnerName == "" {
 		fields["owner_name"] = "required"
 	}
+	if k, bad := unknownModule(in.Modules); bad {
+		fields["modules"] = "unknown module " + k
+	}
 	if len(fields) > 0 {
 		e := apperr.Validation("invalid_input", "Some fields are not valid.")
 		e.Fields = fields
@@ -164,6 +170,11 @@ func Provision(ctx context.Context, pool *pgxpool.Pool, in ProvisionInput) (Prov
 		return ProvisionResult{}, err
 	}
 	hash, err := auth.HashPassword(in.OwnerPassword)
+	if err != nil {
+		return ProvisionResult{}, err
+	}
+	// Chosen modules go in as company settings, which win over the industry template's.
+	settings, err := moduleSettings(in.Modules)
 	if err != nil {
 		return ProvisionResult{}, err
 	}
@@ -208,7 +219,7 @@ func Provision(ctx context.Context, pool *pgxpool.Pool, in ProvisionInput) (Prov
 		}
 		c, err := createCompanyTx(ctx, tx, CompanyInput{
 			Code: in.CompanyCode, Name: in.CompanyName, BaseCurrency: in.BaseCurrency, Country: in.Country,
-			Timezone: in.Timezone, IndustryTemplate: in.IndustryTemplate, FiscalYearStartMonth: 1,
+			Timezone: in.Timezone, IndustryTemplate: in.IndustryTemplate, FiscalYearStartMonth: 1, Settings: settings,
 		})
 		if err != nil {
 			return err
