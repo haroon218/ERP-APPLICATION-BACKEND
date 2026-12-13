@@ -489,6 +489,17 @@ func TestLookup(t *testing.T) {
 	if byCode.ItemID != sh.shampoo.ID || byCode.Barcode != "" {
 		t.Errorf("by code %+v", byCode)
 	}
+	if byCode.TrackMode != "qty_only" || byCode.SecondaryUom != "" {
+		t.Errorf("plain item: track mode %q, second unit %q", byCode.TrackMode, byCode.SecondaryUom)
+	}
+	// A set kept with its weight, priced 3,000 per kg (Scenario 11): the register can sell it by the scale.
+	f.Item(inventory.ItemInput{Code: "MSET", Name: "Mixed Set", Uom: "pcs", SecondaryUom: "g", StdQty2PerQty: d("100"), SalePrice: d("300"),
+		AltUoms: []inventory.AltUom{{UomCode: "kg", Factor: d("10"), SalePrice: d("3000")}}})
+	set := must(sh.s.Lookup(f.Ctx, sh.term.ID, "MSET"))
+	if set.TrackMode != "dual" || set.SecondaryUom != "g" {
+		t.Errorf("dual item: track mode %q, second unit %q", set.TrackMode, set.SecondaryUom)
+	}
+	eq(t, "kg price", set.KgPrice, "3000")
 	_, err := sh.s.Lookup(f.Ctx, sh.term.ID, "0000000000000")
 	wantCode(t, err, "not_found")
 	_, err = sh.s.Lookup(f.Ctx, ids.New(), "SH200")

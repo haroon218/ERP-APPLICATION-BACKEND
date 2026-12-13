@@ -25304,6 +25304,12 @@ components:
           anyOf:
             - "$ref": "#/components/schemas/Decimal"
             - type: "null"
+        track_mode:
+          type: "string"
+        secondary_uom:
+          type: "string"
+        kg_price:
+          "$ref": "#/components/schemas/Decimal"
     pos.LoyaltyAccount:
       type: "object"
       properties:

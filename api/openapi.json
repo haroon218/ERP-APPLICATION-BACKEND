@@ -40607,6 +40607,15 @@
                 "type": "null"
               }
             ]
+          },
+          "track_mode": {
+            "type": "string"
+          },
+          "secondary_uom": {
+            "type": "string"
+          },
+          "kg_price": {
+            "$ref": "#/components/schemas/Decimal"
           }
         }
       },

@@ -47,6 +47,12 @@ type LookupResult struct {
 	// Amount is the price printed on a price-embedded scale label: the register sells the line by
 	// amount (sales.SaleLine.Amount) so the receipt charges exactly what the label says.
 	Amount *dec.Decimal `json:"amount,omitempty"`
+	// TrackMode is dual for an item kept in two measures (sets and their weight); SecondaryUom is its
+	// second unit and KgPrice the sale price of one kg of it (the item's kg unit), so the register can
+	// sell it by the weight on the scale (Scenario 11). KgPrice is 0 when the item has no kg price.
+	TrackMode    string      `json:"track_mode"`
+	SecondaryUom string      `json:"secondary_uom"`
+	KgPrice      dec.Decimal `json:"kg_price"`
 }
 
 // lookupSQL finds one item and returns everything the register shows. The hit is a barcode ($2),
@@ -63,13 +69,16 @@ const lookupSQL = `
 	SELECT i.id, i.code, i.name, i.item_type, i.status, coalesce(hit.barcode, ''), u.id, u.code, coalesce(iu.factor, 1), bu.code,
 		coalesce(iu.sale_price, i.sale_price * coalesce(iu.factor, 1)), i.min_price, t.warehouse_id,
 		coalesce((SELECT sum(sb.qty) FROM inventory.stock_balances sb
-		          WHERE sb.company_id = $1 AND sb.item_id = i.id AND sb.warehouse_id = t.warehouse_id AND sb.state = 'available'), 0)
+		          WHERE sb.company_id = $1 AND sb.item_id = i.id AND sb.warehouse_id = t.warehouse_id AND sb.state = 'available'), 0),
+		i.track_mode, coalesce(su.code, ''),
+		coalesce((SELECT k.sale_price FROM inventory.item_uoms k JOIN inventory.uoms ku ON ku.id = k.uom_id AND ku.code = 'kg' WHERE k.item_id = i.id), 0)
 	FROM hit
 	JOIN inventory.items i ON i.id = hit.item_id
 	JOIN pos.terminals t ON t.id = $3 AND t.company_id = $1
 	JOIN inventory.uoms bu ON bu.id = i.base_uom_id
 	JOIN inventory.uoms u ON u.id = coalesce(hit.uom_id, i.base_uom_id)
-	LEFT JOIN inventory.item_uoms iu ON iu.item_id = i.id AND iu.uom_id = hit.uom_id`
+	LEFT JOIN inventory.item_uoms iu ON iu.item_id = i.id AND iu.uom_id = hit.uom_id
+	LEFT JOIN inventory.uoms su ON su.id = i.secondary_uom_id`
 
 // Lookup finds an item by barcode (or by item code when no barcode matches) and returns its price
 // and available stock in the terminal's warehouse, in one indexed query: item_barcodes is unique on
@@ -161,7 +170,7 @@ func lookupTx(ctx context.Context, tx pgx.Tx, companyID, terminalID uuid.UUID, c
 	var minPrice *dec.Decimal
 	err := tx.QueryRow(ctx, lookupSQL, companyID, code, terminalID, itemID).
 		Scan(&out.ItemID, &out.Code, &out.Name, &out.ItemType, &out.Status, &out.Barcode, &out.UomID, &out.UomCode, &out.Factor,
-			&out.BaseUomCode, &out.Price, &minPrice, &warehouseID, &out.Stock)
+			&out.BaseUomCode, &out.Price, &minPrice, &warehouseID, &out.Stock, &out.TrackMode, &out.SecondaryUom, &out.KgPrice)
 	if err == pgx.ErrNoRows {
 		return out, apperr.NotFound("item with this barcode")
 	}
