@@ -53,7 +53,31 @@ type LookupResult struct {
 	TrackMode    string      `json:"track_mode"`
 	SecondaryUom string      `json:"secondary_uom"`
 	KgPrice      dec.Decimal `json:"kg_price"`
+	// Lots are the batches the register may sell now, first to expire first (the order an automatic
+	// sale takes them): status ok, not past their date, with stock in the terminal's warehouse. At
+	// most five; empty for an item without batches. Expired batches never appear (pharmacy rule).
+	Lots []LookupLot `json:"lots,omitempty"`
 }
+
+// LookupLot is one batch on hand, for the pharmacist to see or pick.
+type LookupLot struct {
+	LotID      uuid.UUID   `json:"lot_id"`
+	LotNo      string      `json:"lot_no"`
+	ExpiryDate *string     `json:"expiry_date"`
+	Qty        dec.Decimal `json:"qty"`
+}
+
+const lookupLotsSQL = `
+	SELECT l.id, l.lot_no, to_char(l.expiry_date, 'YYYY-MM-DD'), sum(sb.qty)
+	FROM inventory.stock_balances sb
+	JOIN inventory.lots l ON l.id = sb.lot_id
+	JOIN core.companies c ON c.id = l.company_id
+	WHERE sb.company_id = $1 AND sb.item_id = $2 AND sb.warehouse_id = $3 AND sb.state = 'available' AND l.status = 'ok'
+	  AND (l.expiry_date IS NULL OR l.expiry_date >= (now() AT TIME ZONE c.timezone)::date)
+	GROUP BY l.id, l.lot_no, l.expiry_date
+	HAVING sum(sb.qty) > 0
+	ORDER BY l.expiry_date NULLS LAST, l.id
+	LIMIT 5`
 
 // lookupSQL finds one item and returns everything the register shows. The hit is a barcode ($2),
 // an item code ($2) or, for a scale label, an item id ($4); $2 is ” in that case.
@@ -70,7 +94,7 @@ const lookupSQL = `
 		coalesce(iu.sale_price, i.sale_price * coalesce(iu.factor, 1)), i.min_price, t.warehouse_id,
 		coalesce((SELECT sum(sb.qty) FROM inventory.stock_balances sb
 		          WHERE sb.company_id = $1 AND sb.item_id = i.id AND sb.warehouse_id = t.warehouse_id AND sb.state = 'available'), 0),
-		i.track_mode, coalesce(su.code, ''),
+		i.track_mode, coalesce(su.code, ''), i.tracking,
 		coalesce((SELECT k.sale_price FROM inventory.item_uoms k JOIN inventory.uoms ku ON ku.id = k.uom_id AND ku.code = 'kg' WHERE k.item_id = i.id), 0)
 	FROM hit
 	JOIN inventory.items i ON i.id = hit.item_id
@@ -168,9 +192,10 @@ func lookupTx(ctx context.Context, tx pgx.Tx, companyID, terminalID uuid.UUID, c
 	var out LookupResult
 	var warehouseID uuid.UUID
 	var minPrice *dec.Decimal
+	var tracking string
 	err := tx.QueryRow(ctx, lookupSQL, companyID, code, terminalID, itemID).
 		Scan(&out.ItemID, &out.Code, &out.Name, &out.ItemType, &out.Status, &out.Barcode, &out.UomID, &out.UomCode, &out.Factor,
-			&out.BaseUomCode, &out.Price, &minPrice, &warehouseID, &out.Stock, &out.TrackMode, &out.SecondaryUom, &out.KgPrice)
+			&out.BaseUomCode, &out.Price, &minPrice, &warehouseID, &out.Stock, &out.TrackMode, &out.SecondaryUom, &tracking, &out.KgPrice)
 	if err == pgx.ErrNoRows {
 		return out, apperr.NotFound("item with this barcode")
 	}
@@ -181,6 +206,18 @@ func lookupTx(ctx context.Context, tx pgx.Tx, companyID, terminalID uuid.UUID, c
 		out.MinPrice = *minPrice
 	}
 	out.Price = dec.Cost(out.Price)
+	if tracking == "lot" {
+		rows, err := tx.Query(ctx, lookupLotsSQL, companyID, out.ItemID, warehouseID)
+		if err != nil {
+			return out, err
+		}
+		if out.Lots, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (LookupLot, error) {
+			var l LookupLot
+			return l, r.Scan(&l.LotID, &l.LotNo, &l.ExpiryDate, &l.Qty)
+		}); err != nil {
+			return out, err
+		}
+	}
 	if out.ItemType == "combo" {
 		if out.Stock, err = mfg.ComboAvailable(ctx, tx, companyID, out.ItemID, warehouseID); err != nil {
 			return out, err

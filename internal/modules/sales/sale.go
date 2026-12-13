@@ -949,11 +949,31 @@ func checkPricePermissions(ctx context.Context, tx pgx.Tx, item inventory.Item, 
 // actual2, when given, replaces the expected second quantity and is spread over the lots.
 func (s *Service) buildMoves(ctx context.Context, tx pgx.Tx, env saleEnv, item inventory.Item, lotID uuid.UUID, state string, conv inventory.Conv, actual2 *dec.Decimal, lineID uuid.UUID) ([]inventory.Move, dec.Decimal, error) {
 	var allocs []inventory.LotAlloc
+	// Goods on the shelf never leave from a batch past its date, even before the nightly job marks
+	// it expired (pharmacy rule); goods already with a customer (on approval) may still be settled.
+	pick := inventory.LotPick{}
+	if state == "" || state == inventory.StateAvailable {
+		pick.AsOf = env.date
+	}
 	if lotID != uuid.Nil {
+		if !pick.AsOf.IsZero() {
+			var lotNo, status string
+			var expired bool
+			if err := tx.QueryRow(ctx, `SELECT lot_no, status, coalesce(expiry_date < $2::date, false) FROM inventory.lots WHERE id = $1`,
+				lotID, env.date.Format("2006-01-02")).Scan(&lotNo, &status, &expired); err != nil {
+				return nil, dec.Zero, err
+			}
+			if expired || status == inventory.LotExpired {
+				return nil, dec.Zero, apperr.Conflict("lot_expired", "batch %s of %s is past its expiry date: it cannot be sold", lotNo, item.Name)
+			}
+			if status != inventory.LotOK {
+				return nil, dec.Zero, apperr.Conflict("lot_not_available", "batch %s of %s is %s: it cannot be sold", lotNo, item.Name, status)
+			}
+		}
 		allocs = []inventory.LotAlloc{{LotID: lotID, Qty: conv.Qty}}
 	} else {
 		var err error
-		if allocs, err = inventory.AllocateLots(ctx, tx, env.companyID, item, env.warehouseID, state, conv.Qty); err != nil {
+		if allocs, err = inventory.AllocateLotsWith(ctx, tx, env.companyID, item, env.warehouseID, state, conv.Qty, pick); err != nil {
 			return nil, dec.Zero, err
 		}
 	}

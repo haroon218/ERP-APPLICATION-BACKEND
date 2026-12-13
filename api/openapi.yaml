@@ -25267,6 +25267,19 @@ components:
         label:
           type: "string"
         cart: {}
+    pos.LookupLot:
+      type: "object"
+      properties:
+        lot_id:
+          "$ref": "#/components/schemas/UUID"
+        lot_no:
+          type: "string"
+        expiry_date:
+          type:
+            - "string"
+            - "null"
+        qty:
+          "$ref": "#/components/schemas/Decimal"
     pos.LookupResult:
       type: "object"
       properties:
@@ -25310,6 +25323,10 @@ components:
           type: "string"
         kg_price:
           "$ref": "#/components/schemas/Decimal"
+        lots:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/pos.LookupLot"
     pos.LoyaltyAccount:
       type: "object"
       properties:

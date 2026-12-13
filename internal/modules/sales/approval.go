@@ -151,7 +151,7 @@ func (s *Service) IssueApproval(ctx context.Context, in ApprovalInput) (Approval
 			basePrice := dec.Cost(dec.Div(price.Mul(l.Qty), conv.Qty)) // per base unit
 			allocs := []inventory.LotAlloc{{LotID: l.LotID, Qty: conv.Qty}}
 			if l.LotID == uuid.Nil {
-				if allocs, err = inventory.AllocateLots(ctx, tx, in.CompanyID, it, in.WarehouseID, inventory.StateAvailable, conv.Qty); err != nil {
+				if allocs, err = inventory.AllocateLotsWith(ctx, tx, in.CompanyID, it, in.WarehouseID, inventory.StateAvailable, conv.Qty, inventory.LotPick{AsOf: date}); err != nil {
 					return err
 				}
 			}

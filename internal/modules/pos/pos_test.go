@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -504,6 +505,47 @@ func TestLookup(t *testing.T) {
 	wantCode(t, err, "not_found")
 	_, err = sh.s.Lookup(f.Ctx, ids.New(), "SH200")
 	wantCode(t, err, "not_found")
+}
+
+// A pharmacy item shows the batches the register may sell, first to expire first, never an expired one;
+// a sale without a batch takes the first to expire, a sale may name another.
+func TestLookupBatches(t *testing.T) {
+	sh := newShop(t)
+	f := sh.f
+	med := f.Item(inventory.ItemInput{Code: "PANA", Name: "Panadol", Uom: "pcs", Lots: true, Expiry: true, SalePrice: d("5")})
+	later, soon, old := f.Lot(med.ID, "B-LATE", dec.Zero), f.Lot(med.ID, "B-SOON", dec.Zero), f.Lot(med.ID, "B-OLD", dec.Zero)
+	f.Tx(func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `UPDATE inventory.lots SET expiry_date = CASE id WHEN $1 THEN current_date + 400 WHEN $2 THEN current_date + 40 ELSE current_date - 1 END
+			WHERE id = ANY($3)`, later, soon, []uuid.UUID{later, soon, old})
+		return err
+	})
+	for _, lot := range []uuid.UUID{later, soon, old} {
+		f.Stock(med.ID, lot, d("10"), dec.Zero, d("30"))
+	}
+	r := must(sh.s.Lookup(f.Ctx, sh.term.ID, "PANA"))
+	if len(r.Lots) != 2 || r.Lots[0].LotNo != "B-SOON" || r.Lots[1].LotNo != "B-LATE" {
+		t.Fatalf("batches %+v, want B-SOON then B-LATE (B-OLD is expired)", r.Lots)
+	}
+	eq(t, "B-SOON on hand", r.Lots[0].Qty, "10")
+	if r.Lots[0].ExpiryDate == nil {
+		t.Error("B-SOON has no expiry date")
+	}
+	// The till sells today, the day the batch dates above are counted from.
+	shift := must(sh.s.OpenShift(f.Ctx, pos.OpenShiftInput{TerminalID: sh.term.ID, OpeningFloat: d("0"), Date: time.Now()}))
+	res := must(sh.s.Sell(f.Ctx, pos.SaleInput{ShiftID: shift.ID, Lines: []sales.SaleLine{{ItemID: med.ID, Qty: d("2")}}, Tenders: []sales.Tender{{Method: "cash"}}}))
+	if res.Lines[0].LotID != soon {
+		t.Errorf("automatic batch %s, want B-SOON", res.Lines[0].LotID)
+	}
+	res = must(sh.s.Sell(f.Ctx, pos.SaleInput{ShiftID: shift.ID, Lines: []sales.SaleLine{{ItemID: med.ID, LotID: later, Qty: d("1")}}, Tenders: []sales.Tender{{Method: "cash"}}}))
+	if res.Lines[0].LotID != later {
+		t.Errorf("chosen batch %s, want B-LATE", res.Lines[0].LotID)
+	}
+	// B-OLD is past its date (the nightly job has not marked it yet): it cannot be sold, chosen or not.
+	_, err := sh.s.Sell(f.Ctx, pos.SaleInput{ShiftID: shift.ID, Lines: []sales.SaleLine{{ItemID: med.ID, LotID: old, Qty: d("1")}}, Tenders: []sales.Tender{{Method: "cash"}}})
+	wantCode(t, err, "lot_expired")
+	_, err = sh.s.Sell(f.Ctx, pos.SaleInput{ShiftID: shift.ID, Lines: []sales.SaleLine{{ItemID: med.ID, Qty: d("18")}}, Tenders: []sales.Tender{{Method: "cash"}}})
+	wantCode(t, err, "insufficient_stock") // 8 + 9 good units left; the 10 expired ones do not count
+	f.AssertInvariants()
 }
 
 // A line discount above the terminal's limit needs pos.discount.override.
