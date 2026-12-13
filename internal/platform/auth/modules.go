@@ -26,6 +26,7 @@ const (
 	ModulePurchaseAdvanced = "purchase_advanced"
 	ModuleSalesAdvanced    = "sales_advanced"
 	ModulePOS              = "pos"
+	ModuleRestaurant       = "restaurant"
 	ModuleWMS              = "wms"
 	ModuleAssembly         = "assembly"
 	ModuleManufacturing    = "manufacturing"
@@ -123,7 +124,8 @@ var permissionAreas = map[string]area{
 	"sales.reminder.":             of(ModuleCredit),
 	"sales.bad_debt.":             of(ModuleCredit),
 
-	"pos.": of(ModulePOS),
+	"pos.":       of(ModulePOS),
+	"pos.table.": of(ModuleRestaurant), // dining tables (ADR-0035)
 
 	"mfg.assembly.":    of(ModuleAssembly), // assembly, break bulk, mix, repack, disassembly, lot trace
 	"mfg.bom.":         of(ModuleAssembly, ModuleManufacturing),

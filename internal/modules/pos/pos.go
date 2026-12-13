@@ -161,8 +161,10 @@ type TerminalInput struct {
 	Printer            json.RawMessage `json:"printer"`
 	MaxLineDiscountPct *dec.Decimal    `json:"max_line_discount_pct"`
 	VarianceThreshold  dec.Decimal     `json:"variance_threshold"`
-	IsActive           *bool           `json:"is_active"`
-	Version            int             `json:"version"`
+	// ServiceChargePct is added to the bill of a table order (restaurant); 0 adds none.
+	ServiceChargePct dec.Decimal `json:"service_charge_pct"`
+	IsActive         *bool       `json:"is_active"`
+	Version          int         `json:"version"`
 }
 
 // Terminal is a register.
@@ -176,19 +178,20 @@ type Terminal struct {
 	Printer            json.RawMessage `json:"printer"`
 	MaxLineDiscountPct *dec.Decimal    `json:"max_line_discount_pct"`
 	VarianceThreshold  dec.Decimal     `json:"variance_threshold"`
+	ServiceChargePct   dec.Decimal     `json:"service_charge_pct"`
 	IsActive           bool            `json:"is_active"`
 	OpenShiftID        *uuid.UUID      `json:"open_shift_id"`
 	Version            int             `json:"version"`
 }
 
 const terminalCols = `t.id, t.company_id, t.branch_id, t.warehouse_id, t.code, t.name, t.printer, t.max_line_discount_pct,
-	t.variance_threshold, t.is_active, (SELECT s.id FROM pos.shifts s WHERE s.terminal_id = t.id AND s.status = 'open'), t.version`
+	t.variance_threshold, t.service_charge_pct, t.is_active, (SELECT s.id FROM pos.shifts s WHERE s.terminal_id = t.id AND s.status = 'open'), t.version`
 
 func scanTerminal(row pgx.Row) (Terminal, error) {
 	var t Terminal
 	var printer []byte
 	err := row.Scan(&t.ID, &t.CompanyID, &t.BranchID, &t.WarehouseID, &t.Code, &t.Name, &printer, &t.MaxLineDiscountPct,
-		&t.VarianceThreshold, &t.IsActive, &t.OpenShiftID, &t.Version)
+		&t.VarianceThreshold, &t.ServiceChargePct, &t.IsActive, &t.OpenShiftID, &t.Version)
 	t.Printer = printer
 	return t, err
 }
@@ -217,6 +220,9 @@ func (in *TerminalInput) validate() error {
 	}
 	if in.VarianceThreshold.IsNegative() {
 		fields["variance_threshold"] = "cannot be negative"
+	}
+	if in.ServiceChargePct.IsNegative() || in.ServiceChargePct.GreaterThan(dec.I(100)) {
+		fields["service_charge_pct"] = "must be between 0 and 100"
 	}
 	if len(in.Printer) == 0 || string(in.Printer) == "null" {
 		in.Printer = json.RawMessage(`{}`)
@@ -277,10 +283,10 @@ func (s *Service) CreateTerminal(ctx context.Context, in TerminalInput) (Termina
 		}
 		termID := ids.New()
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO pos.terminals (id, tenant_id, company_id, branch_id, warehouse_id, code, name, printer, max_line_discount_pct, variance_threshold, is_active, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+			INSERT INTO pos.terminals (id, tenant_id, company_id, branch_id, warehouse_id, code, name, printer, max_line_discount_pct, variance_threshold, is_active, created_by, service_charge_pct)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
 			termID, id.TenantID, id.CompanyID, branch, in.WarehouseID, in.Code, in.Name, []byte(in.Printer), in.MaxLineDiscountPct,
-			dec.Money(in.VarianceThreshold), active, nullUUID(id.UserID)); err != nil {
+			dec.Money(in.VarianceThreshold), active, nullUUID(id.UserID), in.ServiceChargePct); err != nil {
 			return codeTaken(err)
 		}
 		if out, err = getTerminalTx(ctx, tx, id.CompanyID, termID); err != nil {
@@ -319,10 +325,10 @@ func (s *Service) UpdateTerminal(ctx context.Context, terminalID uuid.UUID, in T
 		}
 		tag, err := tx.Exec(ctx, `
 			UPDATE pos.terminals SET code = $3, name = $4, branch_id = $5, warehouse_id = $6, printer = $7, max_line_discount_pct = $8,
-				variance_threshold = $9, is_active = $10, updated_at = now(), version = version + 1
+				variance_threshold = $9, is_active = $10, service_charge_pct = $12, updated_at = now(), version = version + 1
 			WHERE id = $1 AND company_id = $2 AND version = $11`,
 			terminalID, id.CompanyID, in.Code, in.Name, branch, in.WarehouseID, []byte(in.Printer), in.MaxLineDiscountPct,
-			dec.Money(in.VarianceThreshold), active, in.Version)
+			dec.Money(in.VarianceThreshold), active, in.Version, in.ServiceChargePct)
 		if err != nil {
 			return codeTaken(err)
 		}

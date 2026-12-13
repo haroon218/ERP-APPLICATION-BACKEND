@@ -840,6 +840,11 @@ func (s *Service) Hold(ctx context.Context, in HoldInput) (HeldCart, error) {
 		if n == 0 {
 			return apperr.NotFound("terminal")
 		}
+		if in.TableID != uuid.Nil {
+			if err := checkTableFree(ctx, tx, id.CompanyID, in.TableID); err != nil {
+				return err
+			}
+		}
 		cartID := ids.New()
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO pos.held_carts (id, tenant_id, company_id, terminal_id, shift_id, table_id, label, customer_id, cart, created_by)

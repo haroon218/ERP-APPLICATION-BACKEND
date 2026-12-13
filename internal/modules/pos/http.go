@@ -276,6 +276,20 @@ func (s *Service) Routes() chi.Router {
 	}))
 
 	// Held carts.
+	r.With(auth.RequireAny(PermSaleCreate, PermShiftOpen, PermShiftClose, PermShiftView, PermRegisterManage, PermTableManage)).Get("/tables", get(func(r *http.Request) (any, error) {
+		items, err := s.ListTables(r.Context(), r.URL.Query().Get("all") == "true")
+		return httpx.Page[Table]{Items: items}, err
+	}))
+	r.With(auth.Require(PermTableManage)).Post("/tables", post(http.StatusCreated, func(r *http.Request, in TableInput) (any, error) {
+		return s.SaveTable(r.Context(), uuid.Nil, in)
+	}))
+	r.With(auth.Require(PermTableManage)).Put("/tables/{id}", post(http.StatusOK, func(r *http.Request, in TableInput) (any, error) {
+		tableID, err := uuid.Parse(chi.URLParam(r, "id"))
+		if err != nil {
+			return nil, apperr.NotFound("table")
+		}
+		return s.SaveTable(r.Context(), tableID, in)
+	}))
 	r.With(auth.Require(PermSaleCreate)).Post("/held-carts", post(http.StatusCreated, func(r *http.Request, in HoldInput) (any, error) {
 		return s.Hold(r.Context(), in)
 	}))

@@ -606,6 +606,9 @@ func routeGroups() []group {
 				Status    string    `json:"status"`
 			}{}, st: 200},
 			{m: "POST", p: "/returns", sum: "Return items of a receipt", perm: pos.PermReturnCreate, in: pos.ReturnInput{}, optBody: true, out: pos.ReturnResult{}},
+			{m: "GET", p: "/tables", sum: "Dining tables with their open order", desc: "Restaurant (ADR-0035). all=true includes tables not in use.", perm: "any POS permission or pos.table.manage", q: qs("all:bool"), out: pos.Table{}, wrap: wrapItems},
+			{m: "POST", p: "/tables", sum: "Add a dining table", perm: pos.PermTableManage, in: pos.TableInput{}, out: pos.Table{}},
+			{m: "PUT", p: "/tables/{id}", sum: "Change a dining table", perm: pos.PermTableManage, in: pos.TableInput{}, out: pos.Table{}, st: 200},
 			{m: "POST", p: "/held-carts", sum: "Hold a cart", perm: pos.PermSaleCreate, in: pos.HoldInput{}, optBody: true, out: pos.HeldCart{}},
 			{m: "GET", p: "/held-carts", sum: "Held carts of a terminal", perm: pos.PermSaleCreate, q: qs("terminal_id:uuid!"), out: pos.HeldCart{}, wrap: wrapItems},
 			{m: "POST", p: "/held-carts/{id}/resume", sum: "Resume a held cart", perm: pos.PermSaleCreate, in: struct{}{}, optBody: true, out: pos.HeldCart{}, st: 200},

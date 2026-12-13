@@ -108,6 +108,7 @@ var specialPermissions = []string{
 	"pos.return.no_receipt",
 	"pos.stored_value.manage",
 	"pos.fiscal.manage",
+	"pos.table.manage",
 }
 
 var (

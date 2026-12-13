@@ -6894,6 +6894,94 @@ paths:
                 "$ref": "#/components/schemas/pos.ReturnResult"
         default:
           "$ref": "#/components/responses/Problem"
+  "/api/v1/pos/tables":
+    get:
+      tags:
+        - "pos"
+      summary: "Dining tables with their open order"
+      operationId: "getPosTables"
+      description: "Restaurant (ADR-0035). all=true includes tables not in use.\n\nPermission: any POS permission or pos.table.manage."
+      x-permission: "any POS permission or pos.table.manage"
+      parameters:
+        - name: "all"
+          in: "query"
+          required: false
+          schema:
+            type: "boolean"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                required:
+                  - "items"
+                properties:
+                  items:
+                    type: "array"
+                    items:
+                      "$ref": "#/components/schemas/pos.Table"
+                  next_cursor:
+                    "$ref": "#/components/schemas/Cursor"
+        default:
+          "$ref": "#/components/responses/Problem"
+    post:
+      tags:
+        - "pos"
+      summary: "Add a dining table"
+      operationId: "postPosTables"
+      description: "Permission: pos.table.manage."
+      x-permission: "pos.table.manage"
+      parameters:
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/pos.TableInput"
+      responses:
+        "201":
+          description: "Created."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/pos.Table"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/pos/tables/{id}":
+    put:
+      tags:
+        - "pos"
+      summary: "Change a dining table"
+      operationId: "putPosTablesById"
+      description: "Permission: pos.table.manage."
+      x-permission: "pos.table.manage"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/pos.TableInput"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/pos.Table"
+        default:
+          "$ref": "#/components/responses/Problem"
   "/api/v1/pos/held-carts":
     post:
       tags:
@@ -25839,6 +25927,41 @@ components:
           type: "array"
           items:
             "$ref": "#/components/schemas/pos.SyncItemResult"
+    pos.Table:
+      type: "object"
+      properties:
+        id:
+          "$ref": "#/components/schemas/UUID"
+        code:
+          type: "string"
+        area:
+          type: "string"
+        seats:
+          type: "integer"
+        is_active:
+          type: "boolean"
+        held_cart_id:
+          anyOf:
+            - "$ref": "#/components/schemas/UUID"
+            - type: "null"
+        open_since:
+          type:
+            - "string"
+            - "null"
+          format: "date-time"
+    pos.TableInput:
+      type: "object"
+      properties:
+        code:
+          type: "string"
+        area:
+          type: "string"
+        seats:
+          type: "integer"
+        is_active:
+          type:
+            - "boolean"
+            - "null"
     pos.TenderMethod:
       type: "object"
       properties:
@@ -25883,6 +26006,8 @@ components:
             - type: "null"
         variance_threshold:
           "$ref": "#/components/schemas/Decimal"
+        service_charge_pct:
+          "$ref": "#/components/schemas/Decimal"
         is_active:
           type: "boolean"
         open_shift_id:
@@ -25908,6 +26033,8 @@ components:
             - "$ref": "#/components/schemas/Decimal"
             - type: "null"
         variance_threshold:
+          "$ref": "#/components/schemas/Decimal"
+        service_charge_pct:
           "$ref": "#/components/schemas/Decimal"
         is_active:
           type:
