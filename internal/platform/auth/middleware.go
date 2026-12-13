@@ -92,7 +92,7 @@ func (s *Service) Authenticate(next http.Handler) http.Handler {
 			return
 		}
 		ctx := tenancy.WithIdentity(r.Context(), tenancy.Identity{
-			TenantID: tenantID, CompanyID: companyID, UserID: userID, Permissions: az.Permissions,
+			TenantID: tenantID, CompanyID: companyID, UserID: userID, Permissions: az.Permissions, Granted: az.Granted,
 		})
 		ctx = WithScope(ctx, az.Scope)
 		ctx = context.WithValue(ctx, sessionKey{}, sess)

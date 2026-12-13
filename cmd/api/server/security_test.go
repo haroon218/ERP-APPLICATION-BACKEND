@@ -747,10 +747,7 @@ func TestJobRunsList(t *testing.T) {
 	tn := a.provision("Jobs")
 	other := a.provision("JobsOther")
 	owner := a.ownerSession(tn)
-	r := owner.do(http.MethodPost, "/api/v1/companies", map[string]any{"code": "SIS", "name": "Sister Co"})
-	want(t, r, http.StatusCreated)
-	var sister core.Company
-	r.json(t, &sister)
+	sister := a.addCompany(tn, core.CompanyInput{Code: "SIS", Name: "Sister Co"})
 
 	ctx := context.Background()
 	base := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
@@ -784,7 +781,7 @@ func TestJobRunsList(t *testing.T) {
 	insert(other.TenantID, &oc, "reports.daily", "succeeded", 7) // another tenant
 
 	var all page[core.JobRun]
-	r = owner.do(http.MethodGet, "/api/v1/core/job-runs", nil)
+	r := owner.do(http.MethodGet, "/api/v1/core/job-runs", nil)
 	want(t, r, http.StatusOK)
 	r.json(t, &all)
 	if len(all.Items) != len(mine) || all.NextCursor != "" {

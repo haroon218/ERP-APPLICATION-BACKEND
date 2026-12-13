@@ -333,9 +333,11 @@ func (s *Service) ListUserRoles(ctx context.Context, userID uuid.UUID) ([]RoleAs
 }
 
 // canGrant stops privilege escalation: a caller can only hand out permissions they hold themselves.
+// Holding means through their roles: a module switched off in the active company does not stop the
+// owner from giving a role that carries its permissions (roles are tenant-wide).
 func canGrant(who tenancy.Identity, perms []string) error {
 	for _, p := range perms {
-		if !who.Can(p) {
+		if !who.CanGrant(p) {
 			return apperr.Forbidden("privilege_escalation", "You cannot grant the permission %q because you do not have it yourself.", p)
 		}
 	}
@@ -500,6 +502,10 @@ func (in *RoleInput) normalise() error {
 	for _, p := range in.Permissions {
 		if !IsPermission(p) {
 			f["permissions"] = "unknown permission: " + p
+			break
+		}
+		if auth.PlatformOnly(p) {
+			f["permissions"] = "only the platform operator can do this: " + p
 			break
 		}
 		if !seen[p] {

@@ -18,7 +18,14 @@ type Identity struct {
 	CompanyID uuid.UUID
 	UserID    uuid.UUID
 	// Permissions is nil for trusted in-process callers (workers, tests): everything is allowed.
+	// "*" (the owner) allows every permission that has no entry; a false entry denies a permission
+	// even to "*" (a module the platform switched off for the company, or a platform-only permission).
 	Permissions map[string]bool
+	// Granted is what the caller's roles grant before the company's module switches take anything
+	// away. Handing out a role is checked against it (CanGrant): roles are tenant-wide, so an owner
+	// working in a company without POS can still give a user the cashier role for another company.
+	// Nil means the same as Permissions.
+	Granted map[string]bool
 }
 
 // Can reports whether the identity holds a permission.
@@ -26,7 +33,25 @@ func (i Identity) Can(perm string) bool {
 	if i.Permissions == nil {
 		return true
 	}
-	return i.Permissions[perm] || i.Permissions["*"]
+	return Allows(i.Permissions, perm)
+}
+
+// CanGrant reports whether the identity may hand out a permission (in a role, a role assignment or
+// an API key): it holds the permission through its roles, whatever the active company switched off.
+func (i Identity) CanGrant(perm string) bool {
+	if i.Granted == nil {
+		return i.Can(perm)
+	}
+	return Allows(i.Granted, perm)
+}
+
+// Allows reports whether a permission set allows perm: an explicit entry decides (false denies even
+// to the owner wildcard), otherwise "*" allows everything.
+func Allows(perms map[string]bool, perm string) bool {
+	if v, ok := perms[perm]; ok {
+		return v
+	}
+	return perms["*"]
 }
 
 type ctxKey struct{}

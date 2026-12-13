@@ -138,7 +138,7 @@ func (h *HTTP) provision(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *HTTP) listPermissions(w http.ResponseWriter, r *http.Request) {
-	httpx.JSON(w, http.StatusOK, map[string]any{"items": AllPermissions()})
+	httpx.JSON(w, http.StatusOK, map[string]any{"items": GrantablePermissions()})
 }
 
 // ---- companies ----

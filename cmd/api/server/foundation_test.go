@@ -284,13 +284,10 @@ func TestProvisioningLoadsIndustryTemplate(t *testing.T) {
 	s := a.ownerSession(tn)
 	r = s.do(http.MethodGet, "/api/v1/industry-templates", nil)
 	want(t, r, http.StatusOK)
-	r = s.do(http.MethodPost, "/api/v1/companies", map[string]any{"code": "CAFE", "name": "Cafe", "industry_template": "restaurant"})
-	want(t, r, http.StatusCreated)
-	var cafe core.Company
-	r.json(t, &cafe)
+	cafe := a.addCompany(tn, core.CompanyInput{Code: "CAFE", Name: "Cafe", IndustryTemplate: "restaurant"})
 	if cafe.IndustryTemplate == nil || *cafe.IndustryTemplate != "restaurant" || !bytes.Contains(cafe.Settings, []byte(`"restaurant": true`)) &&
 		!bytes.Contains(cafe.Settings, []byte(`"restaurant":true`)) {
-		t.Fatalf("cafe company: %s", r.body)
+		t.Fatalf("cafe company: %s", cafe.Settings)
 	}
 	var cogsName string
 	if err := a.db.Owner.QueryRow(ctx, `

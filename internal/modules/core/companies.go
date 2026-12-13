@@ -295,6 +295,8 @@ func (s *Service) GetCompany(ctx context.Context, id uuid.UUID) (Company, error)
 }
 
 // UpdateCompany changes the editable fields. in.Version must be the version the caller read.
+// settings.modules is not editable here: the module switches belong to the platform operator
+// (ADR-0032), so the stored value is kept whatever the request sends.
 func (s *Service) UpdateCompany(ctx context.Context, id uuid.UUID, in CompanyInput) (Company, error) {
 	if err := in.normalise(false); err != nil {
 		return Company{}, err
@@ -314,7 +316,11 @@ func (s *Service) UpdateCompany(ctx context.Context, id uuid.UUID, in CompanyInp
 		}
 		out, err = scanCompany(tx.QueryRow(ctx, `
 			UPDATE core.companies SET name = $2, legal_name = $3, tax_id = $4, country = $5, timezone = $6,
-				fiscal_year_start_month = $7, settings = $8, brand_color = $9,
+				fiscal_year_start_month = $7,
+				settings = ($8::jsonb - 'modules') || CASE WHEN settings ? 'modules'
+				                                          THEN jsonb_build_object('modules', settings->'modules')
+				                                          ELSE '{}'::jsonb END,
+				brand_color = $9,
 				updated_at = now(), updated_by = $10, version = version + 1
 			WHERE id = $1 RETURNING `+companyCols,
 			id, in.Name, nz(in.LegalName), nz(in.TaxID), nz(in.Country), in.Timezone, in.FiscalYearStartMonth,
