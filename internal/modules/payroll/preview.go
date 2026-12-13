@@ -363,10 +363,10 @@ func previewEmployee(ctx context.Context, tx pgx.Tx, in PreviewInput) (*runEmp, 
 		}
 		return nil, tc, decimal.Zero, time.Time{}, time.Time{}, err
 	}
-	frequency, country, taxStartMonth, rounding, cal := "monthly", "PK", 7, decimal.Zero, Calendar{}
+	frequency, country, taxStartMonth, rounding, cal, noAttendance := "monthly", "PK", 7, decimal.Zero, Calendar{}, false
 	if groupID != nil {
-		if err := tx.QueryRow(ctx, `SELECT frequency, country, tax_year_start_month, net_rounding, calendar FROM payroll.pay_groups WHERE id = $1`, *groupID).
-			Scan(&frequency, &country, &taxStartMonth, &rounding, &cal); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT frequency, country, tax_year_start_month, net_rounding, calendar, pay_without_attendance FROM payroll.pay_groups WHERE id = $1`, *groupID).
+			Scan(&frequency, &country, &taxStartMonth, &rounding, &cal, &noAttendance); err != nil {
 			return nil, tc, decimal.Zero, time.Time{}, time.Time{}, err
 		}
 	}
@@ -393,7 +393,7 @@ func previewEmployee(ctx context.Context, tx pgx.Tx, in PreviewInput) (*runEmp, 
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM hr.attendance_days WHERE employee_id = $1 AND work_date BETWEEN $2 AND $3`, e.id, from, to).Scan(&have); err != nil {
 		return nil, tc, decimal.Zero, from, to, err
 	}
-	if have < e.covered {
+	if have < e.covered && !noAttendance {
 		if _, err := hr.ComputeRangeTx(ctx, tx, in.CompanyID, from, to, ids); err != nil {
 			return nil, tc, decimal.Zero, from, to, err
 		}
@@ -424,6 +424,6 @@ func previewEmployee(ctx context.Context, tx pgx.Tx, in PreviewInput) (*runEmp, 
 	if tc, err = loadTaxContext(ctx, tx, in.CompanyID, country, taxStartMonth, frequency, to); err != nil {
 		return nil, tc, decimal.Zero, from, to, err
 	}
-	finishVars(e, daysBetween(from, to), tc, to)
+	finishVars(e, daysBetween(from, to), tc, to, noAttendance)
 	return e, tc, rounding, from, to, nil
 }

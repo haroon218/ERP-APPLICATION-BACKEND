@@ -231,6 +231,15 @@ func (s *Service) Routes() chi.Router {
 	}) (any, error) {
 		return nil, s.SetTaxSlabs(r.Context(), companyOf(r), in.Country, in.TaxYear, in.Slabs)
 	}))
+	need(PermStructureView).Get("/tax-slabs", func(w http.ResponseWriter, r *http.Request) {
+		year, _ := strconv.Atoi(r.URL.Query().Get("tax_year"))
+		out, err := s.TaxSlabs(r.Context(), companyOf(r), r.URL.Query().Get("country"), year)
+		if err != nil {
+			httpx.Error(w, r, err)
+			return
+		}
+		httpx.JSON(w, http.StatusOK, map[string]any{"items": out})
+	})
 
 	// Inputs to a run.
 	need(PermRunEdit).Post("/piece-work", post(http.StatusCreated, func(r *http.Request, in PieceWorkInput) (any, error) {

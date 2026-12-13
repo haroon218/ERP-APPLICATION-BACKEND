@@ -819,6 +819,7 @@ func routeGroups() []group {
 				TaxYear int               `json:"tax_year"`
 				Slabs   []payroll.SlabRow `json:"slabs"`
 			}{}},
+			{m: "GET", p: "/tax-slabs", sum: "Income tax slabs of a country and tax year, lowest first", perm: payroll.PermStructureView, q: qs("country", "tax_year:int"), out: payroll.SlabRow{}, wrap: wrapItems},
 			{m: "POST", p: "/piece-work", sum: "Record piece work", perm: payroll.PermRunEdit, in: payroll.PieceWorkInput{}, out: common_IDResult{}},
 			{m: "POST", p: "/inputs", sum: "Add a run input (overtime, bonus, deduction)", perm: payroll.PermRunEdit, in: payroll.InputEntry{}},
 			{m: "POST", p: "/leave-encashments", sum: "Encash leave", perm: payroll.PermRunEdit, in: struct {

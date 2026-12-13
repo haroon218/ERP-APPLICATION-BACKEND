@@ -295,6 +295,9 @@ type PayGroupInput struct {
 	TaxYearStartMonth int             `json:"tax_year_start_month"`
 	NetRounding       decimal.Decimal `json:"net_rounding"`
 	Calendar          Calendar        `json:"calendar"` // optional: period boundaries, cut-off and pay day
+	// PayWithoutAttendance: no attendance is kept; only days marked absent or unpaid leave (and days
+	// outside employment) are unpaid. Off: a day without attendance is absent.
+	PayWithoutAttendance bool `json:"pay_without_attendance"`
 }
 
 // CreatePayGroup creates a pay group.
@@ -324,8 +327,8 @@ func (s *Service) CreatePayGroup(ctx context.Context, in PayGroupInput) (uuid.UU
 		if err := in.Calendar.Validate(); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO payroll.pay_groups (id, tenant_id, company_id, code, name, frequency, country, tax_year_start_month, net_rounding, calendar) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-			newID, id.TenantID, in.CompanyID, in.Code, in.Name, in.Frequency, in.Country, in.TaxYearStartMonth, in.NetRounding, in.Calendar)
+		_, err := tx.Exec(ctx, `INSERT INTO payroll.pay_groups (id, tenant_id, company_id, code, name, frequency, country, tax_year_start_month, net_rounding, calendar, pay_without_attendance) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+			newID, id.TenantID, in.CompanyID, in.Code, in.Name, in.Frequency, in.Country, in.TaxYearStartMonth, in.NetRounding, in.Calendar, in.PayWithoutAttendance)
 		if uniqueViolation(err) {
 			return apperr.Conflict("duplicate_code", "pay group %s already exists", in.Code)
 		}
@@ -364,6 +367,27 @@ func (s *Service) SetTaxSlabs(ctx context.Context, companyID uuid.UUID, country 
 		return record(ctx, tx, "payroll.tax_slab", uuid.Nil, audit.ActionUpdate, nil,
 			map[string]any{"company_id": companyID, "country": country, "tax_year": taxYear, "slabs": slabs}, "", nil)
 	})
+}
+
+// TaxSlabs returns the income tax slabs of a country and tax year, lowest first.
+func (s *Service) TaxSlabs(ctx context.Context, companyID uuid.UUID, country string, taxYear int) ([]SlabRow, error) {
+	out := []SlabRow{}
+	err := s.listTx(ctx, companyID, PermStructureView, func(ctx context.Context, tx pgx.Tx) error {
+		return eachRow(ctx, tx, `SELECT from_amount, to_amount, fixed, rate FROM payroll.tax_slabs WHERE company_id = $1 AND country = $2 AND tax_year = $3 ORDER BY from_amount`,
+			func(rows pgx.Rows) error {
+				var r SlabRow
+				var to decimal.NullDecimal
+				if err := rows.Scan(&r.From, &to, &r.Fixed, &r.Rate); err != nil {
+					return err
+				}
+				if to.Valid {
+					r.To = &to.Decimal
+				}
+				out = append(out, r)
+				return nil
+			}, companyID, country, taxYear)
+	})
+	return out, err
 }
 
 // ---------- piece work and one-off inputs ----------

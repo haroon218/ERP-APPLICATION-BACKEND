@@ -18189,6 +18189,62 @@
             "$ref": "#/components/responses/Problem"
           }
         }
+      },
+      "get": {
+        "tags": [
+          "payroll"
+        ],
+        "summary": "Income tax slabs of a country and tax year, lowest first",
+        "operationId": "getPayrollTaxSlabs",
+        "description": "Permission: payroll.structure.view.",
+        "x-permission": "payroll.structure.view",
+        "parameters": [
+          {
+            "name": "country",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tax_year",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/payroll.SlabRow"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
       }
     },
     "/api/v1/payroll/piece-work": {
@@ -38828,6 +38884,9 @@
           "calendar": {
             "$ref": "#/components/schemas/payroll.Calendar"
           },
+          "pay_without_attendance": {
+            "type": "boolean"
+          },
           "version": {
             "type": "integer"
           }
@@ -38859,6 +38918,9 @@
           },
           "calendar": {
             "$ref": "#/components/schemas/payroll.Calendar"
+          },
+          "pay_without_attendance": {
+            "type": "boolean"
           }
         }
       },

@@ -358,8 +358,9 @@ func computeTx(ctx context.Context, tx pgx.Tx, id tenancy.Identity, r Run) error
 	var frequency, country string
 	var taxStartMonth int
 	var netRounding decimal.Decimal
-	if err := tx.QueryRow(ctx, `SELECT frequency, country, tax_year_start_month, net_rounding FROM payroll.pay_groups WHERE id = $1`, r.PayGroupID).
-		Scan(&frequency, &country, &taxStartMonth, &netRounding); err != nil {
+	var noAttendance bool
+	if err := tx.QueryRow(ctx, `SELECT frequency, country, tax_year_start_month, net_rounding, pay_without_attendance FROM payroll.pay_groups WHERE id = $1`, r.PayGroupID).
+		Scan(&frequency, &country, &taxStartMonth, &netRounding, &noAttendance); err != nil {
 		return err
 	}
 	final := r.Kind == "final"
@@ -384,7 +385,8 @@ func computeTx(ctx context.Context, tx pgx.Tx, id tenancy.Identity, r Run) error
 		empIDs[i] = e.id
 	}
 
-	// 2. Attendance: compute the days HR has not computed yet, then lock the period.
+	// 2. Attendance: compute the days HR has not computed yet (unless the group keeps no attendance),
+	// then lock the period.
 	if err := eachRow(ctx, tx, `SELECT employee_id, count(*) FROM hr.attendance_days WHERE company_id = $1 AND employee_id = ANY($2) AND work_date BETWEEN $3 AND $4 GROUP BY employee_id`,
 		func(rows pgx.Rows) error {
 			var emp uuid.UUID
@@ -403,7 +405,7 @@ func computeTx(ctx context.Context, tx pgx.Tx, id tenancy.Identity, r Run) error
 			gaps = append(gaps, e.id)
 		}
 	}
-	if len(gaps) > 0 {
+	if len(gaps) > 0 && !noAttendance {
 		if _, err := hr.ComputeRangeTx(ctx, tx, r.CompanyID, r.PeriodStart, r.PeriodEnd, gaps); err != nil {
 			return err
 		}
@@ -475,7 +477,7 @@ func computeTx(ctx context.Context, tx pgx.Tx, id tenancy.Identity, r Run) error
 	}
 	for _, e := range emps {
 		v := e.vars
-		finishVars(e, periodDays, tc, r.PeriodEnd)
+		finishVars(e, periodDays, tc, r.PeriodEnd, noAttendance)
 		if final {
 			v["FINAL"] = decimal.NewFromInt(1)
 			v["LEAVE_ENCASH_DAYS"] = v["LEAVE_ENCASH_DAYS"].Add(leaveDays)

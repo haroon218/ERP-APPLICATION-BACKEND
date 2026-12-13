@@ -131,15 +131,16 @@ func (s *Service) ListStructures(ctx context.Context, companyID uuid.UUID, after
 
 // PayGroup is a stored pay group.
 type PayGroup struct {
-	ID                uuid.UUID       `json:"id"`
-	Code              string          `json:"code"`
-	Name              string          `json:"name"`
-	Frequency         string          `json:"frequency"`
-	Country           string          `json:"country"`
-	TaxYearStartMonth int             `json:"tax_year_start_month"`
-	NetRounding       decimal.Decimal `json:"net_rounding"`
-	Calendar          Calendar        `json:"calendar"`
-	Version           int             `json:"version"`
+	ID                   uuid.UUID       `json:"id"`
+	Code                 string          `json:"code"`
+	Name                 string          `json:"name"`
+	Frequency            string          `json:"frequency"`
+	Country              string          `json:"country"`
+	TaxYearStartMonth    int             `json:"tax_year_start_month"`
+	NetRounding          decimal.Decimal `json:"net_rounding"`
+	Calendar             Calendar        `json:"calendar"`
+	PayWithoutAttendance bool            `json:"pay_without_attendance"`
+	Version              int             `json:"version"`
 }
 
 // ListPayGroups lists pay groups by code.
@@ -147,14 +148,14 @@ func (s *Service) ListPayGroups(ctx context.Context, companyID uuid.UUID, after 
 	out := []PayGroup{}
 	err := s.listTx(ctx, companyID, PermStructureView, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			SELECT id, code, name, frequency, country, tax_year_start_month, net_rounding, calendar, version
+			SELECT id, code, name, frequency, country, tax_year_start_month, net_rounding, calendar, pay_without_attendance, version
 			FROM payroll.pay_groups WHERE company_id = $1 AND code > $2 ORDER BY code LIMIT $3`, companyID, after, clamp(limit, 100, 500))
 		if err != nil {
 			return err
 		}
 		out, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (PayGroup, error) {
 			var g PayGroup
-			err := row.Scan(&g.ID, &g.Code, &g.Name, &g.Frequency, &g.Country, &g.TaxYearStartMonth, &g.NetRounding, &g.Calendar, &g.Version)
+			err := row.Scan(&g.ID, &g.Code, &g.Name, &g.Frequency, &g.Country, &g.TaxYearStartMonth, &g.NetRounding, &g.Calendar, &g.PayWithoutAttendance, &g.Version)
 			return g, err
 		})
 		return err

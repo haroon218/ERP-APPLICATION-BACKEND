@@ -275,12 +275,16 @@ func loadTaxContext(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, country
 }
 
 // finishVars sets the variables that depend on the period as a whole: its length, the unpaid days
-// (days outside the employment and days without attendance count as loss of pay), the rate, the
-// tax year left and the years of service.
-func finishVars(e *runEmp, periodDays int, tc taxContext, periodEnd time.Time) {
+// (days outside the employment and days without attendance count as loss of pay; with noAttendance
+// only days outside the employment do, besides days marked absent or unpaid), the rate, the tax year
+// left and the years of service.
+func finishVars(e *runEmp, periodDays int, tc taxContext, periodEnd time.Time, noAttendance bool) {
 	v := e.vars
 	v["PERIOD_DAYS"] = d(periodDays)
 	missing := periodDays - e.attendance
+	if noAttendance {
+		missing = periodDays - e.covered
+	}
 	if missing < 0 {
 		missing = 0
 	}

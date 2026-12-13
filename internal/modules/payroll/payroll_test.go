@@ -261,6 +261,9 @@ func TestMixedGroupRun(t *testing.T) {
 	hourly := f.structure("HOURLY", wageHourly)
 	piece := f.structure("PIECE", piecePay)
 	f.ok(f.svc.SetTaxSlabs(f.ctx, f.company, "PK", 2027, pkSlabs))
+	if got, err := f.svc.TaxSlabs(f.ctx, f.company, "PK", 2027); err != nil || len(got) != 4 || got[3].To != nil || !got[2].Fixed.Equal(dd("30000")) {
+		t.Fatalf("TaxSlabs = %+v, %v", got, err)
+	}
 
 	eSara := f.employee("Sara Ahmed", admin, hr.Date(2024, 1, 1), "monthly")
 	eDaily := f.employee("Daily Worker", prod, hr.Date(2025, 6, 1), "daily")
@@ -428,4 +431,41 @@ func TestMixedGroupRun(t *testing.T) {
 	got, err = f.svc.GetLoan(f.ctx, loan.ID)
 	f.ok(err)
 	eq(t, "loan outstanding after January", got.Outstanding, "5000")
+}
+
+// TestPayWithoutAttendance: a pay group that keeps no attendance pays the full month; only a day marked
+// absent and the days before a mid-month joining are unpaid, and the run computes no attendance days.
+func TestPayWithoutAttendance(t *testing.T) {
+	f := setup(t)
+	office, err := f.svc.CreatePayGroup(f.ctx, PayGroupInput{CompanyID: f.company, Code: "OFFICE", Frequency: "monthly", Country: "PK", TaxYearStartMonth: 7, PayWithoutAttendance: true})
+	f.ok(err)
+	basic := c("BASIC", KindEarning, CalcFixed, "", true, "salary_expense", 10)
+	lop := c("LOP", KindDeduct, CalcFormula, "round(BASIC / PERIOD_DAYS * LOP_DAYS, 2)", true, "salary_expense", 20)
+	f.components(basic, lop)
+	st := f.structure("OFFICE", basic, lop)
+	hire := func(name string, join time.Time) hr.Employee {
+		e, err := f.hr.CreateEmployee(f.ctx, hr.EmployeeInput{CompanyID: f.company, Name: name, JoinDate: join, PayGroupID: office, PayType: "monthly"})
+		f.ok(err)
+		f.salary(e.ID, st, hr.Date(2026, 7, 1), "0", map[string]string{"BASIC": "31000"})
+		return e
+	}
+	full := hire("Full Month", hr.Date(2024, 1, 1))
+	joiner := hire("Mid Joiner", hr.Date(2026, 12, 16))
+	f.tx(func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `INSERT INTO hr.attendance_days (tenant_id, company_id, employee_id, work_date, worked_minutes, ot_minutes, ot_multiplier, status) VALUES ($1, $2, $3, $4, 0, 0, 1, 'absent')`,
+			f.tenant, f.company, full.ID, dec1(10))
+		return err
+	})
+	r, err := f.svc.CreateRun(f.ctx, RunInput{CompanyID: f.company, PayGroupID: office, PeriodStart: dec1(1), PeriodEnd: dec1(31)})
+	f.ok(err)
+	_, err = f.svc.Compute(f.ctx, r.ID)
+	f.ok(err)
+	_, a := f.slip(r.ID, full.ID)
+	_, b := f.slip(r.ID, joiner.ID)
+	if !a["LOP"].Equal(dd("1000")) || !b["LOP"].Equal(dd("15000")) {
+		t.Fatalf("LOP full %s (want 1000), joiner %s (want 15000)", a["LOP"], b["LOP"])
+	}
+	if n := f.scalar(`SELECT count(*) FROM hr.attendance_days WHERE company_id = $1`, f.company); !n.Equal(dd("1")) {
+		t.Fatalf("attendance days = %s, want only the one marked absent", n)
+	}
 }
