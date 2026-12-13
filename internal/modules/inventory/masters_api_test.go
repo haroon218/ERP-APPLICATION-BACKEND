@@ -246,9 +246,16 @@ func TestFeatureSwitching(t *testing.T) {
 func TestVariantsMatrix(t *testing.T) {
 	f := testkit.StandardCompany(t)
 	s := svc(f)
+	// The Apparel template's item default: a new item starts with the Sizes and colours flag on.
+	if _, err := f.Owner.Exec(context.Background(), `UPDATE core.companies SET settings = settings || '{"item_defaults": {"features": ["variants"], "mandatory": []}}' WHERE id = $1`, f.CompanyID); err != nil {
+		t.Fatal(err)
+	}
 	tpl, err := s.AddItem(f.Ctx, inventory.ItemInput{CompanyID: f.CompanyID, Code: "TSHIRT", Name: "T-Shirt", SalePrice: dec.I(500)})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(string(tpl.Features), `"variants": true`) {
+		t.Fatalf("apparel item features = %s, want variants on", tpl.Features)
 	}
 	in := inventory.VariantInput{
 		Axes: []inventory.VariantAxis{{Attribute: "size", Values: []string{"S", "M"}}, {Attribute: "color", Values: []string{"Red", "Blue"}}},

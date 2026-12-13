@@ -120,10 +120,12 @@ type Settings struct {
 }
 
 // templateFeatures maps the item feature keys of the industry templates (core.ItemFeatureKeys) to the
-// item features a new item can start with. The others need data first (variants, dual unit, recipe)
+// item features a new item can start with. Variants is only the flag that shows the Sizes and colours
+// card (apparel); the variants themselves are made there. The others need data first (dual unit, recipe)
 // or are not item features here (scale barcode, warranty, landed cost) and are not preset.
 var templateFeatures = map[string]string{
 	"multi_uom": FeatureMultiUnit, "lot": FeatureLot, "expiry": FeatureExpiry, "serial": FeatureSerial, "bins": FeatureBins,
+	"variants": FeatureVariants,
 }
 
 func itemFeatureNames(keys []string) []string {
@@ -380,6 +382,9 @@ func CreateItemTx(ctx context.Context, tx pgx.Tx, in ItemInput) (Item, error) {
 	}
 	if preset[FeatureBins] {
 		features[FeatureBins] = true
+	}
+	if preset[FeatureVariants] {
+		features[FeatureVariants] = true
 	}
 	if in.ItemType == "kit" || in.ItemType == "combo" {
 		features[FeatureRecipe] = true
