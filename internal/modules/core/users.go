@@ -14,6 +14,7 @@ import (
 	"github.com/erp/erp/internal/platform/audit"
 	"github.com/erp/erp/internal/platform/auth"
 	"github.com/erp/erp/internal/platform/events"
+	"github.com/erp/erp/internal/platform/plans"
 	"github.com/erp/erp/internal/platform/tenancy"
 	"github.com/erp/erp/internal/shared/apperr"
 	"github.com/erp/erp/internal/shared/ids"
@@ -170,6 +171,9 @@ func (s *Service) CreateUser(ctx context.Context, in UserInput) (User, error) {
 	var out User
 	err = tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		who, _ := tenancy.From(ctx)
+		if err := plans.Check(ctx, tx, plans.Users); err != nil {
+			return err
+		}
 		var err error
 		out, err = scanUser(tx.QueryRow(ctx, `
 			INSERT INTO core.users (id, tenant_id, email, password_hash, full_name, phone, locale, created_by, updated_by)

@@ -74,7 +74,7 @@ func TestRestaurantReports(t *testing.T) {
 	mins := func(m int) time.Time { return at.Add(time.Duration(m) * time.Minute) }
 	f.Tx(func(ctx context.Context, tx pgx.Tx) error {
 		for _, x := range []struct {
-			id                     uuid.UUID
+			id                   uuid.UUID
 			start, ready, served int
 		}{{k.Lines[0].ID, 2, 16, 20}, {k.Lines[1].ID, 1, 3, 5}} {
 			if _, err := tx.Exec(ctx, `UPDATE pos.kitchen_lines SET status = 'served', created_at = $2, started_at = $3, ready_at = $4, served_at = $5 WHERE id = $1`,
@@ -93,7 +93,7 @@ func TestRestaurantReports(t *testing.T) {
 	must(ps.Sell(f.Ctx, pos.SaleInput{ShiftID: shift.ID, OrderType: pos.OrderTakeaway, Lines: []sales.SaleLine{line(burger.ID, "1")}, Tenders: cash}))
 	deliver := func(item uuid.UUID, total string) uuid.UUID {
 		must(ps.Sell(f.Ctx, pos.SaleInput{ShiftID: shift.ID, Lines: []sales.SaleLine{line(item, "1"), line(zone.ItemID, "1")},
-			Tenders: []sales.Tender{{Method: "cod", Amount: d(total)}},
+			Tenders:  []sales.Tender{{Method: "cod", Amount: d(total)}},
 			Delivery: &pos.DeliveryInput{CustomerName: "Sara", Phone: "0321-5555555", Address: "House 7", ZoneID: zone.ID}}))
 		return must(ps.ListDeliveries(f.Ctx, "preparing"))[0].ID
 	}

@@ -22,6 +22,7 @@ import (
 	"github.com/erp/erp/internal/platform/audit"
 	"github.com/erp/erp/internal/platform/auth"
 	"github.com/erp/erp/internal/platform/events"
+	"github.com/erp/erp/internal/platform/plans"
 	"github.com/erp/erp/internal/platform/tenancy"
 	"github.com/erp/erp/internal/shared/apperr"
 	"github.com/erp/erp/internal/shared/dec"
@@ -280,6 +281,11 @@ func (s *Service) CreateTerminal(ctx context.Context, in TerminalInput) (Termina
 		active := true
 		if in.IsActive != nil {
 			active = *in.IsActive
+		}
+		if active {
+			if err := plans.Check(ctx, tx, plans.Registers); err != nil { // the account's plan (S2, ADR-0045)
+				return err
+			}
 		}
 		termID := ids.New()
 		if _, err := tx.Exec(ctx, `

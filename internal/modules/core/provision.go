@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"strings"
@@ -84,6 +85,8 @@ type ProvisionInput struct {
 	// Modules are the areas the first company may use (keys of ModuleKeys; quick_flows is always
 	// on). Left out: the industry template's modules, or every module without a template.
 	Modules []string `json:"modules"`
+	// Plan is the subscription plan by code (S2, ADR-0045): limits and the modules allowed. Empty: no plan, no limits.
+	Plan string `json:"plan"`
 }
 
 // ProvisionResult identifies what was created.
@@ -184,8 +187,22 @@ func Provision(ctx context.Context, pool *pgxpool.Pool, in ProvisionInput) (Prov
 	// tenant setting is applied: WithTx sets app.tenant_id to the new id before fn runs.
 	tctx := tenancy.WithIdentity(ctx, tenancy.Identity{TenantID: res.TenantID, UserID: res.OwnerUserID})
 	err = tenancy.WithTx(tctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `INSERT INTO platform.tenants (id, name, slug, status) VALUES ($1, $2, $3, 'active')`,
-			res.TenantID, in.TenantName, in.Slug); err != nil {
+		var planID *uuid.UUID
+		if code := strings.TrimSpace(in.Plan); code != "" {
+			var id uuid.UUID
+			err := tx.QueryRow(ctx, `SELECT id FROM platform.plans WHERE code = $1 AND active`, code).Scan(&id)
+			if errors.Is(err, pgx.ErrNoRows) {
+				e := apperr.Validation("unknown_plan", "There is no plan %q.", code)
+				e.Fields = map[string]string{"plan": "unknown"}
+				return e
+			}
+			if err != nil {
+				return err
+			}
+			planID = &id
+		}
+		if _, err := tx.Exec(ctx, `INSERT INTO platform.tenants (id, name, slug, status, plan_id) VALUES ($1, $2, $3, 'active', $4)`,
+			res.TenantID, in.TenantName, in.Slug, planID); err != nil {
 			if isUnique(err) {
 				e := apperr.Conflict("slug_taken", "The address %q is already used by another account.", in.Slug)
 				e.Fields = map[string]string{"slug": "already taken"}

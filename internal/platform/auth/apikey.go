@@ -215,6 +215,9 @@ func (s *Service) authenticateAPIKey(r *http.Request, raw string) (context.Conte
 	if !az.Active {
 		return nil, errInvalidAPIKey()
 	}
+	if az.Suspended {
+		return nil, ErrSuspended()
+	}
 	if !az.HasAccess {
 		return nil, apperr.Forbidden("no_company_access", "The owner of this API key no longer has access to its company.")
 	}

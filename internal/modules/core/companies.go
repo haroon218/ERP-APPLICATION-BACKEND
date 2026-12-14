@@ -15,6 +15,7 @@ import (
 	"github.com/erp/erp/internal/platform/audit"
 	"github.com/erp/erp/internal/platform/auth"
 	"github.com/erp/erp/internal/platform/events"
+	"github.com/erp/erp/internal/platform/plans"
 	"github.com/erp/erp/internal/platform/storage"
 	"github.com/erp/erp/internal/platform/tenancy"
 	"github.com/erp/erp/internal/platform/webhook"
@@ -182,6 +183,12 @@ func createCompanyTx(ctx context.Context, tx pgx.Tx, in CompanyInput) (Company, 
 	if tpl != nil {
 		in.IndustryTemplate = tpl.code
 	}
+	// The plan (S2, ADR-0045): a company comes with its HQ branch.
+	for _, k := range []string{plans.Companies, plans.Branches} {
+		if err := plans.Check(ctx, tx, k); err != nil {
+			return Company{}, err
+		}
+	}
 	companyID := ids.New()
 	c, err := scanCompany(tx.QueryRow(ctx, `
 		INSERT INTO core.companies (id, tenant_id, code, name, legal_name, base_currency, tax_id, country, timezone,
@@ -232,6 +239,15 @@ func createCompanyTx(ctx context.Context, tx pgx.Tx, in CompanyInput) (Company, 
 	}
 	if tpl != nil {
 		// The template changed settings; return the company as stored.
+		branchID, warehouseID := c.branchID, c.warehouseID
+		if c, err = scanCompany(tx.QueryRow(ctx, `SELECT `+companyCols+` FROM core.companies WHERE id = $1`, companyID)); err != nil {
+			return Company{}, err
+		}
+		c.branchID, c.warehouseID = branchID, warehouseID
+	}
+	if changed, err := fitPlanModules(ctx, tx, id.TenantID, companyID); err != nil {
+		return Company{}, err
+	} else if changed {
 		branchID, warehouseID := c.branchID, c.warehouseID
 		if c, err = scanCompany(tx.QueryRow(ctx, `SELECT `+companyCols+` FROM core.companies WHERE id = $1`, companyID)); err != nil {
 			return Company{}, err
@@ -471,6 +487,9 @@ func (s *Service) CreateBranch(ctx context.Context, in BranchInput) (Branch, err
 	var out Branch
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		who, _ := tenancy.From(ctx)
+		if err := plans.Check(ctx, tx, plans.Branches); err != nil {
+			return err
+		}
 		var err error
 		out, err = scanBranch(tx.QueryRow(ctx, `
 			INSERT INTO core.branches (id, tenant_id, company_id, code, name, address, phone, settings, created_by, updated_by)

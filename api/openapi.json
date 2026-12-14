@@ -1684,6 +1684,76 @@
         }
       }
     },
+    "/api/v1/company/modules": {
+      "get": {
+        "tags": [
+          "core"
+        ],
+        "summary": "The company's modules and what its plan allows",
+        "operationId": "getCompanyModules",
+        "description": "Permission: core.settings.manage.",
+        "x-permission": "core.settings.manage",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/core.CompanyModules"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "core"
+        ],
+        "summary": "Switch the company's modules within the plan",
+        "operationId": "putCompanyModules",
+        "description": "quick_flows is always on; a module outside the plan is refused with module_not_in_plan.\n\nPermission: core.settings.manage.",
+        "x-permission": "core.settings.manage",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/core.ModulesInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/core.CompanyModules"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/api/v1/security/mfa-policy": {
       "get": {
         "tags": [
@@ -28395,6 +28465,159 @@
         }
       }
     },
+    "/api/v1/platform/plans": {
+      "get": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "Subscription plans",
+        "operationId": "getPlatformPlans",
+        "description": "limits: users, branches, registers, companies (a missing key has no limit); modules: what companies may switch on (empty = every module).",
+        "security": [
+          {
+            "platformToken": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/plans.Plan"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/platform/tenants/{id}/plan": {
+      "put": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "Give an account a plan",
+        "operationId": "putPlatformTenantsByIdPlan",
+        "description": "plan empty removes the plan (no limits). Refused while a company has a module the plan does not include.",
+        "security": [
+          {
+            "platformToken": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/core.PlanInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/core.TenantDetail"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/platform/tenants/{id}/status": {
+      "put": {
+        "tags": [
+          "platform"
+        ],
+        "summary": "Suspend or reactivate an account",
+        "operationId": "putPlatformTenantsByIdStatus",
+        "description": "status active or suspended; a suspension needs a reason. Users of a suspended account are refused with account_suspended; the operator can still manage it.",
+        "security": [
+          {
+            "platformToken": []
+          },
+          {
+            "bearerAuth": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/core.StatusInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/core.TenantDetail"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/api/v1/platform/tenants/{id}/session": {
       "post": {
         "tags": [
@@ -33478,6 +33701,35 @@
           }
         }
       },
+      "core.CompanyModules": {
+        "type": "object",
+        "properties": {
+          "modules": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowed": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "all": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "plan": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          }
+        }
+      },
       "core.FiscalPeriod": {
         "type": "object",
         "properties": {
@@ -33717,6 +33969,14 @@
           }
         }
       },
+      "core.PlanInput": {
+        "type": "object",
+        "properties": {
+          "plan": {
+            "type": "string"
+          }
+        }
+      },
       "core.PlatformCompany": {
         "type": "object",
         "properties": {
@@ -33835,6 +34095,9 @@
             "items": {
               "type": "string"
             }
+          },
+          "plan": {
+            "type": "string"
           }
         }
       },
@@ -33957,6 +34220,17 @@
           }
         }
       },
+      "core.StatusInput": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
       "core.TenantDetail": {
         "type": "object",
         "properties": {
@@ -33981,6 +34255,28 @@
             "items": {
               "type": "string"
             }
+          },
+          "plan": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/plans.Plan"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "usage": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
+          "status_reason": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -41436,6 +41732,35 @@
           },
           "net": {
             "$ref": "#/components/schemas/Decimal"
+          }
+        }
+      },
+      "plans.Plan": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "limits": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "integer"
+            }
+          },
+          "modules": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },

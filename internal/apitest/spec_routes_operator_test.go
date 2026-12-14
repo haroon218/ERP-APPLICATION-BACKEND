@@ -3,6 +3,7 @@ package apitest
 import (
 	"github.com/erp/erp/internal/modules/core"
 	"github.com/erp/erp/internal/platform/httpx"
+	"github.com/erp/erp/internal/platform/plans"
 )
 
 // Operator console routes (platform_accounts.go in core): company accounts, their companies and the
@@ -25,6 +26,12 @@ func operatorRouteGroups() []group {
 			{m: "PUT", p: "/platform/tenants/{id}/companies/{companyId}/modules", sum: "Set the modules a company may use",
 				desc: "quick_flows is always on. version, when sent, must be the company's current version.",
 				in:   core.ModulesInput{}, out: core.PlatformCompany{}},
+			{m: "GET", p: "/platform/plans", sum: "Subscription plans", desc: "limits: users, branches, registers, companies (a missing key has no limit); modules: what companies may switch on (empty = every module).",
+				out: plans.Plan{}, wrap: wrapItems},
+			{m: "PUT", p: "/platform/tenants/{id}/plan", sum: "Give an account a plan", desc: "plan empty removes the plan (no limits). Refused while a company has a module the plan does not include.",
+				in: core.PlanInput{}, out: core.TenantDetail{}},
+			{m: "PUT", p: "/platform/tenants/{id}/status", sum: "Suspend or reactivate an account", desc: "status active or suspended; a suspension needs a reason. Users of a suspended account are refused with account_suspended; the operator can still manage it.",
+				in: core.StatusInput{}, out: core.TenantDetail{}},
 			{m: "POST", p: "/platform/tenants/{id}/session", sum: "Manage an account as the operator",
 				desc: "Operator sign-in only (not the static token). Returns a short tenant access token for the account's system user, which holds every permission in every company; the session is recorded in platform.impersonations. No refresh token: ask again.",
 				in:   core.OperatorSessionInput{}, out: core.OperatorSession{}},

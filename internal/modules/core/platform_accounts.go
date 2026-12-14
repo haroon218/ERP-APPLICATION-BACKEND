@@ -14,6 +14,7 @@ import (
 	"github.com/erp/erp/internal/platform/audit"
 	"github.com/erp/erp/internal/platform/auth"
 	"github.com/erp/erp/internal/platform/httpx"
+	"github.com/erp/erp/internal/platform/plans"
 	"github.com/erp/erp/internal/platform/tenancy"
 	"github.com/erp/erp/internal/shared/apperr"
 	"github.com/erp/erp/internal/shared/ids"
@@ -42,6 +43,7 @@ type TenantDetail struct {
 	TenantSummary
 	// OwnerEmails are the users holding the owner role (the first ten, oldest first).
 	OwnerEmails []string `json:"owner_emails"`
+	AccountPlan
 }
 
 // PlatformCompany is a company of an account as the operator sees it.
@@ -250,7 +252,11 @@ func (s *Service) tenantTx(ctx context.Context, tenantID uuid.UUID, fn func(ctx 
 	if tenantID == uuid.Nil {
 		return apperr.NotFound("The company account")
 	}
-	tctx := tenancy.WithIdentity(ctx, tenancy.Identity{TenantID: tenantID})
+	ident := tenancy.Identity{TenantID: tenantID}
+	if cur, ok := tenancy.From(ctx); ok && cur.TenantID == tenantID {
+		ident.UserID = cur.UserID // a company admin acting on their own account (S2): the audit names them
+	}
+	tctx := tenancy.WithIdentity(ctx, ident)
 	return tenancy.WithTx(tctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		var status string
 		err := tx.QueryRow(ctx, `SELECT status FROM platform.tenants WHERE id = $1`, tenantID).Scan(&status)
@@ -282,7 +288,10 @@ func (s *Service) GetTenant(ctx context.Context, tenantID uuid.UUID) (TenantDeta
 		if err != nil {
 			return err
 		}
-		out.OwnerEmails, err = pgx.CollectRows(rows, pgx.RowTo[string])
+		if out.OwnerEmails, err = pgx.CollectRows(rows, pgx.RowTo[string]); err != nil {
+			return err
+		}
+		out.AccountPlan, err = accountPlan(ctx, tx, tenantID)
 		return err
 	})
 	return out, err
@@ -380,6 +389,9 @@ func (s *Service) SetCompanyModules(ctx context.Context, tenantID, companyID uui
 		}
 		if in.Version != 0 && in.Version != version {
 			return errVersion("The company")
+		}
+		if err := plans.CheckModules(ctx, tx, tenantID, in.Modules); err != nil {
+			return err
 		}
 		before := modulesOn(settings)
 		out, err = scanPlatformCompany(tx.QueryRow(ctx, `

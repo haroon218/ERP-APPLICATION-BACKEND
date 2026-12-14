@@ -347,7 +347,6 @@ func (s *Service) FoodCost(ctx context.Context, f POSFilter) ([]FoodCostRow, any
 	return rows, map[string]any{"revenue": rev, "cost": cost, "food_cost_pct": share(cost, rev)}, err
 }
 
-
 func init() {
 	pos := func(id, title string, header ...string) listReport {
 		return listReport{ID: id, Title: title, Permission: PermPOS, Header: header}

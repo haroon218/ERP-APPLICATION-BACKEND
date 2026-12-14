@@ -367,6 +367,8 @@ func routeGroups() []group {
 			{m: "DELETE", p: "/users/{id}/roles/{assignmentId}", sum: "Remove a role assignment", perm: core.PermUserEdit},
 			{m: "DELETE", p: "/users/{id}/mfa", sum: "Reset a user's two-factor sign-in (lost authenticator)", perm: core.PermUserResetPassword},
 			{m: "DELETE", p: "/users/{id}/pin", sum: "Clear a user's PIN", perm: core.PermUserResetPassword},
+			{m: "GET", p: "/company/modules", sum: "The company's modules and what its plan allows", perm: core.PermSettingsManage, out: core.CompanyModules{}},
+			{m: "PUT", p: "/company/modules", sum: "Switch the company's modules within the plan", desc: "quick_flows is always on; a module outside the plan is refused with module_not_in_plan.", perm: core.PermSettingsManage, in: core.ModulesInput{}, out: core.CompanyModules{}},
 			{m: "GET", p: "/security/mfa-policy", sum: "Who must use two-factor sign-in", perm: core.PermSettingsManage + " or " + core.PermRoleView, out: core.MFAPolicy{}},
 			{m: "PUT", p: "/security/mfa-policy", sum: "Change who must use two-factor sign-in", perm: core.PermSettingsManage, in: core.MFAPolicy{}, out: core.MFAPolicy{}},
 			{m: "GET", p: "/roles", sum: "List roles", perm: core.PermRoleView, out: core.Role{}, wrap: wrapItems},

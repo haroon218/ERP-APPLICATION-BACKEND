@@ -248,6 +248,7 @@ func (s *Service) Login(ctx context.Context, tenantSlug, email, password string)
 
 	var out LoginResult
 	var failure string
+	var suspended bool
 	tctx := tenancy.WithIdentity(ctx, tenancy.Identity{TenantID: tenantID})
 	err = tenancy.WithTx(tctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		info := audit.RequestInfoFrom(ctx)
@@ -268,6 +269,10 @@ func (s *Service) Login(ctx context.Context, tenantSlug, email, password string)
 			return err
 		case status != "active" && status != "trial":
 			failure = "tenant_" + status
+			// The right password learns why (S2): a suspended account, not wrong credentials.
+			if ok, _ := VerifyPassword(hash, password); ok && status == "suspended" {
+				suspended = true
+			}
 		case !active:
 			failure = "inactive_user"
 		case lockedUntil != nil && lockedUntil.After(s.Now()):
@@ -332,6 +337,9 @@ func (s *Service) Login(ctx context.Context, tenantSlug, email, password string)
 		return LoginResult{}, err
 	}
 	if failure != "" {
+		if suspended {
+			return LoginResult{}, ErrSuspended()
+		}
 		return LoginResult{}, errInvalidCredentials()
 	}
 	return out, nil
@@ -494,6 +502,13 @@ type Authz struct {
 	// Operator is the account's system user, through which the platform operator manages the
 	// account (ADR-0032): every company, every permission.
 	Operator bool
+	// Suspended: the account is suspended or cancelled (S2, ADR-0045); only the operator may work in it.
+	Suspended bool
+}
+
+// ErrSuspended is the answer to a user of a suspended account.
+func ErrSuspended() error {
+	return apperr.Forbidden("account_suspended", "This company account is suspended. Contact your provider.")
 }
 
 // Can reports whether the resolved permissions allow perm.
@@ -526,6 +541,9 @@ func (s *Service) Resolve(ctx context.Context, tenantID, userID, companyID uuid.
 	az := Authz{Permissions: map[string]bool{}}
 	tctx := tenancy.WithIdentity(ctx, tenancy.Identity{TenantID: tenantID, UserID: userID})
 	err := tenancy.WithTx(tctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `SELECT status NOT IN ('active', 'trial') FROM platform.tenants WHERE id = $1`, tenantID).Scan(&az.Suspended); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			return err
+		}
 		err := tx.QueryRow(ctx, `SELECT is_active AND deleted_at IS NULL, is_system FROM core.users WHERE id = $1`, userID).
 			Scan(&az.Active, &az.Operator)
 		if errors.Is(err, pgx.ErrNoRows) {

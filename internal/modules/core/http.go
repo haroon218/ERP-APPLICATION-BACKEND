@@ -48,6 +48,10 @@ func (h *HTTP) MountPlatform(r chi.Router) {
 	r.With(guard).Post("/platform/tenants/{id}/companies", h.addTenantCompany)
 	r.With(guard).Put("/platform/tenants/{id}/companies/{companyId}/modules", h.setCompanyModules)
 	r.With(guard).Post("/platform/tenants/{id}/session", h.startOperatorSession)
+	// Plans and account status (S2, ADR-0045).
+	r.With(guard).Get("/platform/plans", h.listPlans)
+	r.With(guard).Put("/platform/tenants/{id}/plan", h.setTenantPlan)
+	r.With(guard).Put("/platform/tenants/{id}/status", h.setTenantStatus)
 }
 
 func (h *HTTP) staticPlatformGuard(next http.Handler) http.Handler {
@@ -100,6 +104,10 @@ func (h *HTTP) Mount(r chi.Router, _ httpx.Deps) {
 		r.With(auth.Require(PermUserResetPassword)).Delete("/{id}/mfa", h.resetMFA)
 		r.With(auth.Require(PermUserResetPassword)).Delete("/{id}/pin", h.resetPIN)
 	})
+
+	// The company admin switches the company's modules within the account's plan (S2, ADR-0045).
+	r.With(auth.RequireCompany, auth.Require(PermSettingsManage)).Get("/company/modules", h.getCompanyModules)
+	r.With(auth.RequireCompany, auth.Require(PermSettingsManage)).Put("/company/modules", h.setOwnCompanyModules)
 
 	r.With(auth.RequireAny(PermSettingsManage, PermRoleView)).Get("/security/mfa-policy", h.getMFAPolicy)
 	r.With(auth.Require(PermSettingsManage)).Put("/security/mfa-policy", h.setMFAPolicy)

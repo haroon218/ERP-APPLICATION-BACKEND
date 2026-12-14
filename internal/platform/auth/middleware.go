@@ -87,6 +87,10 @@ func (s *Service) Authenticate(next http.Handler) http.Handler {
 			httpx.Error(w, r, errInvalidToken())
 			return
 		}
+		if az.Suspended && !az.Operator {
+			httpx.Error(w, r, ErrSuspended())
+			return
+		}
 		if companyID != uuid.Nil && !az.HasAccess {
 			httpx.Error(w, r, apperr.Forbidden("no_company_access", "You do not have access to this company."))
 			return
