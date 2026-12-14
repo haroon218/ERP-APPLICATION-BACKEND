@@ -12150,6 +12150,388 @@
         }
       }
     },
+    "/api/v1/pos/kitchen-stations": {
+      "get": {
+        "tags": [
+          "pos"
+        ],
+        "summary": "Kitchen stations with their routes",
+        "operationId": "getPosKitchenStations",
+        "description": "Restaurant (ADR-0041).\n\nPermission: any pos.kitchen.* permission.",
+        "x-permission": "any pos.kitchen.* permission",
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/pos.Station"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "pos"
+        ],
+        "summary": "Add a kitchen station",
+        "operationId": "postPosKitchenStations",
+        "description": "category_ids and item_ids routed here move from any other station.\n\nPermission: pos.kitchen.setup.",
+        "x-permission": "pos.kitchen.setup",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/pos.StationInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.Station"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/kitchen-stations/{id}": {
+      "put": {
+        "tags": [
+          "pos"
+        ],
+        "summary": "Change a kitchen station and its routes",
+        "operationId": "putPosKitchenStationsById",
+        "description": "Permission: pos.kitchen.setup.",
+        "x-permission": "pos.kitchen.setup",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/pos.StationInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.Station"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/kitchen-tickets": {
+      "post": {
+        "tags": [
+          "pos"
+        ],
+        "summary": "Send dishes to the kitchen",
+        "operationId": "postPosKitchenTickets",
+        "description": "Numbered per company and business day; each dish goes to its item's station, else its category's, else the first active station.\n\nPermission: pos.kitchen.send.",
+        "x-permission": "pos.kitchen.send",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/pos.TicketInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.Ticket"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "pos"
+        ],
+        "summary": "Kitchen Display tickets",
+        "operationId": "getPosKitchenTickets",
+        "description": "Last 12 hours with a dish still to cook or serve; served=true also lists finished ones.\n\nPermission: pos.kitchen.view, pos.kitchen.prepare or pos.kitchen.send.",
+        "x-permission": "pos.kitchen.view, pos.kitchen.prepare or pos.kitchen.send",
+        "parameters": [
+          {
+            "name": "station_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          },
+          {
+            "name": "served",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/pos.Ticket"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/kitchen-tickets/{id}": {
+      "get": {
+        "tags": [
+          "pos"
+        ],
+        "summary": "A kitchen ticket",
+        "operationId": "getPosKitchenTicketsById",
+        "description": "Permission: pos.kitchen.view, pos.kitchen.prepare or pos.kitchen.send.",
+        "x-permission": "pos.kitchen.view, pos.kitchen.prepare or pos.kitchen.send",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.Ticket"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/kitchen-lines/status": {
+      "post": {
+        "tags": [
+          "pos"
+        ],
+        "summary": "Move dishes along (preparing, ready, served)",
+        "operationId": "postPosKitchenLinesStatus",
+        "description": "Permission: pos.kitchen.prepare.",
+        "x-permission": "pos.kitchen.prepare",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/pos.LineStatusInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/pos.KitchenLine"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/kitchen-lines/{id}/void": {
+      "post": {
+        "tags": [
+          "pos"
+        ],
+        "summary": "Take back a dish the kitchen already has",
+        "operationId": "postPosKitchenLinesByIdVoid",
+        "description": "Needs pos.kitchen.void or a supervisor's override token; logged with the reason.\n\nPermission: pos.kitchen.send or pos.kitchen.void.",
+        "x-permission": "pos.kitchen.send or pos.kitchen.void",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/pos.KitchenVoidInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.KitchenLine"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/api/v1/pos/held-carts": {
       "post": {
         "tags": [
@@ -42175,6 +42557,127 @@
           "cart": {}
         }
       },
+      "pos.KitchenLine": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "line_no": {
+            "type": "integer"
+          },
+          "station_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "station_name": {
+            "type": "string"
+          },
+          "item_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "qty": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "uom": {
+            "type": "string"
+          },
+          "voided_qty": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "status": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "ready_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "served_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "pos.KitchenLineInput": {
+        "type": "object",
+        "properties": {
+          "item_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "name": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "qty": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "uom": {
+            "type": "string"
+          }
+        }
+      },
+      "pos.KitchenVoidInput": {
+        "type": "object",
+        "properties": {
+          "qty": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "override_token": {
+            "type": "string"
+          }
+        }
+      },
+      "pos.LineStatusInput": {
+        "type": "object",
+        "properties": {
+          "line_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      },
       "pos.LookupLot": {
         "type": "object",
         "properties": {
@@ -43027,6 +43530,64 @@
           }
         }
       },
+      "pos.Station": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "name": {
+            "type": "string"
+          },
+          "sort": {
+            "type": "integer"
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "category_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          },
+          "item_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        }
+      },
+      "pos.StationInput": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "sort": {
+            "type": "integer"
+          },
+          "is_active": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "category_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          },
+          "item_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        }
+      },
       "pos.StoredValueCard": {
         "type": "object",
         "properties": {
@@ -43388,6 +43949,84 @@
           },
           "version": {
             "type": "integer"
+          }
+        }
+      },
+      "pos.Ticket": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "ticket_no": {
+            "type": "integer"
+          },
+          "business_date": {
+            "type": "string"
+          },
+          "terminal_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "table_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "table_code": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "order_type": {
+            "type": "string"
+          },
+          "covers": {
+            "type": "integer"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "type": "string"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/pos.KitchenLine"
+            }
+          }
+        }
+      },
+      "pos.TicketInput": {
+        "type": "object",
+        "properties": {
+          "shift_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "table_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "label": {
+            "type": "string"
+          },
+          "order_type": {
+            "type": "string"
+          },
+          "covers": {
+            "type": "integer"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/pos.KitchenLineInput"
+            }
           }
         }
       },

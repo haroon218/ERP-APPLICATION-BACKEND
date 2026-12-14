@@ -371,6 +371,52 @@ func (s *Service) Routes() chi.Router {
 		return s.MoveDelivery(r.Context(), id, in)
 	}))
 
+	// Kitchens (R4, ADR-0041).
+	kitchenAny := auth.RequireAny(PermKitchenView, PermKitchenSend, PermKitchenPrepare, PermKitchenSetup)
+	r.With(kitchenAny).Get("/kitchen-stations", get(func(r *http.Request) (any, error) {
+		items, err := s.ListStations(r.Context())
+		return httpx.Page[Station]{Items: items}, err
+	}))
+	r.With(auth.Require(PermKitchenSetup)).Post("/kitchen-stations", post(http.StatusCreated, func(r *http.Request, in StationInput) (any, error) {
+		return s.SaveStation(r.Context(), uuid.Nil, in)
+	}))
+	r.With(auth.Require(PermKitchenSetup)).Put("/kitchen-stations/{id}", post(http.StatusOK, func(r *http.Request, in StationInput) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.SaveStation(r.Context(), id, in)
+	}))
+	r.With(auth.Require(PermKitchenSend)).Post("/kitchen-tickets", post(http.StatusCreated, func(r *http.Request, in TicketInput) (any, error) {
+		return s.SendTicket(r.Context(), in)
+	}))
+	r.With(auth.RequireAny(PermKitchenView, PermKitchenPrepare, PermKitchenSend)).Get("/kitchen-tickets", get(func(r *http.Request) (any, error) {
+		station, err := httpx.QueryUUID(r, "station_id")
+		if err != nil {
+			return nil, err
+		}
+		items, err := s.ListTickets(r.Context(), station, r.URL.Query().Get("served") == "true")
+		return httpx.Page[Ticket]{Items: items}, err
+	}))
+	r.With(auth.RequireAny(PermKitchenView, PermKitchenPrepare, PermKitchenSend)).Get("/kitchen-tickets/{id}", get(func(r *http.Request) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.GetTicket(r.Context(), id)
+	}))
+	r.With(auth.Require(PermKitchenPrepare)).Post("/kitchen-lines/status", post(http.StatusOK, func(r *http.Request, in LineStatusInput) (any, error) {
+		items, err := s.MoveLines(r.Context(), in)
+		return httpx.Page[KitchenLine]{Items: items}, err
+	}))
+	r.With(auth.RequireAny(PermKitchenSend, PermKitchenVoid)).Post("/kitchen-lines/{id}/void", post(http.StatusOK, func(r *http.Request, in KitchenVoidInput) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.VoidKitchenLine(r.Context(), id, in)
+	}))
+
 	// Offline sync.
 	r.With(auth.Require(PermSaleCreate)).Post("/sync", post(http.StatusOK, func(r *http.Request, in SyncInput) (any, error) {
 		return s.Sync(r.Context(), in)
