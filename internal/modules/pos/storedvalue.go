@@ -350,7 +350,9 @@ func (s *Service) GetLoyaltyProgram(ctx context.Context) (LoyaltyProgram, error)
 			return err
 		}
 		if p == nil {
-			return apperr.NotFound("loyalty programme")
+			// No programme yet: an off one at version 0 (saving it with version 0 creates it).
+			out = LoyaltyProgram{PointsPerUnit: dec.Zero, PointValue: dec.Zero, MinRedeemPoints: dec.Zero, Revalued: dec.Zero}
+			return nil
 		}
 		out = *p
 		return nil
