@@ -454,6 +454,9 @@ func routeGroups() []group {
 			{m: "PUT", p: "/inventory/promotions/{id}/active", sum: "Turn a promotion on or off", perm: "inventory.promotion.edit", in: struct {
 				Active bool `json:"is_active"`
 			}{}},
+			{m: "GET", p: "/inventory/items/{id}/pharma", sum: "A medicine's drug details", desc: "Generic name, strength, form, schedule (otc, prescription, controlled), DRAP registration and maximum retail price per base unit (X5). An item without any gets empty OTC details.", perm: "inventory.item.view", out: inventory.ItemPharma{}},
+			{m: "PUT", p: "/inventory/items/{id}/pharma", sum: "Set a medicine's drug details", desc: "Prescription and controlled medicines need the doctor and patient on every sale; no sale goes above the MRP.", perm: "inventory.item.edit", in: inventory.ItemPharma{}, out: inventory.ItemPharma{}},
+			{m: "GET", p: "/inventory/items/{id}/substitutes", sum: "Other brands of the same generic and strength", desc: "Active items with the same generic name and strength, most on hand first, then the cheapest.", perm: "inventory.item.view", out: inventory.Substitute{}, wrap: wrapItems},
 			{m: "GET", p: "/inventory/adjustments", sum: "List stock documents", perm: "inventory.adjustment.view", q: append(qs("kind", "status"), paging...), out: inventory.Adjustment{}, wrap: wrapItems},
 			{m: "POST", p: "/inventory/adjustments", sum: "Stock adjustment", perm: "inventory.adjustment.create", in: inventory.AdjustInput{}, out: inventory.Adjustment{}},
 			{m: "POST", p: "/inventory/write-offs", sum: "Write off stock (damage, expiry, theft); positive quantities", perm: "inventory.adjustment.write_off", in: inventory.AdjustInput{}, out: inventory.Adjustment{}},

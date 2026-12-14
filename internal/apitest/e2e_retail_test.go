@@ -233,6 +233,12 @@ func retailDay(t *testing.T, a *api, owner session, p provisioned) map[string]st
 // cashier is a till user added by the super admin through "Manage account".
 func (a *api) cashier(t *testing.T, p provisioned) session {
 	t.Helper()
+	return a.staff(t, p, "cashier")
+}
+
+// staff is a user with one built-in role (by code), added by the super admin through "Manage account".
+func (a *api) staff(t *testing.T, p provisioned, role string) session {
+	t.Helper()
 	manage := a.manageAccount(p)
 	var roles page[struct {
 		ID   string `json:"id"`
@@ -241,14 +247,14 @@ func (a *api) cashier(t *testing.T, p provisioned) session {
 	manage.get("/api/v1/roles", &roles)
 	roleID := ""
 	for _, r := range roles.Items {
-		if r.Code == "cashier" {
+		if r.Code == role {
 			roleID = r.ID
 		}
 	}
 	if roleID == "" {
-		t.Fatal("no cashier role")
+		t.Fatalf("no %s role", role)
 	}
-	email := "cashier@" + p.Slug + ".test"
+	email := role + "@" + p.Slug + ".test"
 	manage.post("/api/v1/users", map[string]any{"email": email, "full_name": "Bilal", "password": password,
 		"roles": []map[string]any{{"role_id": roleID, "company_id": p.CompanyID, "branch_id": p.BranchID}}}, nil)
 	var tok struct {
@@ -281,7 +287,7 @@ func (s session) trialBalance(t *testing.T, asOf string) map[string]string {
 
 // productionOrder makes qty of an item from a one-level recipe (component id → qty per unit) on day 3: recipe,
 // work order, release, completion (materials backflushed), close.
-func (s session) productionOrder(t *testing.T, p provisioned, itemID, qty string, recipe map[string]string) {
+func (s session) productionOrder(t *testing.T, p provisioned, itemID, qty string, recipe map[string]string, completion ...map[string]any) {
 	t.Helper()
 	var lines []map[string]any
 	for id, q := range recipe {
@@ -295,7 +301,13 @@ func (s session) productionOrder(t *testing.T, p provisioned, itemID, qty string
 	}
 	s.post("/api/v1/mfg/work-orders", map[string]any{"warehouse_id": p.WarehouseID, "date": at(3), "item_id": itemID, "bom_id": bom.ID, "qty": qty}, &wo)
 	s.call(http.MethodPost, "/api/v1/mfg/work-orders/"+wo.ID+"/release", nil, http.StatusOK, nil)
-	s.post("/api/v1/mfg/work-orders/"+wo.ID+"/completions", map[string]any{"date": at(3), "qty": qty, "final": true}, nil)
+	done := map[string]any{"date": at(3), "qty": qty, "final": true}
+	for _, c := range completion {
+		for k, v := range c {
+			done[k] = v
+		}
+	}
+	s.post("/api/v1/mfg/work-orders/"+wo.ID+"/completions", done, nil)
 	s.call(http.MethodPost, "/api/v1/mfg/work-orders/"+wo.ID+"/close", map[string]any{"date": at(3)}, http.StatusOK, &wo)
 	if wo.Status != "closed" {
 		t.Fatalf("work order after close = %+v", wo)

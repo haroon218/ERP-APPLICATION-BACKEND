@@ -554,6 +554,36 @@ func (s *Service) mount(r chi.Router) {
 		}
 		return http.StatusNoContent, nil, s.DeletePrice(r.Context(), listID, priceID)
 	}))
+	// Pharmacy (X5, ADR-0048): drug details and substitutes.
+	r.Get("/inventory/items/{id}/pharma", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		itemID, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		p, err := s.GetPharma(r.Context(), itemID)
+		return http.StatusOK, p, err
+	}))
+	r.Put("/inventory/items/{id}/pharma", h("inventory.item.edit", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		itemID, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		var p ItemPharma
+		if err := httpx.Decode(w, r, &p); err != nil {
+			return 0, nil, err
+		}
+		p.ItemID = itemID
+		p, err = s.SavePharma(r.Context(), p)
+		return http.StatusOK, p, err
+	}))
+	r.Get("/inventory/items/{id}/substitutes", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		itemID, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		rows, err := s.Substitutes(r.Context(), itemID)
+		return http.StatusOK, map[string]any{"items": rows}, err
+	}))
 	r.Get("/inventory/promotions", h("inventory.promotion.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
 		rows, err := s.ListPromotions(r.Context(), id.CompanyID)
 		return http.StatusOK, map[string]any{"items": rows}, err

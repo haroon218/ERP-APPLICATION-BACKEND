@@ -346,6 +346,7 @@ func init() {
 
 	// retail (X1, ADR-0047)
 	describe("inventory.shrinkage", nil, with(dates, "warehouse_id")...)
+	describe("pharmacy.controlled_register", nil, with(dates, "item_id")...)
 
 	// audit (§3.10)
 	describe("audit.user_activity", toReport("audit.document_history", "entity", "entity", "entity_id", "entity_id"),

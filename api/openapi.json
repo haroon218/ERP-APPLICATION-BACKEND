@@ -4823,6 +4823,136 @@
         }
       }
     },
+    "/api/v1/inventory/items/{id}/pharma": {
+      "get": {
+        "tags": [
+          "inventory"
+        ],
+        "summary": "A medicine's drug details",
+        "operationId": "getInventoryItemsByIdPharma",
+        "description": "Generic name, strength, form, schedule (otc, prescription, controlled), DRAP registration and maximum retail price per base unit (X5). An item without any gets empty OTC details.\n\nPermission: inventory.item.view.",
+        "x-permission": "inventory.item.view",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inventory.ItemPharma"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "inventory"
+        ],
+        "summary": "Set a medicine's drug details",
+        "operationId": "putInventoryItemsByIdPharma",
+        "description": "Prescription and controlled medicines need the doctor and patient on every sale; no sale goes above the MRP.\n\nPermission: inventory.item.edit.",
+        "x-permission": "inventory.item.edit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/inventory.ItemPharma"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inventory.ItemPharma"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/inventory/items/{id}/substitutes": {
+      "get": {
+        "tags": [
+          "inventory"
+        ],
+        "summary": "Other brands of the same generic and strength",
+        "operationId": "getInventoryItemsByIdSubstitutes",
+        "description": "Active items with the same generic name and strength, most on hand first, then the cheapest.\n\nPermission: inventory.item.view.",
+        "x-permission": "inventory.item.view",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/inventory.Substitute"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/api/v1/inventory/adjustments": {
       "get": {
         "tags": [
@@ -33153,6 +33283,9 @@
           },
           "base_currency": {
             "type": "string"
+          },
+          "industry_template": {
+            "type": "string"
           }
         }
       },
@@ -36811,6 +36944,39 @@
           }
         }
       },
+      "inventory.ItemPharma": {
+        "type": "object",
+        "properties": {
+          "item_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "generic_name": {
+            "type": "string"
+          },
+          "strength": {
+            "type": "string"
+          },
+          "dosage_form": {
+            "type": "string"
+          },
+          "schedule": {
+            "type": "string"
+          },
+          "drap_reg_no": {
+            "type": "string"
+          },
+          "mrp": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Decimal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "inventory.ItemPlanning": {
         "type": "object",
         "properties": {
@@ -37700,6 +37866,42 @@
           },
           "display": {
             "type": "string"
+          }
+        }
+      },
+      "inventory.Substitute": {
+        "type": "object",
+        "properties": {
+          "item_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "strength": {
+            "type": "string"
+          },
+          "dosage_form": {
+            "type": "string"
+          },
+          "sale_price": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "mrp": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Decimal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "on_hand": {
+            "$ref": "#/components/schemas/Decimal"
           }
         }
       },
@@ -43534,6 +43736,22 @@
             "items": {
               "$ref": "#/components/schemas/pos.LookupLot"
             }
+          },
+          "schedule": {
+            "type": "string"
+          },
+          "generic_name": {
+            "type": "string"
+          },
+          "mrp": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Decimal"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
@@ -44026,6 +44244,16 @@
           },
           "notes": {
             "type": "string"
+          },
+          "prescription": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/sales.Prescription"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "client_uuid": {
             "$ref": "#/components/schemas/UUID"
@@ -45126,6 +45354,16 @@
           },
           "lot_id": {
             "$ref": "#/components/schemas/UUID"
+          },
+          "lot_no": {
+            "type": "string"
+          },
+          "expiry_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
           },
           "entered_qty": {
             "$ref": "#/components/schemas/Decimal"
@@ -49511,6 +49749,16 @@
       "sales.Invoice": {
         "type": "object",
         "properties": {
+          "prescription": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/sales.Prescription"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "id": {
             "$ref": "#/components/schemas/UUID"
           },
@@ -50614,6 +50862,29 @@
           }
         }
       },
+      "sales.Prescription": {
+        "type": "object",
+        "properties": {
+          "doctor_name": {
+            "type": "string"
+          },
+          "doctor_reg_no": {
+            "type": "string"
+          },
+          "patient_name": {
+            "type": "string"
+          },
+          "patient_phone": {
+            "type": "string"
+          },
+          "rx_no": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "string"
+          }
+        }
+      },
       "sales.ProfitRow": {
         "type": "object",
         "properties": {
@@ -51007,6 +51278,16 @@
             "anyOf": [
               {
                 "$ref": "#/components/schemas/sales.InstallmentInput"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "prescription": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/sales.Prescription"
               },
               {
                 "type": "null"

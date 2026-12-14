@@ -96,7 +96,9 @@ type SaleInput struct {
 	NoAutoApply bool `json:"no_auto_apply"`
 	// Installments splits what is left on credit into a payment plan.
 	Installments *InstallmentInput `json:"installments"`
-	Notes        string            `json:"notes"`
+	// Prescription: doctor and patient, needed when the sale has prescription or controlled medicines (X5).
+	Prescription *Prescription `json:"prescription"`
+	Notes        string        `json:"notes"`
 	// ClientUUID makes the sale idempotent (offline POS): the same id posts once.
 	ClientUUID uuid.UUID  `json:"client_uuid"`
 	OfflineAt  *time.Time `json:"offline_at"`
@@ -211,6 +213,7 @@ type saleEnv struct {
 	itemCats    map[uuid.UUID]uuid.UUID
 	srcType     string // source written on stock moves
 	srcID       uuid.UUID
+	pharma      map[uuid.UUID]inventory.ItemPharma // drug details of the sale's items (X5): MRP
 }
 
 // CreateSaleTx is CreateSale inside the caller's transaction (used by POS, approval notes and the
@@ -348,6 +351,9 @@ func (s *Service) CreateSaleTx(ctx context.Context, tx pgx.Tx, in SaleInput) (Sa
 	if in.Kind == "pos" {
 		prefix, docType = "POS", "sales.pos"
 	}
+	if env.pharma, err = checkPharmacy(ctx, tx, preps, in.Prescription); err != nil {
+		return out, err
+	}
 	docNo, err := numbering.Next(ctx, tx, in.CompanyID, docType, prefix)
 	if err != nil {
 		return out, err
@@ -359,6 +365,9 @@ func (s *Service) CreateSaleTx(ctx context.Context, tx pgx.Tx, in SaleInput) (Sa
 		env.invoiceID, who.TenantID, in.CompanyID, nullUUID(branchID), docNo, date, in.Kind, nullUUID(in.CustomerID), nullUUID(in.SalespersonID),
 		in.WarehouseID, nullUUID(in.ShiftID), nullUUID(env.priceListID), nullUUID(in.salesOrderID), nullUUID(in.approvalNoteID),
 		nullStr(in.Notes), nullUUID(in.ClientUUID), in.OfflineAt, userID(ctx)); err != nil {
+		return out, err
+	}
+	if err := savePrescription(ctx, tx, who.TenantID, in.CompanyID, env.invoiceID, date, in.Prescription, userID(ctx)); err != nil {
 		return out, err
 	}
 
@@ -790,6 +799,11 @@ func (s *Service) postLine(ctx context.Context, tx pgx.Tx, env saleEnv, lineNo i
 	if price.IsNegative() {
 		return lo, apperr.Validation("bad_price", "line %d: the price cannot be negative", lineNo)
 	}
+	if !l.IsFree && basis == "qty" {
+		if err := checkMRP(env.pharma, item, price, one.Factor, lineNo); err != nil {
+			return lo, err
+		}
+	}
 	if !l.trustedPrice {
 		if err := checkPricePermissions(ctx, tx, item, l, basis, price, uomID, one.Factor, env); err != nil {
 			return lo, err
@@ -1166,12 +1180,14 @@ type InvoiceLine struct {
 
 // Invoice is a stored sale with its lines.
 type Invoice struct {
-	ID         uuid.UUID `json:"id"`
-	DocNo      string    `json:"doc_no"`
-	Date       time.Time `json:"doc_date"`
-	Kind       string    `json:"kind"`
-	Status     string    `json:"status"`
-	CustomerID uuid.UUID `json:"customer_id"`
+	// Prescription of a pharmacy sale (X5), when one was given.
+	Prescription *Prescription `json:"prescription,omitempty"`
+	ID           uuid.UUID     `json:"id"`
+	DocNo        string        `json:"doc_no"`
+	Date         time.Time     `json:"doc_date"`
+	Kind         string        `json:"kind"`
+	Status       string        `json:"status"`
+	CustomerID   uuid.UUID     `json:"customer_id"`
 	// CustomerName is empty for a walk-in sale.
 	CustomerName  string      `json:"customer_name,omitempty"`
 	Warehouse     uuid.UUID   `json:"warehouse_id"`
@@ -1260,7 +1276,8 @@ func getInvoiceTx(ctx context.Context, tx pgx.Tx, invoiceID uuid.UUID) (Invoice,
 		}
 		inv.Taxes = codeTotals(entries)
 	}
-	return inv, nil
+	inv.Prescription, err = PrescriptionOf(ctx, tx, inv.ID)
+	return inv, err
 }
 
 // GetInvoice returns a sale with its lines.

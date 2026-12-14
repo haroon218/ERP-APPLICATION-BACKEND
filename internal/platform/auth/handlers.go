@@ -144,6 +144,9 @@ type MeCompany struct {
 	Code         string    `json:"code"`
 	Name         string    `json:"name"`
 	BaseCurrency string    `json:"base_currency"`
+	// IndustryTemplate is the template the company was made from (pharmacy, restaurant...), for screens that
+	// show industry details (X5: medicine details). Empty when none.
+	IndustryTemplate string `json:"industry_template,omitempty"`
 }
 
 func (h *Handlers) me(w http.ResponseWriter, r *http.Request) {
@@ -166,7 +169,7 @@ func (h *Handlers) me(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		rows, err := tx.Query(ctx, `
-			SELECT id, code, name, base_currency::text FROM core.companies
+			SELECT id, code, name, base_currency::text, coalesce(industry_template, '') FROM core.companies
 			WHERE deleted_at IS NULL AND ($1 OR id = ANY($2))
 			ORDER BY name`, az.AllCompany, az.CompanyIDs)
 		if err != nil {
@@ -176,7 +179,7 @@ func (h *Handlers) me(w http.ResponseWriter, r *http.Request) {
 		out.Companies = []MeCompany{}
 		for rows.Next() {
 			var c MeCompany
-			if err := rows.Scan(&c.ID, &c.Code, &c.Name, &c.BaseCurrency); err != nil {
+			if err := rows.Scan(&c.ID, &c.Code, &c.Name, &c.BaseCurrency, &c.IndustryTemplate); err != nil {
 				return err
 			}
 			out.Companies = append(out.Companies, c)

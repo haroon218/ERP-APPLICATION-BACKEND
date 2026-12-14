@@ -202,7 +202,8 @@ func (s *Service) ListItems(ctx context.Context, f ItemFilter) (Page[ItemDetail]
 		rows, err := tx.Query(ctx, `SELECT `+detailCols+` FROM inventory.items i JOIN inventory.uoms u ON u.id = i.base_uom_id
 			WHERE i.company_id = $1
 			  AND (i.deleted_at IS NOT NULL) = $2
-			  AND ($3 = '' OR i.name ILIKE '%' || $3 || '%' OR i.code ILIKE $3 || '%')
+			  AND ($3 = '' OR i.name ILIKE '%' || $3 || '%' OR i.code ILIKE $3 || '%'
+			       OR EXISTS (SELECT 1 FROM inventory.item_pharma ph WHERE ph.item_id = i.id AND ph.generic_name ILIKE '%' || $3 || '%'))
 			  AND ($4::uuid IS NULL OR i.category_id = $4)
 			  AND ($5 = '' OR i.item_type = $5)
 			  AND ($6 = '' OR i.status = $6)

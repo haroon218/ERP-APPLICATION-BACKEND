@@ -54,6 +54,8 @@ type BillLine struct {
 	ItemID         uuid.UUID   `json:"item_id"`
 	ItemName       string      `json:"item_name"`
 	LotID          uuid.UUID   `json:"lot_id"`
+	LotNo          string      `json:"lot_no,omitempty"` // the batch, for a return of that batch (X5)
+	ExpiryDate     *time.Time  `json:"expiry_date,omitempty"`
 	EnteredQty     dec.Decimal `json:"entered_qty"`
 	EnteredUom     uuid.UUID   `json:"entered_uom_id"`
 	Qty            dec.Decimal `json:"qty"`
@@ -106,9 +108,11 @@ func loadBillLines(ctx context.Context, tx pgx.Tx, billID uuid.UUID) ([]BillLine
 	rows, err := tx.Query(ctx, `
 		SELECT l.id, l.line_no, coalesce(l.grn_line_id, `+zeroID+`), coalesce(gl.grn_id, `+zeroID+`), coalesce(gl.warehouse_id, b.warehouse_id),
 			l.item_id, i.name, l.lot_id, l.entered_qty, l.entered_uom_id, l.qty, l.qty2, l.unit_price, l.line_total, l.landed_cost, l.grn_value,
-			l.returned_qty, coalesce(l.count_method, ''), coalesce(l.tax_group_id, `+zeroID+`), l.tax_amount, l.tax_recoverable, l.wht_amount
+			l.returned_qty, coalesce(l.count_method, ''), coalesce(l.tax_group_id, `+zeroID+`), l.tax_amount, l.tax_recoverable, l.wht_amount,
+			coalesce(lt.lot_no, ''), lt.expiry_date
 		FROM purchase.vendor_bill_lines l JOIN purchase.vendor_bills b ON b.id = l.vendor_bill_id JOIN inventory.items i ON i.id = l.item_id
 		LEFT JOIN purchase.grn_lines gl ON gl.id = l.grn_line_id
+		LEFT JOIN inventory.lots lt ON lt.id = l.lot_id
 		WHERE l.vendor_bill_id = $1 ORDER BY l.line_no`, billID)
 	if err != nil {
 		return nil, err
@@ -117,7 +121,7 @@ func loadBillLines(ctx context.Context, tx pgx.Tx, billID uuid.UUID) ([]BillLine
 		var l BillLine
 		err := r.Scan(&l.ID, &l.LineNo, &l.GRNLineID, &l.GRNID, &l.WarehouseID, &l.ItemID, &l.ItemName, &l.LotID, &l.EnteredQty, &l.EnteredUom,
 			&l.Qty, &l.Qty2, &l.UnitPrice, &l.LineTotal, &l.LandedCost, &l.GRNValue, &l.ReturnedQty, &l.CountMethod,
-			&l.TaxGroupID, &l.TaxAmount, &l.TaxRecoverable, &l.WHTAmount)
+			&l.TaxGroupID, &l.TaxAmount, &l.TaxRecoverable, &l.WHTAmount, &l.LotNo, &l.ExpiryDate)
 		return l, err
 	})
 }

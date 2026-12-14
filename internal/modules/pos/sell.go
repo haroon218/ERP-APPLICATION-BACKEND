@@ -60,6 +60,11 @@ type LookupResult struct {
 	// sale takes them): status ok, not past their date, with stock in the terminal's warehouse. At
 	// most five; empty for an item without batches. Expired batches never appear (pharmacy rule).
 	Lots []LookupLot `json:"lots,omitempty"`
+	// Pharmacy (X5): the schedule (prescription and controlled medicines need the doctor and patient), the
+	// generic name and the maximum retail price of one base unit. Empty for items without drug details.
+	Schedule string       `json:"schedule,omitempty"`
+	Generic  string       `json:"generic_name,omitempty"`
+	MRP      *dec.Decimal `json:"mrp,omitempty"`
 }
 
 // LookupLot is one batch on hand, for the pharmacist to see or pick.
@@ -236,6 +241,11 @@ func lookupTx(ctx context.Context, tx pgx.Tx, companyID, terminalID uuid.UUID, c
 			return out, err
 		}
 	}
+	if ph, err := inventory.PharmaOf(ctx, tx, []uuid.UUID{out.ItemID}); err != nil {
+		return out, err
+	} else if p, ok := ph[out.ItemID]; ok {
+		out.Schedule, out.Generic, out.MRP = p.Schedule, p.GenericName, p.MRP
+	}
 	if out.ItemType == "combo" {
 		if out.Stock, err = mfg.ComboAvailable(ctx, tx, companyID, out.ItemID, warehouseID); err != nil {
 			return out, err
@@ -262,6 +272,8 @@ type SaleInput struct {
 	Tenders        []sales.Tender   `json:"tenders"`
 	OverrideCredit bool             `json:"override_credit"`
 	Notes          string           `json:"notes"`
+	// Prescription: doctor and patient for prescription and controlled medicines (X5, ADR-0048).
+	Prescription *sales.Prescription `json:"prescription"`
 	// ClientUUID is the receipt id made by the register; the same id posts once (offline replay).
 	ClientUUID uuid.UUID `json:"client_uuid"`
 	// OfflineAt is when the receipt was rung up with the register offline. Sent through /pos/sync,
@@ -513,7 +525,7 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 		CompanyID: id.CompanyID, Kind: "pos", CustomerID: in.CustomerID, WarehouseID: warehouseID, SalespersonID: in.SalespersonID,
 		ShiftID: sh.ID, DocDate: postDate.Format("2006-01-02"), DueDateStr: in.DueDate, Lines: in.Lines,
 		OverrideCredit: in.OverrideCredit || (lenient && in.CustomerID != uuid.Nil), Notes: in.Notes,
-		ClientUUID: in.ClientUUID, OfflineAt: in.OfflineAt,
+		ClientUUID: in.ClientUUID, OfflineAt: in.OfflineAt, Prescription: in.Prescription,
 	}
 	// shift_close: revenue and counter money wait for the shift's summary journal. A receipt posted
 	// on another date (offline, moved out of a closed period) or into a closed shift posts in full.
