@@ -35,11 +35,18 @@ func applyRoleTemplate(ctx context.Context, tx pgx.Tx, tenantID, _ uuid.UUID, se
 	if err := json.Unmarshal(section, &roles); err != nil {
 		return fmt.Errorf("roles: %w", err)
 	}
+	_, err := addRoles(ctx, tx, tenantID, roles)
+	return err
+}
+
+// addRoles adds the roles the account does not have yet and returns the names of those it added.
+func addRoles(ctx context.Context, tx pgx.Tx, tenantID uuid.UUID, roles []TemplateRole) ([]string, error) {
+	var added []string
 	for _, r := range roles {
 		r.Code, r.Name = strings.TrimSpace(r.Code), strings.TrimSpace(r.Name)
 		perms := r.Expand()
 		if r.Code == "" || r.Name == "" || len(perms) == 0 {
-			return fmt.Errorf("role %q: needs a code, a name and permissions that are in the catalog", r.Code)
+			return nil, fmt.Errorf("role %q: needs a code, a name and permissions that are in the catalog", r.Code)
 		}
 		var roleID uuid.UUID
 		err := tx.QueryRow(ctx, `
@@ -49,11 +56,12 @@ func applyRoleTemplate(ctx context.Context, tx pgx.Tx, tenantID, _ uuid.UUID, se
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("role %s: %w", r.Code, err)
+			return nil, fmt.Errorf("role %s: %w", r.Code, err)
 		}
 		if err := insertRolePermissions(ctx, tx, tenantID, roleID, perms); err != nil {
-			return fmt.Errorf("role %s: %w", r.Code, err)
+			return nil, fmt.Errorf("role %s: %w", r.Code, err)
 		}
+		added = append(added, r.Name)
 	}
-	return nil
+	return added, nil
 }

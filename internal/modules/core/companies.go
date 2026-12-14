@@ -254,6 +254,9 @@ func createCompanyTx(ctx context.Context, tx pgx.Tx, in CompanyInput) (Company, 
 		}
 		c.branchID, c.warehouseID = branchID, warehouseID
 	}
+	if err := companyModulesOn(ctx, tx, id.TenantID, companyID); err != nil {
+		return Company{}, err
+	}
 	if err := audit.Write(ctx, tx, "core.company", companyID, audit.ActionCreate, nil, c); err != nil {
 		return Company{}, err
 	}

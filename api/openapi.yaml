@@ -20951,6 +20951,10 @@ components:
           type: "string"
         version:
           type: "integer"
+        added_roles:
+          type: "array"
+          items:
+            type: "string"
     core.FiscalPeriod:
       type: "object"
       properties:
@@ -21139,6 +21143,10 @@ components:
         created_at:
           type: "string"
           format: "date-time"
+        added_roles:
+          type: "array"
+          items:
+            type: "string"
     core.PlatformCompanyInput:
       type: "object"
       properties:

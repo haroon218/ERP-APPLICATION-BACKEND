@@ -33727,6 +33727,12 @@
           },
           "version": {
             "type": "integer"
+          },
+          "added_roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -34013,6 +34019,12 @@
           "created_at": {
             "type": "string",
             "format": "date-time"
+          },
+          "added_roles": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },

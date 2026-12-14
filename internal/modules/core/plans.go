@@ -45,6 +45,8 @@ type CompanyModules struct {
 	All     []string `json:"all"`     // every module key
 	Plan    string   `json:"plan"`    // plan name, empty without a plan
 	Version int      `json:"version"`
+	// AddedRoles names the job roles the last change added (S3, ADR-0046); only in the answer to a change.
+	AddedRoles []string `json:"added_roles,omitempty"`
 }
 
 // ListPlans returns the active plans in order.
@@ -237,10 +239,13 @@ func (s *Service) GetCompanyModules(ctx context.Context) (CompanyModules, error)
 // SetOwnCompanyModules switches the current company's modules within the account's plan (company admin).
 func (s *Service) SetOwnCompanyModules(ctx context.Context, in ModulesInput) (CompanyModules, error) {
 	id, _ := tenancy.From(ctx)
-	if _, err := s.SetCompanyModules(ctx, id.TenantID, id.CompanyID, in); err != nil {
+	c, err := s.SetCompanyModules(ctx, id.TenantID, id.CompanyID, in)
+	if err != nil {
 		return CompanyModules{}, err
 	}
-	return s.GetCompanyModules(ctx)
+	out, err := s.GetCompanyModules(ctx)
+	out.AddedRoles = c.AddedRoles
+	return out, err
 }
 
 // ---- HTTP ----

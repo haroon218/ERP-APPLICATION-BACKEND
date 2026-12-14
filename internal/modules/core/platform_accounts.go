@@ -59,6 +59,8 @@ type PlatformCompany struct {
 	Modules   []string  `json:"modules"`
 	Version   int       `json:"version"`
 	CreatedAt time.Time `json:"created_at"`
+	// AddedRoles names the job roles that switching modules on just added to the account (S3, ADR-0046).
+	AddedRoles []string `json:"added_roles,omitempty"`
 }
 
 // PlatformCompanyInput adds a company to an existing account.
@@ -400,8 +402,15 @@ func (s *Service) SetCompanyModules(ctx context.Context, tenantID, companyID uui
 		if err != nil {
 			return err
 		}
+		if out.AddedRoles, err = switchedOn(ctx, tx, tenantID, companyID, newlyOn(before, out.Modules)); err != nil {
+			return err
+		}
+		after := map[string]any{"modules": out.Modules}
+		if len(out.AddedRoles) > 0 {
+			after["roles_added"] = out.AddedRoles
+		}
 		return audit.Write(ctx, tx, "core.company", companyID, audit.ActionUpdate,
-			map[string]any{"modules": before}, byOperator(ctx, map[string]any{"modules": out.Modules}))
+			map[string]any{"modules": before}, byOperator(ctx, after))
 	})
 	if err != nil {
 		return PlatformCompany{}, err
