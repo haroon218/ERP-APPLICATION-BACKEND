@@ -26,19 +26,20 @@ func TestE2EIndustryTemplates(t *testing.T) {
 		code     string
 		modules  string // the template's modules, besides quick_flows (and projects, which owns no screens yet)
 		features string // the item features a new item starts with
+		roles    string // the job roles the template adds to the standard ones (S1, ADR-0044)
 	}{
-		{"retail", "pos credit", "multi_unit"},
-		{"wholesale", "purchase_advanced sales_advanced credit wms", "multi_unit bins"},
-		{"restaurant", "pos restaurant assembly", "multi_unit"},
-		{"bakery", "pos assembly", "lot expiry multi_unit"},
-		{"pharmacy", "pos purchase_advanced credit", "lot expiry multi_unit"},
-		{"apparel", "pos credit", "variants"},
-		{"electronics", "pos purchase_advanced credit", "serial"},
-		{"manufacturing", "purchase_advanced sales_advanced wms assembly manufacturing hr payroll", "lot bins multi_unit"},
-		{"process_manufacturing", "purchase_advanced sales_advanced wms assembly manufacturing", "lot expiry"},
-		{"fmcg", "purchase_advanced sales_advanced credit wms", "multi_unit lot expiry"},
-		{"construction", "purchase_advanced hr payroll fixed_assets", "multi_unit"},
-		{"services", "sales_advanced credit hr payroll", ""},
+		{"retail", "pos credit", "multi_unit", "supervisor sales_associate stock_clerk"},
+		{"wholesale", "purchase_advanced sales_advanced credit wms", "multi_unit bins", "sales_rep dispatcher purchaser"},
+		{"restaurant", "pos restaurant assembly", "multi_unit", "waiter kitchen supervisor"},
+		{"bakery", "pos assembly", "lot expiry multi_unit", "production supervisor sales_associate"},
+		{"pharmacy", "pos purchase_advanced credit", "lot expiry multi_unit", "pharmacist supervisor purchaser"},
+		{"apparel", "pos credit", "variants", "sales_associate supervisor stock_clerk"},
+		{"electronics", "pos purchase_advanced credit", "serial", "sales_associate supervisor purchaser"},
+		{"manufacturing", "purchase_advanced sales_advanced wms assembly manufacturing hr payroll", "lot bins multi_unit", "production qc planner purchaser"},
+		{"process_manufacturing", "purchase_advanced sales_advanced wms assembly manufacturing", "lot expiry", "production qc planner"},
+		{"fmcg", "purchase_advanced sales_advanced credit wms", "multi_unit lot expiry", "sales_rep dispatcher purchaser"},
+		{"construction", "purchase_advanced hr payroll fixed_assets", "multi_unit", "site_engineer purchaser"},
+		{"services", "sales_advanced credit hr payroll", "", "sales_rep project_manager"},
 	}
 	for _, c := range cases {
 		t.Run(c.code, func(t *testing.T) {
@@ -59,6 +60,32 @@ func TestE2EIndustryTemplates(t *testing.T) {
 				}
 				if got != want {
 					t.Errorf("module %s usable = %v, want %v", mod, got, want)
+				}
+			}
+
+			// The template's job roles are there next to the standard ones.
+			var roles page[struct {
+				Code        string   `json:"code"`
+				Permissions []string `json:"permissions"`
+			}]
+			s.get("/api/v1/roles", &roles)
+			have := map[string][]string{}
+			for _, r := range roles.Items {
+				have[r.Code] = r.Permissions
+			}
+			for _, code := range append(strings.Fields(c.roles), "owner", "manager", "cashier") {
+				if _, ok := have[code]; !ok {
+					t.Errorf("role %s missing; roles %v", code, have)
+				}
+			}
+			if c.code == "restaurant" {
+				kitchen := strings.Join(have["kitchen"], " ")
+				waiter := " " + strings.Join(have["waiter"], " ") + " "
+				if !strings.Contains(kitchen, "pos.kitchen.prepare") || strings.Contains(kitchen, "pos.sale.") {
+					t.Errorf("kitchen role = %s", kitchen)
+				}
+				if !strings.Contains(waiter, " pos.kitchen.send ") || strings.Contains(waiter, " pos.shift.close ") || strings.Contains(waiter, " pos.sale.void ") {
+					t.Errorf("waiter role = %s", waiter)
 				}
 			}
 

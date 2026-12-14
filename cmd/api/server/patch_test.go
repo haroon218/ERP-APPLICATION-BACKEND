@@ -53,6 +53,9 @@ func TestReferenceDataPatch(t *testing.T) {
 	exec(`DELETE FROM acct.accounts WHERE company_id = $1 AND code = '6390'`, tn.CompanyID)
 	exec(`DELETE FROM core.role_permissions WHERE role_id IN (SELECT id FROM core.roles WHERE tenant_id = $1 AND code = 'cashier')`, tn.TenantID)
 	exec(`DELETE FROM core.roles WHERE tenant_id = $1 AND code = 'cashier'`, tn.TenantID)
+	// The pharmacy template's job role (S1, ADR-0044) an older release did not seed.
+	exec(`DELETE FROM core.role_permissions WHERE role_id IN (SELECT id FROM core.roles WHERE tenant_id = $1 AND code = 'pharmacist')`, tn.TenantID)
+	exec(`DELETE FROM core.roles WHERE tenant_id = $1 AND code = 'pharmacist'`, tn.TenantID)
 
 	// Changes the account made, which the patch must keep.
 	exec(`UPDATE inventory.uoms SET name = 'Kilo' WHERE tenant_id = $1 AND code = 'kg'`, tn.TenantID)
@@ -94,6 +97,13 @@ func TestReferenceDataPatch(t *testing.T) {
 		if n := count(`SELECT count(*) FROM core.role_permissions WHERE role_id IN
 			(SELECT id FROM core.roles WHERE tenant_id = $1 AND code = 'cashier')`, tn.TenantID); n == 0 {
 			t.Errorf("run %d: cashier role not restored with its permissions", run)
+		}
+		if n := count(`SELECT count(*) FROM core.role_permissions WHERE permission = 'inventory.lot.view' AND role_id IN
+			(SELECT id FROM core.roles WHERE tenant_id = $1 AND code = 'pharmacist' AND is_system)`, tn.TenantID); n != 1 {
+			t.Errorf("run %d: pharmacist role from the pharmacy template not restored: %d", run, n)
+		}
+		if n := count(`SELECT count(*) FROM core.roles WHERE tenant_id = $1 AND code IN ('waiter', 'production')`, tn.TenantID); n != 0 {
+			t.Errorf("run %d: roles of templates the account does not use: %d", run, n)
 		}
 		if n := count(`SELECT count(*) FROM core.fiscal_years WHERE company_id = $1`, tn.CompanyID); n != fyBefore+1 {
 			t.Errorf("run %d: fiscal years %d, want %d (the year containing %s added once)", run, n, fyBefore+1, nextYear.Format("2006-01-02"))
