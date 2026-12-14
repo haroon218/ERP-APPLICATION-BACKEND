@@ -339,6 +339,10 @@ func init() {
 	describe("pos.cashier_performance", nil, pos...).group(posGroupings)
 	describe("pos.void_discount_audit", toDoc("sales.invoice", "doc_id"), with(pos, "action(void|discount|discount_override|override)")...)
 	describe("pos.hourly_heatmap", nil, pos...).group(posGroupings)
+	// restaurant (R6, ADR-0043)
+	for _, id := range []string{"pos.order_types", "pos.tables", "pos.modifier_sales", "pos.kitchen_voids", "pos.kitchen_times", "pos.riders", "pos.coupons", "pos.food_cost"} {
+		describe(id, nil, with(dates, "terminal_id")...)
+	}
 
 	// audit (§3.10)
 	describe("audit.user_activity", toReport("audit.document_history", "entity", "entity", "entity_id", "entity_id"),
