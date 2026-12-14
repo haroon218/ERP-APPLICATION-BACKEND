@@ -432,6 +432,10 @@ func (s *Service) Routes() chi.Router {
 		}
 		return s.SaveCoupon(r.Context(), id, in)
 	}))
+	// Promotions running now on a cart (X1, ADR-0047).
+	r.With(auth.Require(PermSaleCreate)).Post("/promotions/quote", post(http.StatusOK, func(r *http.Request, in QuoteInput) (any, error) {
+		return s.QuotePromotions(r.Context(), in)
+	}))
 	r.With(auth.Require(PermSaleCreate)).Post("/coupons/check", post(http.StatusOK, func(r *http.Request, in CouponCheck) (any, error) {
 		return s.CheckCoupon(r.Context(), in)
 	}))

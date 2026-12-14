@@ -615,6 +615,11 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 	// Line discounts above the register's limit (any discount, for a cashier who may give none)
 	// need pos.discount.override: the cashier's own, or a supervisor's token.
 	// The coupon's discount is approved by the coupon: it is taken off the line discounts first.
+	// A promotion approves what it gives its own line (X1, ADR-0047), before the coupon.
+	promoAllow, err := recordPromotions(ctx, tx, id, in, res)
+	if err != nil {
+		return out, err
+	}
 	allowance := dec.Zero
 	if hasCoupon {
 		c, disc, err := couponFor(ctx, tx, id.CompanyID, in.CouponCode, date, res.Subtotal)
@@ -624,8 +629,12 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 		case err == nil:
 			allowance = disc
 			used := dec.Zero
-			for _, l := range in.Lines {
-				used = used.Add(dec.Money(l.Discount))
+			for i, l := range in.Lines {
+				d := dec.Money(l.Discount)
+				if i < len(promoAllow) {
+					d = d.Sub(minDec(d, promoAllow[i]))
+				}
+				used = used.Add(d)
 			}
 			if used.GreaterThan(disc) {
 				used = disc
@@ -648,6 +657,12 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 		}
 		disc := dec.Money(l.Discount)
 		gross := res.Lines[i].LineTotal.Add(disc)
+		if i < len(promoAllow) && promoAllow[i].IsPositive() {
+			disc = disc.Sub(minDec(disc, promoAllow[i]))
+			if !disc.IsPositive() {
+				continue
+			}
+		}
 		if allowance.IsPositive() {
 			take := disc
 			if take.GreaterThan(allowance) {

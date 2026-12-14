@@ -4733,6 +4733,52 @@
         }
       }
     },
+    "/api/v1/inventory/promotions/{id}": {
+      "put": {
+        "tags": [
+          "inventory"
+        ],
+        "summary": "Change a promotion",
+        "operationId": "putInventoryPromotionsById",
+        "description": "Receipts already sold keep what they were given.\n\nPermission: inventory.promotion.edit.",
+        "x-permission": "inventory.promotion.edit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/inventory.Promotion"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/inventory.Promotion"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/api/v1/inventory/promotions/{id}/active": {
       "put": {
         "tags": [
@@ -12722,6 +12768,52 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/pos.Coupon"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/promotions/quote": {
+      "post": {
+        "tags": [
+          "pos"
+        ],
+        "summary": "What the promotions running now give a cart",
+        "operationId": "postPosPromotionsQuote",
+        "description": "One answer line per cart line, in order; the sale works the same quote out again.\n\nPermission: pos.sale.create.",
+        "x-permission": "pos.sale.create",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/pos.QuoteInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.Quote"
                 }
               }
             }
@@ -36983,6 +37075,20 @@
           }
         }
       },
+      "inventory.LinePromo": {
+        "type": "object",
+        "properties": {
+          "promotion_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "name": {
+            "type": "string"
+          },
+          "discount": {
+            "$ref": "#/components/schemas/Decimal"
+          }
+        }
+      },
       "inventory.LotStatusInput": {
         "type": "object",
         "properties": {
@@ -37260,6 +37366,21 @@
           },
           "get_qty": {
             "$ref": "#/components/schemas/Decimal"
+          },
+          "mix_qty": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "mix_price": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "days": {
+            "type": "integer"
+          },
+          "from_time": {
+            "type": "string"
+          },
+          "to_time": {
+            "type": "string"
           }
         }
       },
@@ -43470,6 +43591,45 @@
           },
           "notes": {
             "type": "string"
+          }
+        }
+      },
+      "pos.Quote": {
+        "type": "object",
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/inventory.LinePromo"
+            }
+          },
+          "total": {
+            "$ref": "#/components/schemas/Decimal"
+          }
+        }
+      },
+      "pos.QuoteInput": {
+        "type": "object",
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/pos.QuoteLine"
+            }
+          }
+        }
+      },
+      "pos.QuoteLine": {
+        "type": "object",
+        "properties": {
+          "item_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "qty": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "unit_price": {
+            "$ref": "#/components/schemas/Decimal"
           }
         }
       },

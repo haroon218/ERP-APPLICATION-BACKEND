@@ -450,6 +450,7 @@ func routeGroups() []group {
 			{m: "DELETE", p: "/inventory/price-lists/{id}/items/{price_id}", sum: "Delete a price", perm: "inventory.price_list.edit"},
 			{m: "GET", p: "/inventory/promotions", sum: "List promotions", perm: "inventory.promotion.view", out: inventory.Promotion{}, wrap: wrapItems},
 			{m: "POST", p: "/inventory/promotions", sum: "Create a promotion", perm: "inventory.promotion.create", in: inventory.Promotion{}, out: inventory.Promotion{}},
+			{m: "PUT", p: "/inventory/promotions/{id}", sum: "Change a promotion", desc: "Receipts already sold keep what they were given.", perm: "inventory.promotion.edit", in: inventory.Promotion{}, out: inventory.Promotion{}},
 			{m: "PUT", p: "/inventory/promotions/{id}/active", sum: "Turn a promotion on or off", perm: "inventory.promotion.edit", in: struct {
 				Active bool `json:"is_active"`
 			}{}},
@@ -645,6 +646,7 @@ func routeGroups() []group {
 			{m: "GET", p: "/coupons", sum: "Coupons with their uses", desc: "R5 (ADR-0042). A voided receipt gives its use back.", perm: pos.PermCouponManage + " or " + pos.PermSaleCreate, out: pos.Coupon{}, wrap: wrapItems},
 			{m: "POST", p: "/coupons", sum: "Add a coupon", perm: pos.PermCouponManage, in: pos.CouponInput{}, out: pos.Coupon{}},
 			{m: "PUT", p: "/coupons/{id}", sum: "Change a coupon", perm: pos.PermCouponManage, in: pos.CouponInput{}, out: pos.Coupon{}, st: 200},
+			{m: "POST", p: "/promotions/quote", sum: "What the promotions running now give a cart", desc: "One answer line per cart line, in order; the sale works the same quote out again.", perm: pos.PermSaleCreate, in: pos.QuoteInput{}, out: pos.Quote{}, st: 200},
 			{m: "POST", p: "/coupons/check", sum: "What a coupon code gives on a bill", desc: "subtotal is the bill before any discount; the sale checks the code again.", perm: pos.PermSaleCreate, in: pos.CouponCheck{}, out: pos.CouponOffer{}, st: 200},
 			{m: "POST", p: "/held-carts", sum: "Hold a cart", perm: pos.PermSaleCreate, in: pos.HoldInput{}, optBody: true, out: pos.HeldCart{}},
 			{m: "GET", p: "/held-carts", sum: "Held carts of a terminal", perm: pos.PermSaleCreate, q: qs("terminal_id:uuid!"), out: pos.HeldCart{}, wrap: wrapItems},

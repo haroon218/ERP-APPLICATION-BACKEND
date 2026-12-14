@@ -3,6 +3,7 @@ package inventory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"time"
 
@@ -337,6 +338,14 @@ type PromoRule struct {
 	Amount      dec.Decimal `json:"amount"`  // kind fixed: amount off per unit
 	BuyQty      dec.Decimal `json:"buy_qty"` // kind buy_x_get_y: buy X ...
 	GetQty      dec.Decimal `json:"get_qty"` // ... get Y free
+	// Mix and match (X1, ADR-0047): any MixQty units of the covered items together cost MixPrice.
+	MixQty   dec.Decimal `json:"mix_qty"`
+	MixPrice dec.Decimal `json:"mix_price"`
+	// Happy hour (X1): weekdays as bits, Monday = 1 … Sunday = 64 (0 or 127: every day), and times
+	// "HH:MM" in the company's time zone (from after to runs past midnight; both empty: all day).
+	Days     int    `json:"days,omitempty"`
+	FromTime string `json:"from_time,omitempty"`
+	ToTime   string `json:"to_time,omitempty"`
 }
 
 // Promotion is a time-limited discount rule.
@@ -378,8 +387,29 @@ func (p Promotion) validate() error {
 		if !r.BuyQty.IsPositive() || !r.GetQty.IsPositive() {
 			return apperr.Validation("bad_quantities", "buy and get quantities must be more than zero")
 		}
+	case "mix_match":
+		if !r.MixQty.IsPositive() || !r.MixQty.Equal(r.MixQty.Floor()) || r.MixQty.LessThan(dec.I(2)) {
+			return apperr.Validation("bad_quantities", "mix and match needs a whole number of items, at least 2")
+		}
+		if r.MixPrice.IsNegative() || r.MixPrice.IsZero() {
+			return apperr.Validation("bad_amount", "the price of the set must be more than zero")
+		}
 	default:
-		return apperr.Validation("bad_kind", "promotion kind must be percent, fixed or buy_x_get_y")
+		return apperr.Validation("bad_kind", "promotion kind must be percent, fixed, buy_x_get_y or mix_match")
+	}
+	if r.Days < 0 || r.Days > 127 {
+		return apperr.Validation("bad_days", "days must be a set of weekdays")
+	}
+	if (strings.TrimSpace(r.FromTime) == "") != (strings.TrimSpace(r.ToTime) == "") {
+		return apperr.Validation("bad_time", "give both a start and an end time, or neither")
+	}
+	for _, t := range []string{r.FromTime, r.ToTime} {
+		if _, err := time.Parse("15:04", strings.TrimSpace(t)); strings.TrimSpace(t) != "" && err != nil {
+			return apperr.Validation("bad_time", "times are HH:MM, for example 17:00")
+		}
+	}
+	if r.FromTime != "" && strings.TrimSpace(r.FromTime) == strings.TrimSpace(r.ToTime) {
+		return apperr.Validation("bad_time", "the start and end time are the same")
 	}
 	if r.MinQty.IsNegative() {
 		return apperr.Validation("bad_min_qty", "minimum quantity cannot be negative")
@@ -407,6 +437,30 @@ func (s *Service) CreatePromotion(ctx context.Context, p Promotion) (Promotion, 
 			return mapDBError(err, "promotion")
 		}
 		return trail(ctx, tx, "inventory.promotion", p.ID, audit.ActionCreate, nil, p, "", nil)
+	})
+	return p, err
+}
+
+// UpdatePromotion changes a promotion's name, kind, rule, dates and priority (X1). Receipts already sold
+// keep what they were given.
+func (s *Service) UpdatePromotion(ctx context.Context, p Promotion) (Promotion, error) {
+	if err := p.validate(); err != nil {
+		return p, err
+	}
+	rule, _ := json.Marshal(p.Rule)
+	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		err := tx.QueryRow(ctx, `
+			UPDATE inventory.promotions SET name = $3, kind = $4, rule = $5, valid_from = $6, valid_to = $7, priority = $8,
+				version = version + 1, updated_at = now()
+			WHERE id = $1 AND company_id = $2 RETURNING is_active`,
+			p.ID, p.CompanyID, strings.TrimSpace(p.Name), p.Kind, rule, p.ValidFrom, p.ValidTo, p.Priority).Scan(&p.Active)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apperr.NotFound("promotion")
+		}
+		if err != nil {
+			return mapDBError(err, "promotion")
+		}
+		return trail(ctx, tx, "inventory.promotion", p.ID, audit.ActionUpdate, nil, p, "", nil)
 	})
 	return p, err
 }

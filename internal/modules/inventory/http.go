@@ -567,6 +567,19 @@ func (s *Service) mount(r chi.Router) {
 		p, err := s.CreatePromotion(r.Context(), p)
 		return http.StatusCreated, p, err
 	}))
+	r.Put("/inventory/promotions/{id}", h("inventory.promotion.edit", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		promoID, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		var p Promotion
+		if err := httpx.Decode(w, r, &p); err != nil {
+			return 0, nil, err
+		}
+		p.ID, p.CompanyID = promoID, id.CompanyID
+		p, err = s.UpdatePromotion(r.Context(), p)
+		return http.StatusOK, p, err
+	}))
 	r.Put("/inventory/promotions/{id}/active", h("inventory.promotion.edit", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
 		promoID, err := httpx.PathUUID(r, "id")
 		if err != nil {
