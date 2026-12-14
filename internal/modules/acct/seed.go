@@ -64,6 +64,9 @@ const (
 	RolePOSClearing = "pos_clearing"
 	// RoleLoyaltyExpense is the cost of the loyalty points customers earn.
 	RoleLoyaltyExpense = "loyalty_expense"
+	// RoleRiderCash is cash on delivery that riders have collected (or will collect) and not yet handed
+	// in at a till (R3, ADR-0040).
+	RoleRiderCash = "rider_cash"
 )
 
 type seedAccount struct {
@@ -78,6 +81,7 @@ var defaultChart = []seedAccount{
 	{"1200", "Bank Account", "asset", "bank", RoleBank, false},
 	{"1210", "Card and Wallet Clearing", "asset", "bank", RoleCardClearing, false},
 	{"1240", "POS Sales Clearing", "asset", "other", RolePOSClearing, false},
+	{"1250", "Cash with Riders", "asset", "cash", RoleRiderCash, false},
 	{"1300", "Accounts Receivable", "asset", "receivable", RoleAR, true},
 	{"1310", "Loans Receivable", "asset", "receivable", RoleLoansReceivable, true},
 	{"1320", "Vendor Advances", "asset", "other", RoleVendorAdvances, false},

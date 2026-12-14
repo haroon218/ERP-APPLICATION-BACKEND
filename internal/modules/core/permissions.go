@@ -111,6 +111,8 @@ var specialPermissions = []string{
 	"pos.table.manage",
 	// restaurant menu choices (R1, ADR-0038)
 	"pos.menu.manage",
+	// restaurant delivery (R3, ADR-0040)
+	"pos.delivery.view", "pos.delivery.dispatch", "pos.delivery.setup",
 }
 
 var (
@@ -238,6 +240,7 @@ func DefaultRoles() []DefaultRole {
 			"sales.discount.apply", "sales.credit.sell_on_credit",
 			"pos.sale.view", "pos.sale.create", "pos.sale.post", "pos.sale.print", "pos.held_cart.*", "pos.cash_movement.view",
 			"pos.cash_movement.create", "pos.cash.move", "pos.return.create", "pos.shift.view", "pos.shift.open", "pos.shift.close", "pos.drawer.open", "pos.report.x",
+			"pos.delivery.view", "pos.delivery.dispatch",
 			"acct.receipt.view", "acct.receipt.create", "acct.receipt.post", "acct.receipt.print",
 			"reports.pos.view",
 		})},

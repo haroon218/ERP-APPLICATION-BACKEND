@@ -281,6 +281,12 @@ type SaleInput struct {
 	OverrideToken string `json:"override_token"`
 	// Overrides are approvals by action, for a receipt that needs more than one.
 	Overrides map[string]string `json:"overrides"`
+	// How the order is served (R3, ADR-0040): dine_in (a table and its guests), takeaway or delivery.
+	// Left out it follows from the table or the delivery; a till that does not use order types sends none.
+	OrderType string         `json:"order_type"`
+	TableID   uuid.UUID      `json:"table_id"`
+	Covers    int            `json:"covers"`
+	Delivery  *DeliveryInput `json:"delivery"`
 }
 
 // SaleResult is the posted receipt with the cash received and the change.
@@ -357,6 +363,10 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 		}
 		conflicts = append(conflicts, newConflict(ConflictShiftClosed, 0, uuid.Nil, map[string]any{"shift_no": sh.ShiftNo, "closed_at": sh.ClosedAt}))
 	}
+	orderType, err := checkOrder(ctx, tx, id.CompanyID, &in)
+	if err != nil {
+		return out, err
+	}
 	var warehouseID uuid.UUID
 	var maxDisc *dec.Decimal
 	if err := tx.QueryRow(ctx, `SELECT warehouse_id, max_line_discount_pct FROM pos.terminals WHERE id = $1`, sh.TerminalID).Scan(&warehouseID, &maxDisc); err != nil {
@@ -369,7 +379,7 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 	var nonCash []sales.Tender
 	for i, t := range in.Tenders {
 		switch t.Method {
-		case "", "cash", "card", "wallet", "bank", "cheque", TenderGiftCard, TenderStoreCredit, TenderPoints:
+		case "", "cash", "card", "wallet", "bank", "cheque", TenderGiftCard, TenderStoreCredit, TenderPoints, TenderCOD:
 		case sales.RefundExchange:
 			if !opt.exchange {
 				return out, apperr.Validation("bad_payment_method", "tender %d: an exchange is taken through /pos/exchanges", i+1)
@@ -394,6 +404,9 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 		nt := sales.Tender{Method: t.Method, Amount: amt, Reference: t.Reference}
 		if t.Method == sales.RefundExchange {
 			nt.Role = acct.RolePOSClearing
+		}
+		if t.Method == TenderCOD {
+			nt.Role = acct.RoleRiderCash // the rider collects it at the door
 		}
 		nonCash = append(nonCash, nt)
 		nonCashSum = nonCashSum.Add(amt)
@@ -587,6 +600,9 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 	if err := applyStoredValue(ctx, tx, sh, sv, in.CustomerID, res); err != nil {
 		return out, err
 	}
+	if err := recordOrder(ctx, tx, id, sh, in, orderType, res); err != nil {
+		return out, err
+	}
 
 	// Line discounts above the register's limit (any discount, for a cashier who may give none)
 	// need pos.discount.override: the cashier's own, or a supervisor's token.
@@ -734,6 +750,13 @@ func (s *Service) Void(ctx context.Context, in VoidInput) error {
 		return apperr.Validation("reason_required", "say why the receipt is voided")
 	}
 	return tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		return s.voidTx(ctx, tx, in)
+	})
+}
+
+// voidTx cancels a receipt inside the caller's transaction (Void; a delivery coming back).
+func (s *Service) voidTx(ctx context.Context, tx pgx.Tx, in VoidInput) error {
+	return func() error {
 		id, err := who(ctx)
 		if err != nil {
 			return err
@@ -796,7 +819,7 @@ func (s *Service) Void(ctx context.Context, in VoidInput) error {
 		return record(ctx, tx, SrcReceipt, in.InvoiceID, audit.ActionCancel, EventReceiptVoided, map[string]any{
 			"invoice_id": in.InvoiceID, "shift_id": sh.ID, "reason": in.Reason, "total": total.String(), "approved_by": approvedBy,
 		})
-	})
+	}()
 }
 
 // ---------------------------------------------------------------------------------------------

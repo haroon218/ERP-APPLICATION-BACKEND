@@ -157,3 +157,23 @@ func TestOperatorTier(t *testing.T) {
 		}
 	}
 }
+
+// Delivery (R3, ADR-0040) belongs to the till of a restaurant: off when either module is off.
+func TestDeliveryNeedsPOSAndRestaurant(t *testing.T) {
+	for _, c := range []struct {
+		off  map[string]bool
+		want bool
+	}{
+		{nil, false},
+		{map[string]bool{ModulePOS: true}, true},
+		{map[string]bool{ModuleRestaurant: true}, true},
+		{map[string]bool{ModuleWMS: true}, false},
+	} {
+		if got := switchedOff("pos.delivery.dispatch", c.off); got != c.want {
+			t.Errorf("switchedOff(pos.delivery.dispatch, %v) = %v, want %v", c.off, got, c.want)
+		}
+	}
+	if !switchedOff("pos.table.manage", map[string]bool{ModuleRestaurant: true}) || switchedOff("pos.table.manage", map[string]bool{ModulePOS: true}) {
+		t.Error("pos.table.manage stays owned by the restaurant module alone")
+	}
+}

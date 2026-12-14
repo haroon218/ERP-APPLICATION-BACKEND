@@ -45,6 +45,8 @@ type area struct {
 	platform bool
 	// operator: left out of the owner wildcard; the operator may still grant it to a role.
 	operator bool
+	// all: usable only while every one of modules is on (a restaurant feature of the till).
+	all bool
 }
 
 var (
@@ -54,6 +56,9 @@ var (
 )
 
 func of(modules ...string) area { return area{modules: modules} }
+
+// allOf owns a permission jointly: it is usable only while every module is on.
+func allOf(modules ...string) area { return area{modules: modules, all: true} }
 
 // permissionAreas maps a permission, or a prefix ending in "." (a module or a module.resource), to
 // its area. The longest match wins. Every catalog permission must match an entry (core test), so a
@@ -124,9 +129,10 @@ var permissionAreas = map[string]area{
 	"sales.reminder.":             of(ModuleCredit),
 	"sales.bad_debt.":             of(ModuleCredit),
 
-	"pos.":       of(ModulePOS),
-	"pos.table.": of(ModuleRestaurant), // dining tables (ADR-0035)
-	"pos.menu.":  of(ModuleRestaurant), // menu choices (ADR-0038)
+	"pos.":          of(ModulePOS),
+	"pos.table.":    of(ModuleRestaurant),               // dining tables (ADR-0035)
+	"pos.menu.":     of(ModuleRestaurant),               // menu choices (ADR-0038)
+	"pos.delivery.": allOf(ModulePOS, ModuleRestaurant), // delivery orders, zones, riders (ADR-0040)
 
 	"mfg.assembly.":    of(ModuleAssembly), // assembly, break bulk, mix, repack, disassembly, lot trace
 	"mfg.bom.":         of(ModuleAssembly, ModuleManufacturing),
@@ -245,11 +251,14 @@ func switchedOff(perm string, off map[string]bool) bool {
 		return false
 	}
 	for _, m := range a.modules {
-		if !off[m] {
+		if a.all && off[m] {
+			return true
+		}
+		if !a.all && !off[m] {
 			return false
 		}
 	}
-	return true
+	return !a.all
 }
 
 // ModulesOff reads core.companies.settings->'modules' and returns the keys switched off (false),

@@ -7263,6 +7263,291 @@ paths:
                 "$ref": "#/components/schemas/pos.Table"
         default:
           "$ref": "#/components/responses/Problem"
+  "/api/v1/pos/delivery-zones":
+    get:
+      tags:
+        - "pos"
+      summary: "Delivery zones and their charges"
+      operationId: "getPosDeliveryZones"
+      description: "Restaurant (ADR-0040).\n\nPermission: pos.delivery.* or pos.sale.create."
+      x-permission: "pos.delivery.* or pos.sale.create"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                required:
+                  - "items"
+                properties:
+                  items:
+                    type: "array"
+                    items:
+                      "$ref": "#/components/schemas/pos.Zone"
+                  next_cursor:
+                    "$ref": "#/components/schemas/Cursor"
+        default:
+          "$ref": "#/components/responses/Problem"
+    post:
+      tags:
+        - "pos"
+      summary: "Add a delivery zone"
+      operationId: "postPosDeliveryZones"
+      description: "Creates the zone's charge item (a service sold at the charge).\n\nPermission: pos.delivery.setup."
+      x-permission: "pos.delivery.setup"
+      parameters:
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/pos.ZoneInput"
+      responses:
+        "201":
+          description: "Created."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/pos.Zone"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/pos/delivery-zones/{id}":
+    put:
+      tags:
+        - "pos"
+      summary: "Change a delivery zone"
+      operationId: "putPosDeliveryZonesById"
+      description: "Permission: pos.delivery.setup."
+      x-permission: "pos.delivery.setup"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/pos.ZoneInput"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/pos.Zone"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/pos/riders":
+    get:
+      tags:
+        - "pos"
+      summary: "Riders with cash due and orders out"
+      operationId: "getPosRiders"
+      description: "Permission: pos.delivery.* or pos.sale.create."
+      x-permission: "pos.delivery.* or pos.sale.create"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                required:
+                  - "items"
+                properties:
+                  items:
+                    type: "array"
+                    items:
+                      "$ref": "#/components/schemas/pos.Rider"
+                  next_cursor:
+                    "$ref": "#/components/schemas/Cursor"
+        default:
+          "$ref": "#/components/responses/Problem"
+    post:
+      tags:
+        - "pos"
+      summary: "Add a rider"
+      operationId: "postPosRiders"
+      description: "Permission: pos.delivery.setup."
+      x-permission: "pos.delivery.setup"
+      parameters:
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/pos.RiderInput"
+      responses:
+        "201":
+          description: "Created."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/pos.Rider"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/pos/riders/{id}":
+    put:
+      tags:
+        - "pos"
+      summary: "Change a rider"
+      operationId: "putPosRidersById"
+      description: "Permission: pos.delivery.setup."
+      x-permission: "pos.delivery.setup"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/pos.RiderInput"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/pos.Rider"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/pos/riders/{id}/settle":
+    post:
+      tags:
+        - "pos"
+      summary: "Hand a rider's cash on delivery in at a till"
+      operationId: "postPosRidersByIdSettle"
+      description: "Cash in from Cash with Riders for every delivered, unsettled order.\n\nPermission: pos.delivery.dispatch."
+      x-permission: "pos.delivery.dispatch"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/pos.SettleInput"
+      responses:
+        "200":
+          description: "OK."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/pos.Settlement"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/pos/deliveries":
+    get:
+      tags:
+        - "pos"
+      summary: "Delivery board"
+      operationId: "getPosDeliveries"
+      description: "Orders preparing or out, and those finished in the last day or not yet settled.\n\nPermission: pos.delivery.* or pos.sale.create."
+      x-permission: "pos.delivery.* or pos.sale.create"
+      parameters:
+        - name: "status"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                required:
+                  - "items"
+                properties:
+                  items:
+                    type: "array"
+                    items:
+                      "$ref": "#/components/schemas/pos.Delivery"
+                  next_cursor:
+                    "$ref": "#/components/schemas/Cursor"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/pos/deliveries/lookup":
+    get:
+      tags:
+        - "pos"
+      summary: "Last name, address and zone used for a phone number"
+      operationId: "getPosDeliveriesLookup"
+      description: "Permission: pos.delivery.* or pos.sale.create."
+      x-permission: "pos.delivery.* or pos.sale.create"
+      parameters:
+        - name: "phone!"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/pos.DeliveryLookup"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/pos/deliveries/{id}/actions":
+    post:
+      tags:
+        - "pos"
+      summary: "Dispatch, deliver or return a delivery"
+      operationId: "postPosDeliveriesByIdActions"
+      description: "returned voids the receipt in the same transaction (reason required).\n\nPermission: pos.delivery.dispatch."
+      x-permission: "pos.delivery.dispatch"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/pos.DeliveryAction"
+      responses:
+        "200":
+          description: "OK."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/pos.Delivery"
+        default:
+          "$ref": "#/components/responses/Problem"
   "/api/v1/pos/held-carts":
     post:
       tags:
@@ -25626,6 +25911,103 @@ components:
           type: "string"
         has_more:
           type: "boolean"
+    pos.Delivery:
+      type: "object"
+      properties:
+        id:
+          "$ref": "#/components/schemas/UUID"
+        invoice_id:
+          "$ref": "#/components/schemas/UUID"
+        doc_no:
+          type: "string"
+        shift_id:
+          "$ref": "#/components/schemas/UUID"
+        customer_name:
+          type: "string"
+        phone:
+          type: "string"
+        address:
+          type: "string"
+        zone_id:
+          "$ref": "#/components/schemas/UUID"
+        zone_name:
+          type: "string"
+        rider_id:
+          "$ref": "#/components/schemas/UUID"
+        rider_name:
+          type: "string"
+        charge:
+          "$ref": "#/components/schemas/Decimal"
+        total:
+          "$ref": "#/components/schemas/Decimal"
+        cod_amount:
+          "$ref": "#/components/schemas/Decimal"
+        status:
+          type: "string"
+        notes:
+          type: "string"
+        created_at:
+          type: "string"
+          format: "date-time"
+        out_at:
+          type:
+            - "string"
+            - "null"
+          format: "date-time"
+        delivered_at:
+          type:
+            - "string"
+            - "null"
+          format: "date-time"
+        returned_at:
+          type:
+            - "string"
+            - "null"
+          format: "date-time"
+        settled_at:
+          type:
+            - "string"
+            - "null"
+          format: "date-time"
+    pos.DeliveryAction:
+      type: "object"
+      properties:
+        action:
+          type: "string"
+        rider_id:
+          "$ref": "#/components/schemas/UUID"
+        reason:
+          type: "string"
+        override_token:
+          type: "string"
+    pos.DeliveryInput:
+      type: "object"
+      properties:
+        customer_name:
+          type: "string"
+        phone:
+          type: "string"
+        address:
+          type: "string"
+        zone_id:
+          "$ref": "#/components/schemas/UUID"
+        rider_id:
+          "$ref": "#/components/schemas/UUID"
+        notes:
+          type: "string"
+    pos.DeliveryLookup:
+      type: "object"
+      properties:
+        phone:
+          type: "string"
+        customer_name:
+          type: "string"
+        address:
+          type: "string"
+        zone_id:
+          "$ref": "#/components/schemas/UUID"
+        orders:
+          type: "integer"
     pos.Denomination:
       type: "object"
       properties:
@@ -26222,6 +26604,32 @@ components:
           anyOf:
             - "$ref": "#/components/schemas/pos.StoredValueCard"
             - type: "null"
+    pos.Rider:
+      type: "object"
+      properties:
+        id:
+          "$ref": "#/components/schemas/UUID"
+        name:
+          type: "string"
+        phone:
+          type: "string"
+        is_active:
+          type: "boolean"
+        cash_due:
+          "$ref": "#/components/schemas/Decimal"
+        out:
+          type: "integer"
+    pos.RiderInput:
+      type: "object"
+      properties:
+        name:
+          type: "string"
+        phone:
+          type: "string"
+        is_active:
+          type:
+            - "boolean"
+            - "null"
     pos.SaleInput:
       type: "object"
       properties:
@@ -26260,6 +26668,16 @@ components:
           type: "object"
           additionalProperties:
             type: "string"
+        order_type:
+          type: "string"
+        table_id:
+          "$ref": "#/components/schemas/UUID"
+        covers:
+          type: "integer"
+        delivery:
+          anyOf:
+            - "$ref": "#/components/schemas/pos.DeliveryInput"
+            - type: "null"
     pos.SaleResult:
       type: "object"
       properties:
@@ -26339,6 +26757,24 @@ components:
           type: "array"
           items:
             "$ref": "#/components/schemas/pos.Conflict"
+    pos.SettleInput:
+      type: "object"
+      properties:
+        shift_id:
+          "$ref": "#/components/schemas/UUID"
+    pos.Settlement:
+      type: "object"
+      properties:
+        rider_id:
+          "$ref": "#/components/schemas/UUID"
+        amount:
+          "$ref": "#/components/schemas/Decimal"
+        orders:
+          type: "integer"
+        movement:
+          "$ref": "#/components/schemas/pos.CashMovement"
+        drawer_cash:
+          "$ref": "#/components/schemas/Decimal"
     pos.Shift:
       type: "object"
       properties:
@@ -26621,6 +27057,40 @@ components:
           type: "string"
         override_token:
           type: "string"
+    pos.Zone:
+      type: "object"
+      properties:
+        id:
+          "$ref": "#/components/schemas/UUID"
+        name:
+          type: "string"
+        item_id:
+          "$ref": "#/components/schemas/UUID"
+        item_code:
+          type: "string"
+        charge:
+          "$ref": "#/components/schemas/Decimal"
+        free_above:
+          anyOf:
+            - "$ref": "#/components/schemas/Decimal"
+            - type: "null"
+        is_active:
+          type: "boolean"
+    pos.ZoneInput:
+      type: "object"
+      properties:
+        name:
+          type: "string"
+        charge:
+          "$ref": "#/components/schemas/Decimal"
+        free_above:
+          anyOf:
+            - "$ref": "#/components/schemas/Decimal"
+            - type: "null"
+        is_active:
+          type:
+            - "boolean"
+            - "null"
     purchase.ActionRequest:
       type: "object"
       properties:

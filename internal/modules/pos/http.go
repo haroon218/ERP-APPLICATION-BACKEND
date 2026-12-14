@@ -319,6 +319,58 @@ func (s *Service) Routes() chi.Router {
 		return s.Discard(r.Context(), id)
 	}))
 
+	// Delivery (R3, ADR-0040).
+	deliveryView := auth.RequireAny(PermDeliveryView, PermDeliveryDispatch, PermDeliverySetup, PermSaleCreate)
+	r.With(deliveryView).Get("/delivery-zones", get(func(r *http.Request) (any, error) {
+		items, err := s.ListZones(r.Context())
+		return httpx.Page[Zone]{Items: items}, err
+	}))
+	r.With(auth.Require(PermDeliverySetup)).Post("/delivery-zones", post(http.StatusCreated, func(r *http.Request, in ZoneInput) (any, error) {
+		return s.SaveZone(r.Context(), uuid.Nil, in)
+	}))
+	r.With(auth.Require(PermDeliverySetup)).Put("/delivery-zones/{id}", post(http.StatusOK, func(r *http.Request, in ZoneInput) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.SaveZone(r.Context(), id, in)
+	}))
+	r.With(deliveryView).Get("/riders", get(func(r *http.Request) (any, error) {
+		items, err := s.ListRiders(r.Context())
+		return httpx.Page[Rider]{Items: items}, err
+	}))
+	r.With(auth.Require(PermDeliverySetup)).Post("/riders", post(http.StatusCreated, func(r *http.Request, in RiderInput) (any, error) {
+		return s.SaveRider(r.Context(), uuid.Nil, in)
+	}))
+	r.With(auth.Require(PermDeliverySetup)).Put("/riders/{id}", post(http.StatusOK, func(r *http.Request, in RiderInput) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.SaveRider(r.Context(), id, in)
+	}))
+	r.With(auth.Require(PermDeliveryDispatch)).Post("/riders/{id}/settle", post(http.StatusOK, func(r *http.Request, in SettleInput) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.SettleRider(r.Context(), id, in)
+	}))
+	r.With(deliveryView).Get("/deliveries", get(func(r *http.Request) (any, error) {
+		items, err := s.ListDeliveries(r.Context(), r.URL.Query().Get("status"))
+		return httpx.Page[Delivery]{Items: items}, err
+	}))
+	r.With(deliveryView).Get("/deliveries/lookup", get(func(r *http.Request) (any, error) {
+		return s.LookupPhone(r.Context(), r.URL.Query().Get("phone"))
+	}))
+	r.With(auth.Require(PermDeliveryDispatch)).Post("/deliveries/{id}/actions", post(http.StatusOK, func(r *http.Request, in DeliveryAction) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.MoveDelivery(r.Context(), id, in)
+	}))
+
 	// Offline sync.
 	r.With(auth.Require(PermSaleCreate)).Post("/sync", post(http.StatusOK, func(r *http.Request, in SyncInput) (any, error) {
 		return s.Sync(r.Context(), in)

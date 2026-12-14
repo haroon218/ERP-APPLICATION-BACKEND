@@ -603,6 +603,18 @@ func (s *Service) MoveCash(ctx context.Context, in CashMovementInput) (CashMovem
 		return out, apperr.Validation("reason_required", "say what the cash was paid out for")
 	}
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		out, err = moveCashTx(ctx, tx, in, amount, SrcCashMovement, uuid.Nil)
+		return err
+	})
+	return out, err
+}
+
+// moveCashTx records a cash movement inside the caller's transaction; sourceType/sourceID name what
+// caused it when that is not the cashier (a rider handing in cash on delivery).
+func moveCashTx(ctx context.Context, tx pgx.Tx, in CashMovementInput, amount dec.Decimal, sourceType string, sourceID uuid.UUID) (CashMovement, error) {
+	var out CashMovement
+	err := func() error {
 		id, err := who(ctx)
 		if err != nil {
 			return err
@@ -667,9 +679,11 @@ func (s *Service) MoveCash(ctx context.Context, in CashMovementInput) (CashMovem
 		}
 		out = CashMovement{ID: moveID, ShiftID: sh.ID, Kind: in.Kind, Amount: amount, AccountID: nullUUID(other), Reason: in.Reason,
 			JournalID: nullUUID(journalID), DrawerCash: drawer}
-		return record(ctx, tx, SrcCashMovement, moveID, audit.ActionPost, EventCashMoved, map[string]any{
-			"cash_movement_id": moveID, "shift_id": sh.ID, "kind": in.Kind, "amount": amount.String(),
-		})
-	})
+		payload := map[string]any{"cash_movement_id": moveID, "shift_id": sh.ID, "kind": in.Kind, "amount": amount.String()}
+		if sourceID != uuid.Nil {
+			payload["source_type"], payload["source_id"] = sourceType, sourceID
+		}
+		return record(ctx, tx, SrcCashMovement, moveID, audit.ActionPost, EventCashMoved, payload)
+	}()
 	return out, err
 }
