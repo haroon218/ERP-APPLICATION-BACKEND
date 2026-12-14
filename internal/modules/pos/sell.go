@@ -287,6 +287,9 @@ type SaleInput struct {
 	TableID   uuid.UUID      `json:"table_id"`
 	Covers    int            `json:"covers"`
 	Delivery  *DeliveryInput `json:"delivery"`
+	// CouponCode is a coupon (R5, ADR-0042): its discount, spread over the lines by the till, needs no
+	// supervisor and no discount right.
+	CouponCode string `json:"coupon_code"`
 }
 
 // SaleResult is the posted receipt with the cash received and the change.
@@ -479,6 +482,11 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 			grants = append(grants, sales.PermPriceOverride, sales.PermPriceBelowMin)
 		}
 	}
+	// A coupon authorises its own discount; what it gives is checked once the subtotal is known.
+	hasCoupon := strings.TrimSpace(in.CouponCode) != ""
+	if hasCoupon {
+		grants = append(grants, sales.PermDiscountApply)
+	}
 	noDiscountRight := !can(ctx, sales.PermDiscountApply)
 	if noDiscountRight && !lenient {
 		for i, l := range in.Lines {
@@ -606,6 +614,28 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 
 	// Line discounts above the register's limit (any discount, for a cashier who may give none)
 	// need pos.discount.override: the cashier's own, or a supervisor's token.
+	// The coupon's discount is approved by the coupon: it is taken off the line discounts first.
+	allowance := dec.Zero
+	if hasCoupon {
+		c, disc, err := couponFor(ctx, tx, id.CompanyID, in.CouponCode, date, res.Subtotal)
+		switch {
+		case err != nil && !lenient:
+			return out, err
+		case err == nil:
+			allowance = disc
+			used := dec.Zero
+			for _, l := range in.Lines {
+				used = used.Add(dec.Money(l.Discount))
+			}
+			if used.GreaterThan(disc) {
+				used = disc
+			}
+			if _, err := tx.Exec(ctx, `INSERT INTO pos.coupon_uses (id, tenant_id, company_id, coupon_id, invoice_id, discount) VALUES ($1, $2, $3, $4, $5, $6)`,
+				ids.New(), id.TenantID, id.CompanyID, c.ID, res.ID, used); err != nil {
+				return out, err
+			}
+		}
+	}
 	type overLine struct {
 		i             int
 		discount, pct dec.Decimal
@@ -616,14 +646,25 @@ func (s *Service) sellTx(ctx context.Context, tx pgx.Tx, in SaleInput, opt sellO
 		if !l.Discount.IsPositive() || i >= len(res.Lines) {
 			continue
 		}
-		gross := res.Lines[i].LineTotal.Add(dec.Money(l.Discount))
+		disc := dec.Money(l.Discount)
+		gross := res.Lines[i].LineTotal.Add(disc)
+		if allowance.IsPositive() {
+			take := disc
+			if take.GreaterThan(allowance) {
+				take = allowance
+			}
+			allowance, disc = allowance.Sub(take), disc.Sub(take)
+			if !disc.IsPositive() {
+				continue
+			}
+		}
 		pct := dec.Zero
 		if gross.IsPositive() {
-			pct = dec.Div(l.Discount.Mul(dec.I(100)), gross)
+			pct = dec.Div(disc.Mul(dec.I(100)), gross)
 		}
 		if noDiscountRight || (maxDisc != nil && pct.GreaterThan(*maxDisc)) {
-			overs = append(overs, overLine{i: i, discount: dec.Money(l.Discount), pct: pct})
-			overAmt = overAmt.Add(dec.Money(l.Discount))
+			overs = append(overs, overLine{i: i, discount: disc, pct: pct})
+			overAmt = overAmt.Add(disc)
 		}
 	}
 	if len(overs) > 0 {

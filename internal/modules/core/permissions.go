@@ -115,6 +115,8 @@ var specialPermissions = []string{
 	"pos.delivery.view", "pos.delivery.dispatch", "pos.delivery.setup",
 	// restaurant kitchens (R4, ADR-0041)
 	"pos.kitchen.view", "pos.kitchen.send", "pos.kitchen.prepare", "pos.kitchen.void", "pos.kitchen.setup",
+	// coupons (R5, ADR-0042)
+	"pos.coupon.manage",
 }
 
 var (

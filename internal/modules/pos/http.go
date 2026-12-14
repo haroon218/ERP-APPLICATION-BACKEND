@@ -417,6 +417,25 @@ func (s *Service) Routes() chi.Router {
 		return s.VoidKitchenLine(r.Context(), id, in)
 	}))
 
+	// Coupons (R5, ADR-0042).
+	r.With(auth.RequireAny(PermCouponManage, PermSaleCreate)).Get("/coupons", get(func(r *http.Request) (any, error) {
+		items, err := s.ListCoupons(r.Context())
+		return httpx.Page[Coupon]{Items: items}, err
+	}))
+	r.With(auth.Require(PermCouponManage)).Post("/coupons", post(http.StatusCreated, func(r *http.Request, in CouponInput) (any, error) {
+		return s.SaveCoupon(r.Context(), uuid.Nil, in)
+	}))
+	r.With(auth.Require(PermCouponManage)).Put("/coupons/{id}", post(http.StatusOK, func(r *http.Request, in CouponInput) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.SaveCoupon(r.Context(), id, in)
+	}))
+	r.With(auth.Require(PermSaleCreate)).Post("/coupons/check", post(http.StatusOK, func(r *http.Request, in CouponCheck) (any, error) {
+		return s.CheckCoupon(r.Context(), in)
+	}))
+
 	// Offline sync.
 	r.With(auth.Require(PermSaleCreate)).Post("/sync", post(http.StatusOK, func(r *http.Request, in SyncInput) (any, error) {
 		return s.Sync(r.Context(), in)

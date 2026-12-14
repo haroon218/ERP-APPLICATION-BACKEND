@@ -12532,6 +12532,182 @@
         }
       }
     },
+    "/api/v1/pos/coupons": {
+      "get": {
+        "tags": [
+          "pos"
+        ],
+        "summary": "Coupons with their uses",
+        "operationId": "getPosCoupons",
+        "description": "R5 (ADR-0042). A voided receipt gives its use back.\n\nPermission: pos.coupon.manage or pos.sale.create.",
+        "x-permission": "pos.coupon.manage or pos.sale.create",
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/pos.Coupon"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "pos"
+        ],
+        "summary": "Add a coupon",
+        "operationId": "postPosCoupons",
+        "description": "Permission: pos.coupon.manage.",
+        "x-permission": "pos.coupon.manage",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/pos.CouponInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.Coupon"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/coupons/{id}": {
+      "put": {
+        "tags": [
+          "pos"
+        ],
+        "summary": "Change a coupon",
+        "operationId": "putPosCouponsById",
+        "description": "Permission: pos.coupon.manage.",
+        "x-permission": "pos.coupon.manage",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/pos.CouponInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.Coupon"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/coupons/check": {
+      "post": {
+        "tags": [
+          "pos"
+        ],
+        "summary": "What a coupon code gives on a bill",
+        "operationId": "postPosCouponsCheck",
+        "description": "subtotal is the bill before any discount; the sale checks the code again.\n\nPermission: pos.sale.create.",
+        "x-permission": "pos.sale.create",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/pos.CouponCheck"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.CouponOffer"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/api/v1/pos/held-carts": {
       "post": {
         "tags": [
@@ -41901,6 +42077,130 @@
           }
         }
       },
+      "pos.Coupon": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "value": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "min_bill": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Decimal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "max_uses": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "valid_from": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "valid_to": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "uses": {
+            "type": "integer"
+          }
+        }
+      },
+      "pos.CouponCheck": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "subtotal": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "date": {
+            "type": "string"
+          }
+        }
+      },
+      "pos.CouponInput": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "value": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "min_bill": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Decimal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "max_uses": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "valid_from": {
+            "type": "string"
+          },
+          "valid_to": {
+            "type": "string"
+          },
+          "is_active": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "pos.CouponOffer": {
+        "type": "object",
+        "properties": {
+          "coupon": {
+            "$ref": "#/components/schemas/pos.Coupon"
+          },
+          "discount": {
+            "$ref": "#/components/schemas/Decimal"
+          }
+        }
+      },
       "pos.CustomerPage": {
         "type": "object",
         "properties": {
@@ -43267,6 +43567,9 @@
                 "type": "null"
               }
             ]
+          },
+          "coupon_code": {
+            "type": "string"
           }
         }
       },

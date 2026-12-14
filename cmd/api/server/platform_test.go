@@ -125,7 +125,7 @@ func TestAPIKeysOverHTTP(t *testing.T) {
 	wantCode(t, key.do(http.MethodPost, "/api/v1/auth/pin", map[string]string{"password": password, "pin": "4321"}), http.StatusForbidden, "api_key_not_allowed")
 	wantCode(t, key.do(http.MethodGet, "/api/v1/core/api-keys", nil), http.StatusForbidden, "api_key_not_allowed")
 	// Malformed and unknown keys.
-	for _, bad := range []string{"erp_live_short", "erp_live_" + strings.Repeat("a", 12) + "_" + strings.Repeat("b", 48), k.Key[:len(k.Key)-1] + "x"} {
+	for _, bad := range []string{"erp_live_short", "erp_live_" + strings.Repeat("a", 12) + "_" + strings.Repeat("b", 48), tampered(k.Key)} {
 		r := a.keyed(bad).do(http.MethodGet, "/api/v1/branches", nil)
 		want(t, r, http.StatusUnauthorized)
 		if !strings.Contains(r.header.Get("WWW-Authenticate"), "invalid_token") {
@@ -678,4 +678,13 @@ func grep(s, pat string) string {
 		}
 	}
 	return strings.Join(out, "\n")
+}
+
+// tampered changes the key's last character, always to a different one.
+func tampered(key string) string {
+	last := "x"
+	if strings.HasSuffix(key, "x") {
+		last = "y"
+	}
+	return key[:len(key)-1] + last
 }
