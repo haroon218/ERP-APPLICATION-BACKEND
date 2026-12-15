@@ -70,7 +70,7 @@ func (s *Service) mount(r chi.Router) {
 	// ---- items ----
 	r.Get("/inventory/items", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
 		q := r.URL.Query()
-		f := ItemFilter{CompanyID: id.CompanyID, Query: q.Get("q"), ItemType: q.Get("type"), Status: q.Get("status"),
+		f := ItemFilter{CompanyID: id.CompanyID, Query: q.Get("q"), ItemType: q.Get("type"), Status: q.Get("status"), Season: q.Get("season"),
 			Deleted: q.Get("deleted") == "true", Limit: queryInt(r, "limit"), Cursor: q.Get("cursor")}
 		var err error
 		if f.CategoryID, err = httpx.QueryUUID(r, "category_id"); err != nil {
@@ -340,6 +340,15 @@ func (s *Service) mount(r chi.Router) {
 			}
 			return http.StatusNoContent, nil, s.RemoveBarcode(r.Context(), itemID, chi.URLParam(r, "barcode"))
 		}))
+		// size × colour grid (X6)
+		r.Get("/variant-grid", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+			itemID, err := httpx.PathUUID(r, "id")
+			if err != nil {
+				return 0, nil, err
+			}
+			g, err := s.GetVariantGrid(r.Context(), itemID)
+			return http.StatusOK, g, err
+		}))
 		// variants
 		r.Get("/variants", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
 			itemID, err := httpx.PathUUID(r, "id")
@@ -583,6 +592,36 @@ func (s *Service) mount(r chi.Router) {
 		}
 		rows, err := s.Substitutes(r.Context(), itemID)
 		return http.StatusOK, map[string]any{"items": rows}, err
+	}))
+	// markdowns (X6, ADR-0051)
+	r.Get("/inventory/markdowns", h("inventory.markdown.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		rows, err := s.ListMarkdowns(r.Context(), id.CompanyID)
+		return http.StatusOK, map[string]any{"items": rows}, err
+	}))
+	r.Post("/inventory/markdowns", h("inventory.markdown.create", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		var in MarkdownInput
+		if err := httpx.Decode(w, r, &in); err != nil {
+			return 0, nil, err
+		}
+		in.CompanyID = id.CompanyID
+		m, err := s.ApplyMarkdown(r.Context(), in)
+		return http.StatusCreated, m, err
+	}))
+	r.Get("/inventory/markdowns/{id}", h("inventory.markdown.view", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		mdID, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		m, err := s.GetMarkdown(r.Context(), mdID)
+		return http.StatusOK, m, err
+	}))
+	r.Post("/inventory/markdowns/{id}/revert", h("inventory.markdown.edit", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
+		mdID, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		m, err := s.RevertMarkdown(r.Context(), id.CompanyID, mdID)
+		return http.StatusOK, m, err
 	}))
 	r.Get("/inventory/promotions", h("inventory.promotion.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
 		rows, err := s.ListPromotions(r.Context(), id.CompanyID)

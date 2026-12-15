@@ -71,7 +71,7 @@ var standardActions = []string{"view", "create", "edit", "delete", "post", "canc
 
 var resources = map[string][]string{
 	"core":      {"company", "branch", "warehouse", "user", "role", "party", "customer", "vendor", "number_series", "currency", "fiscal_period", "custom_field", "approval_rule", "template", "import", "webhook", "api_key", "notification_rule"},
-	"inventory": {"item", "category", "uom", "price_list", "promotion", "lot", "adjustment", "transfer", "landed_cost", "reason_code"},
+	"inventory": {"item", "category", "uom", "price_list", "promotion", "markdown", "lot", "adjustment", "transfer", "landed_cost", "reason_code"},
 	"wms":       {"bin", "putaway_rule", "asn", "gate_entry", "qc", "task", "wave", "package", "shipment", "count"},
 	"purchase":  {"requisition", "rfq", "order", "grn", "bill", "return", "quick_purchase"},
 	"sales":     {"lead", "quotation", "order", "delivery", "invoice", "return", "quick_sale", "approval_note", "loan", "installment_plan", "commission", "reminder", "route", "target"},

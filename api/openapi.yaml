@@ -2383,6 +2383,29 @@ paths:
                     "$ref": "#/components/schemas/Cursor"
         default:
           "$ref": "#/components/responses/Problem"
+  "/api/v1/inventory/items/{id}/variant-grid":
+    get:
+      tags:
+        - "inventory"
+      summary: "A style's variants as a size × colour grid with stock"
+      operationId: "getInventoryItemsByIdVariantGrid"
+      description: "Rows are the first attribute (size), columns the others (colour); each cell has the variant, its barcode, price and available stock in every warehouse (X6).\n\nPermission: inventory.item.view."
+      x-permission: "inventory.item.view"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/inventory.VariantGrid"
+        default:
+          "$ref": "#/components/responses/Problem"
   "/api/v1/inventory/items/{id}/vendors":
     put:
       tags:
@@ -2874,6 +2897,109 @@ paths:
       responses:
         "204":
           description: "Done; no body."
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/inventory/markdowns":
+    get:
+      tags:
+        - "inventory"
+      summary: "Markdowns, newest first"
+      operationId: "getInventoryMarkdowns"
+      description: "Permission: inventory.markdown.view."
+      x-permission: "inventory.markdown.view"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                required:
+                  - "items"
+                properties:
+                  items:
+                    type: "array"
+                    items:
+                      "$ref": "#/components/schemas/inventory.Markdown"
+                  next_cursor:
+                    "$ref": "#/components/schemas/Cursor"
+        default:
+          "$ref": "#/components/responses/Problem"
+    post:
+      tags:
+        - "inventory"
+      summary: "Mark prices down"
+      operationId: "postInventoryMarkdowns"
+      description: "Cuts the sale price by a percent on every priced item of a season, collection, category or list of items (all that are given must match; listed styles take their variants). The old prices are kept (X6).\n\nPermission: inventory.markdown.create."
+      x-permission: "inventory.markdown.create"
+      parameters:
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/inventory.MarkdownInput"
+      responses:
+        "201":
+          description: "Created."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/inventory.Markdown"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/inventory/markdowns/{id}":
+    get:
+      tags:
+        - "inventory"
+      summary: "A markdown with its items"
+      operationId: "getInventoryMarkdownsById"
+      description: "Permission: inventory.markdown.view."
+      x-permission: "inventory.markdown.view"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/inventory.Markdown"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/inventory/markdowns/{id}/revert":
+    post:
+      tags:
+        - "inventory"
+      summary: "Undo a markdown"
+      operationId: "postInventoryMarkdownsByIdRevert"
+      description: "Items still at the marked-down price go back to their old price.\n\nPermission: inventory.markdown.edit."
+      x-permission: "inventory.markdown.edit"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      responses:
+        "200":
+          description: "OK."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/inventory.Markdown"
         default:
           "$ref": "#/components/responses/Problem"
   "/api/v1/inventory/promotions":
@@ -23195,6 +23321,14 @@ components:
         status:
           type: "string"
         custom: {}
+        season:
+          type:
+            - "string"
+            - "null"
+        collection:
+          type:
+            - "string"
+            - "null"
         version:
           type: "integer"
         updated_at:
@@ -23254,6 +23388,14 @@ components:
           type: "object"
           additionalProperties: {}
         status:
+          type:
+            - "string"
+            - "null"
+        season:
+          type:
+            - "string"
+            - "null"
+        collection:
           type:
             - "string"
             - "null"
@@ -23443,6 +23585,70 @@ components:
           type: "string"
         reason:
           type: "string"
+    inventory.Markdown:
+      type: "object"
+      properties:
+        id:
+          "$ref": "#/components/schemas/UUID"
+        doc_no:
+          type: "string"
+        name:
+          type: "string"
+        percent:
+          "$ref": "#/components/schemas/Decimal"
+        season:
+          type:
+            - "string"
+            - "null"
+        collection:
+          type:
+            - "string"
+            - "null"
+        category_id:
+          anyOf:
+            - "$ref": "#/components/schemas/UUID"
+            - type: "null"
+        status:
+          type: "string"
+        created_at:
+          type: "string"
+          format: "date-time"
+        items:
+          type: "integer"
+        lines:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/inventory.MarkdownLine"
+    inventory.MarkdownInput:
+      type: "object"
+      properties:
+        name:
+          type: "string"
+        percent:
+          "$ref": "#/components/schemas/Decimal"
+        season:
+          type: "string"
+        collection:
+          type: "string"
+        category_id:
+          "$ref": "#/components/schemas/UUID"
+        item_ids:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/UUID"
+    inventory.MarkdownLine:
+      type: "object"
+      properties:
+        item_id:
+          "$ref": "#/components/schemas/UUID"
+        code:
+          type: "string"
+        name:
+          type: "string"
+        old_price:
+          "$ref": "#/components/schemas/Decimal"
+        new_price:
+          "$ref": "#/components/schemas/Decimal"
     inventory.Menu:
       type: "object"
       properties:
@@ -23887,6 +24093,52 @@ components:
           type: "array"
           items:
             type: "string"
+    inventory.VariantCell:
+      type: "object"
+      properties:
+        item_id:
+          "$ref": "#/components/schemas/UUID"
+        code:
+          type: "string"
+        barcode:
+          type: "string"
+        sale_price:
+          "$ref": "#/components/schemas/Decimal"
+        on_hand:
+          "$ref": "#/components/schemas/Decimal"
+        row:
+          type: "string"
+        col:
+          type: "string"
+    inventory.VariantGrid:
+      type: "object"
+      properties:
+        row_axis:
+          type: "string"
+        col_axis:
+          type: "string"
+        rows:
+          type: "array"
+          items:
+            type: "string"
+        cols:
+          type: "array"
+          items:
+            type: "string"
+        cells:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/inventory.VariantCell"
+        row_totals:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/Decimal"
+        col_totals:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/Decimal"
+        total:
+          "$ref": "#/components/schemas/Decimal"
     inventory.VariantInput:
       type: "object"
       properties:

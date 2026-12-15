@@ -49,9 +49,12 @@ type ItemDetail struct {
 	Features      json.RawMessage `json:"features"`
 	Status        string          `json:"status"`
 	Custom        json.RawMessage `json:"custom"`
-	Version       int             `json:"version"`
-	UpdatedAt     time.Time       `json:"updated_at"`
-	DeletedAt     *time.Time      `json:"deleted_at,omitempty"`
+	// Season and collection (X6, ADR-0051): apparel buying and markdowns go by them; a variant takes its style's.
+	Season     *string    `json:"season"`
+	Collection *string    `json:"collection"`
+	Version    int        `json:"version"`
+	UpdatedAt  time.Time  `json:"updated_at"`
+	DeletedAt  *time.Time `json:"deleted_at,omitempty"`
 	// Uoms are the units a document line may use besides the base unit: the item's own
 	// conversions (1 bag = 25 kg) first, then the other sizes of the base unit's kind (g for kg, dozen
 	// for pcs; same-size names such as pair or box for pcs are left out).
@@ -116,13 +119,13 @@ func attachUnits(ctx context.Context, tx pgx.Tx, items []ItemDetail) error {
 
 const detailCols = `i.id, i.company_id, i.code, i.name, i.description, i.item_type, i.category_id, i.brand_id, i.base_uom_id, u.code,
 	i.template_id, i.variant_values, i.tracking, i.has_expiry, i.track_mode, i.secondary_uom_id, i.std_qty2_per_qty, i.valuation_method,
-	i.cost_by_lot, i.last_cost, i.sale_price, i.min_price, i.reorder_level, i.max_qty, i.features, i.status, i.custom, i.version, i.updated_at, i.deleted_at`
+	i.cost_by_lot, i.last_cost, i.sale_price, i.min_price, i.reorder_level, i.max_qty, i.features, i.status, i.custom, i.season, i.collection, i.version, i.updated_at, i.deleted_at`
 
 func scanDetail(row pgx.Row) (ItemDetail, error) {
 	var d ItemDetail
 	err := row.Scan(&d.ID, &d.CompanyID, &d.Code, &d.Name, &d.Description, &d.ItemType, &d.CategoryID, &d.BrandID, &d.BaseUomID, &d.BaseUom,
 		&d.TemplateID, &d.VariantValues, &d.Tracking, &d.HasExpiry, &d.TrackMode, &d.SecondaryUom, &d.StdQty2PerQty, &d.Valuation,
-		&d.CostByLot, &d.LastCost, &d.SalePrice, &d.MinPrice, &d.ReorderLevel, &d.MaxQty, &d.Features, &d.Status, &d.Custom, &d.Version, &d.UpdatedAt, &d.DeletedAt)
+		&d.CostByLot, &d.LastCost, &d.SalePrice, &d.MinPrice, &d.ReorderLevel, &d.MaxQty, &d.Features, &d.Status, &d.Custom, &d.Season, &d.Collection, &d.Version, &d.UpdatedAt, &d.DeletedAt)
 	return d, err
 }
 
@@ -154,7 +157,8 @@ type ItemFilter struct {
 	ItemType   string
 	Status     string
 	TemplateID uuid.UUID
-	Deleted    bool // list soft-deleted items instead
+	Season     string // exact season (X6)
+	Deleted    bool   // list soft-deleted items instead
 	Limit      int
 	Cursor     string
 }
@@ -209,8 +213,9 @@ func (s *Service) ListItems(ctx context.Context, f ItemFilter) (Page[ItemDetail]
 			  AND ($6 = '' OR i.status = $6)
 			  AND ($7::uuid IS NULL OR i.template_id = $7)
 			  AND ($8 = '' OR (i.name, i.id) > ($8, $9))
+			  AND ($11 = '' OR i.season = $11)
 			ORDER BY i.name, i.id LIMIT $10`,
-			f.CompanyID, f.Deleted, escapeLike(q), nullUUID(f.CategoryID), f.ItemType, f.Status, nullUUID(f.TemplateID), cur.Name, cur.ID, limit+1)
+			f.CompanyID, f.Deleted, escapeLike(q), nullUUID(f.CategoryID), f.ItemType, f.Status, nullUUID(f.TemplateID), cur.Name, cur.ID, limit+1, strings.TrimSpace(f.Season))
 		if err != nil {
 			return err
 		}
@@ -257,6 +262,9 @@ type ItemPatch struct {
 	Valuation    *string        `json:"valuation_method"`
 	Custom       map[string]any `json:"custom"`
 	Status       *string        `json:"status"`
+	// Season and collection: "" clears; a style's change goes to its variants too (X6).
+	Season     *string `json:"season"`
+	Collection *string `json:"collection"`
 }
 
 // UpdateItem applies a patch with optimistic locking: a stale version gives a 409.
@@ -322,15 +330,24 @@ func (s *Service) UpdateItem(ctx context.Context, itemID uuid.UUID, p ItemPatch)
 				reorder_level = coalesce($9, reorder_level), max_qty = coalesce($10, max_qty),
 				valuation_method = CASE WHEN $11::text IS NULL THEN valuation_method ELSE nullif($11, '') END,
 				custom = coalesce($12::jsonb, custom), status = coalesce($13, status),
+				season = CASE WHEN $15::text IS NULL THEN season ELSE nullif($15, '') END,
+				collection = CASE WHEN $16::text IS NULL THEN collection ELSE nullif($16, '') END,
 				version = version + 1, updated_at = now(), updated_by = $14
 			WHERE id = $1 AND version = $2`,
 			itemID, p.Version, trimPtr(p.Name), p.Description, p.CategoryID, p.BrandID, p.SalePrice, p.MinPrice, p.ReorderLevel, p.MaxQty,
-			p.Valuation, custom, p.Status, nullUUID(id.UserID))
+			p.Valuation, custom, p.Status, nullUUID(id.UserID), trimPtr(p.Season), trimPtr(p.Collection))
 		if err != nil {
 			return mapDBError(err, "item")
 		}
 		if tag.RowsAffected() == 0 {
 			return apperr.Conflict("version_conflict", "item %s was changed by someone else; reload and try again", cur.Name)
+		}
+		if p.Season != nil || p.Collection != nil {
+			if _, err := tx.Exec(ctx, `
+				UPDATE inventory.items v SET season = t.season, collection = t.collection, version = v.version + 1, updated_at = now()
+				FROM inventory.items t WHERE t.id = $1 AND v.template_id = t.id`, itemID); err != nil {
+				return err
+			}
 		}
 		if out, err = GetItemDetailTx(ctx, tx, itemID); err != nil {
 			return err

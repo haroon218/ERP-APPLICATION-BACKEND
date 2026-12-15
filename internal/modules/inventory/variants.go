@@ -132,12 +132,12 @@ func (s *Service) GenerateVariants(ctx context.Context, templateID uuid.UUID, in
 				INSERT INTO inventory.items (id, tenant_id, company_id, code, name, description, item_type, category_id, brand_id, base_uom_id,
 					purchase_uom_id, sales_uom_id, template_id, variant_values, tracking, has_expiry, shelf_life_days, track_mode, secondary_uom_id,
 					std_qty2_per_qty, count_method, valuation_method, cost_by_lot, standard_cost, last_cost, sale_price, min_price, hs_code,
-					reorder_level, min_qty, max_qty, safety_stock, lead_time_days, is_purchased, is_sold, is_manufactured, features, status, created_by, updated_by)
+					reorder_level, min_qty, max_qty, safety_stock, lead_time_days, is_purchased, is_sold, is_manufactured, features, status, season, collection, created_by, updated_by)
 				SELECT $2, tenant_id, company_id, $3, $4, description, item_type, category_id, brand_id, base_uom_id,
 					purchase_uom_id, sales_uom_id, id, $5::jsonb, tracking, has_expiry, shelf_life_days, track_mode, secondary_uom_id,
 					std_qty2_per_qty, count_method, valuation_method, cost_by_lot, standard_cost, last_cost, $6, min_price, hs_code,
 					reorder_level, min_qty, max_qty, safety_stock, lead_time_days, is_purchased, is_sold, is_manufactured,
-					features - 'variants', status, $7, $7
+					features - 'variants', status, season, collection, $7, $7
 				FROM inventory.items WHERE id = $1`,
 				templateID, childID, code, tpl.Name+" - "+strings.Join(combo, " / "), vj, dec.Cost(price), nullUUID(id.UserID)); err != nil {
 				return mapDBError(err, "variant "+code)
