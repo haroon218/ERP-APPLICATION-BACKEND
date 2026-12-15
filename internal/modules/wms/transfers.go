@@ -80,10 +80,30 @@ func (s *Service) CreateTransfer(ctx context.Context, in TransferInput) (Transfe
 			out.ID, id.TenantID, in.CompanyID, docNo, in.Date, in.FromWarehouseID, in.ToWarehouseID, nullStr(in.Notes), nullUUID(id.UserID)); err != nil {
 			return err
 		}
+		// A line of a batch-tracked item that names no batch takes the first-to-expire batches of the source
+		// (X10, ADR-0050: loading a van); it becomes one line per batch, in that order.
+		var lines []TransferLineInput
 		for i, l := range in.Lines {
 			if !l.Qty.IsPositive() {
 				return apperr.Validation("bad_qty", "line %d: quantity must be greater than zero", i+1)
 			}
+			if l.LotID != uuid.Nil || !l.Qty2.IsZero() {
+				lines = append(lines, l)
+				continue
+			}
+			item, err := inventory.GetItem(ctx, tx, l.ItemID)
+			if err != nil {
+				return err
+			}
+			allocs, err := inventory.AllocateLotsWith(ctx, tx, in.CompanyID, item, in.FromWarehouseID, inventory.StateAvailable, l.Qty, inventory.LotPick{AsOf: in.Date})
+			if err != nil {
+				return err
+			}
+			for _, a := range allocs {
+				lines = append(lines, TransferLineInput{ItemID: l.ItemID, LotID: a.LotID, Qty: a.Qty})
+			}
+		}
+		for i, l := range lines {
 			lineID := ids.New()
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO inventory.transfer_lines (id, tenant_id, transfer_id, line_no, item_id, lot_id, qty, qty2) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
