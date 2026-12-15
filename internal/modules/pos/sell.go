@@ -65,6 +65,8 @@ type LookupResult struct {
 	Schedule string       `json:"schedule,omitempty"`
 	Generic  string       `json:"generic_name,omitempty"`
 	MRP      *dec.Decimal `json:"mrp,omitempty"`
+	// Accessories are the items the till suggests with this one (X7), in their order.
+	Accessories []inventory.Accessory `json:"accessories,omitempty"`
 }
 
 // LookupLot is one batch on hand, for the pharmacist to see or pick.
@@ -250,6 +252,9 @@ func lookupTx(ctx context.Context, tx pgx.Tx, companyID, terminalID uuid.UUID, c
 		if out.Stock, err = mfg.ComboAvailable(ctx, tx, companyID, out.ItemID, warehouseID); err != nil {
 			return out, err
 		}
+	}
+	if out.Accessories, err = inventory.AccessoriesOf(ctx, tx, companyID, out.ItemID); err != nil {
+		return out, err
 	}
 	return out, nil
 }

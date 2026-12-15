@@ -67,11 +67,14 @@ func ReceiveSerials(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, item It
 	if err != nil || len(list) == 0 {
 		return err
 	}
+	got := make([]uuid.UUID, 0, len(list))
 	for _, s := range list {
+		sid := ids.New()
+		got = append(got, sid)
 		_, err := tx.Exec(ctx, `
 			INSERT INTO inventory.serials (id, tenant_id, company_id, item_id, serial_no, status, warehouse_id, cost, purchased_at, source_id)
 			SELECT $1, c.tenant_id, c.id, $3, $4, 'in_stock', $5, $6, $7, $8 FROM core.companies c WHERE c.id = $2`,
-			ids.New(), companyID, item.ID, s, warehouseID, dec.Money(unitCost), date, sourceID)
+			sid, companyID, item.ID, s, warehouseID, dec.Money(unitCost), date, sourceID)
 		var pe *pgconn.PgError
 		if errors.As(err, &pe) && pe.Code == "23505" {
 			return apperr.Conflict("serial_exists", "serial / IMEI %s of %s is already recorded", s, item.Name)
@@ -80,7 +83,7 @@ func ReceiveSerials(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, item It
 			return err
 		}
 	}
-	return nil
+	return serialEvents(ctx, tx, got, SerialEvPurchased, SerialDoc{Type: "vendor_bill", ID: sourceID}, date)
 }
 
 // IssueSerials marks the units sold on an invoice; each must be in stock. The warranty runs from the
@@ -121,6 +124,13 @@ func IssueSerials(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, item Item
 			return uuid.Nil, apperr.Conflict("serial_not_in_stock", "serial / IMEI %s of %s is not in stock", s, item.Name)
 		}
 	}
+	sold := make([]uuid.UUID, 0, len(done))
+	for _, s := range list {
+		sold = append(sold, done[s])
+	}
+	if err := serialEvents(ctx, tx, sold, SerialEvSold, SerialDoc{Type: "invoice", ID: invoiceID}, date); err != nil {
+		return uuid.Nil, err
+	}
 	if len(list) == 1 {
 		return done[list[0]], nil
 	}
@@ -129,15 +139,33 @@ func IssueSerials(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, item Item
 
 // ReleaseSerials puts the units of a cancelled invoice back in stock.
 func ReleaseSerials(ctx context.Context, tx pgx.Tx, invoiceID uuid.UUID) error {
-	_, err := tx.Exec(ctx, `UPDATE inventory.serials SET status = 'in_stock', sold_invoice_id = NULL, sold_at = NULL, warranty_until = NULL
-		WHERE sold_invoice_id = $1 AND status = 'sold'`, invoiceID)
-	return err
+	rows, err := tx.Query(ctx, `UPDATE inventory.serials SET status = 'in_stock', sold_invoice_id = NULL, sold_at = NULL, warranty_until = NULL
+		WHERE sold_invoice_id = $1 AND status = 'sold' RETURNING id`, invoiceID)
+	if err != nil {
+		return err
+	}
+	back, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return err
+	}
+	return serialEvents(ctx, tx, back, SerialEvSaleCancelled, SerialDoc{Type: "invoice", ID: invoiceID}, time.Time{})
 }
 
 // DropSerials removes the units recorded by a cancelled purchase (none of them may have been sold:
 // the stock reversal refuses that first).
 func DropSerials(ctx context.Context, tx pgx.Tx, sourceID uuid.UUID) error {
-	_, err := tx.Exec(ctx, `DELETE FROM inventory.serials WHERE source_id = $1 AND status = 'in_stock'`, sourceID)
+	rows, err := tx.Query(ctx, `SELECT id FROM inventory.serials WHERE source_id = $1 AND status = 'in_stock'`, sourceID)
+	if err != nil {
+		return err
+	}
+	gone, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+	if err != nil {
+		return err
+	}
+	if err := serialEvents(ctx, tx, gone, SerialEvPurchaseCancelled, SerialDoc{Type: "vendor_bill", ID: sourceID}, time.Time{}); err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `DELETE FROM inventory.serials WHERE source_id = $1 AND status = 'in_stock'`, sourceID)
 	return err
 }
 

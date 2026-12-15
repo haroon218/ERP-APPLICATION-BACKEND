@@ -340,6 +340,29 @@ func (s *Service) mount(r chi.Router) {
 			}
 			return http.StatusNoContent, nil, s.RemoveBarcode(r.Context(), itemID, chi.URLParam(r, "barcode"))
 		}))
+		// accessories suggested at the till (X7)
+		r.Get("/accessories", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+			itemID, err := httpx.PathUUID(r, "id")
+			if err != nil {
+				return 0, nil, err
+			}
+			rows, err := s.ListAccessories(r.Context(), itemID)
+			return http.StatusOK, httpx.Page[Accessory]{Items: rows}, err
+		}))
+		r.Put("/accessories", h("inventory.item.edit", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+			itemID, err := httpx.PathUUID(r, "id")
+			if err != nil {
+				return 0, nil, err
+			}
+			var in struct {
+				AccessoryIDs []uuid.UUID `json:"accessory_ids"`
+			}
+			if err := httpx.Decode(w, r, &in); err != nil {
+				return 0, nil, err
+			}
+			rows, err := s.SetAccessories(r.Context(), itemID, in.AccessoryIDs)
+			return http.StatusOK, httpx.Page[Accessory]{Items: rows}, err
+		}))
 		// size × colour grid (X6)
 		r.Get("/variant-grid", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
 			itemID, err := httpx.PathUUID(r, "id")
@@ -592,6 +615,84 @@ func (s *Service) mount(r chi.Router) {
 		}
 		rows, err := s.Substitutes(r.Context(), itemID)
 		return http.StatusOK, map[string]any{"items": rows}, err
+	}))
+	// serial history and warranty claims (X7, ADR-0052)
+	r.Get("/inventory/serials/{id}/history", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		serialID, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		rows, err := s.SerialHistory(r.Context(), serialID)
+		return http.StatusOK, httpx.Page[SerialEvent]{Items: rows}, err
+	}))
+	r.Get("/inventory/warranty-claims", h("inventory.warranty.view", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		q := r.URL.Query()
+		rows, err := s.ListClaims(r.Context(), q.Get("status"), q.Get("q"), queryInt(r, "limit"))
+		return http.StatusOK, httpx.Page[WarrantyClaim]{Items: rows}, err
+	}))
+	r.Post("/inventory/warranty-claims", h("inventory.warranty.create", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		var in ClaimInput
+		if err := httpx.Decode(w, r, &in); err != nil {
+			return 0, nil, err
+		}
+		c, err := s.OpenClaim(r.Context(), in)
+		return http.StatusCreated, c, err
+	}))
+	r.Get("/inventory/warranty-claims/{id}", h("inventory.warranty.view", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		claimID, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		c, err := s.GetClaim(r.Context(), claimID)
+		return http.StatusOK, c, err
+	}))
+	r.Post("/inventory/warranty-claims/{id}/send", h("inventory.warranty.edit", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		claimID, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		var in ClaimSendInput
+		if err := httpx.Decode(w, r, &in); err != nil {
+			return 0, nil, err
+		}
+		c, err := s.SendClaimToVendor(r.Context(), claimID, in)
+		return http.StatusOK, c, err
+	}))
+	r.Post("/inventory/warranty-claims/{id}/back", h("inventory.warranty.edit", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		claimID, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		var in ClaimBackInput
+		if err := httpx.Decode(w, r, &in); err != nil {
+			return 0, nil, err
+		}
+		c, err := s.ClaimBack(r.Context(), claimID, in)
+		return http.StatusOK, c, err
+	}))
+	r.Post("/inventory/warranty-claims/{id}/deliver", h("inventory.warranty.edit", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		claimID, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		var in ClaimStepInput
+		if err := httpx.Decode(w, r, &in); err != nil {
+			return 0, nil, err
+		}
+		c, err := s.DeliverClaim(r.Context(), claimID, in)
+		return http.StatusOK, c, err
+	}))
+	r.Post("/inventory/warranty-claims/{id}/cancel", h("inventory.warranty.edit", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		claimID, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		var in ClaimStepInput
+		if err := httpx.Decode(w, r, &in); err != nil {
+			return 0, nil, err
+		}
+		c, err := s.CancelClaim(r.Context(), claimID, in)
+		return http.StatusOK, c, err
 	}))
 	// markdowns (X6, ADR-0051)
 	r.Get("/inventory/markdowns", h("inventory.markdown.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {

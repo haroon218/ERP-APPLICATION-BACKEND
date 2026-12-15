@@ -25,6 +25,7 @@ type ReturnLine struct {
 	InvoiceLineID uuid.UUID   `json:"invoice_line_id"`
 	LineNo        int         `json:"line_no"`
 	Qty           dec.Decimal `json:"qty"`
+	Serials       []string    `json:"serials,omitempty"` // the serial / IMEI units coming back
 }
 
 // ReturnInput is a return at the counter, against a receipt or without one.
@@ -195,7 +196,7 @@ func (s *Service) returnTx(ctx context.Context, tx pgx.Tx, in ReturnInput, excha
 					return out, err
 				}
 			}
-			lines[i] = sales.ReturnLine{InvoiceLineID: lineID, Qty: l.Qty}
+			lines[i] = sales.ReturnLine{InvoiceLineID: lineID, Qty: l.Qty, Serials: l.Serials}
 		}
 		if method == "" && customerID == uuid.Nil {
 			method = "cash"

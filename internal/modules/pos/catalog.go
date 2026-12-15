@@ -82,7 +82,9 @@ type CatalogItem struct {
 	Units         []CatalogUnit    `json:"units"`
 	Barcodes      []CatalogBarcode `json:"barcodes"`
 	Prices        []CatalogPrice   `json:"prices"`
-	Deleted       bool             `json:"deleted"`
+	// Accessories are the items the till suggests when this one is sold (X7).
+	Accessories []uuid.UUID `json:"accessories"`
+	Deleted     bool        `json:"deleted"`
 }
 
 // CatalogPromotion is a promotion rule.
@@ -457,7 +459,7 @@ func loadItems(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, term Termina
 			return nil, nil, err
 		}
 		it.SalePrice = dec.Cost(it.SalePrice)
-		it.Units, it.Barcodes, it.Prices = []CatalogUnit{}, []CatalogBarcode{}, []CatalogPrice{}
+		it.Units, it.Barcodes, it.Prices, it.Accessories = []CatalogUnit{}, []CatalogBarcode{}, []CatalogPrice{}, []uuid.UUID{}
 		found[it.ID] = true
 		idx[it.ID] = len(out)
 		out = append(out, it)
@@ -534,6 +536,25 @@ func loadItems(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, term Termina
 		}
 		p.Price = dec.Cost(p.Price)
 		out[idx[itemID]].Prices = append(out[idx[itemID]].Prices, p)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+
+	rows, err = tx.Query(ctx, `
+		SELECT a.item_id, a.accessory_id FROM inventory.item_accessories a JOIN inventory.items i ON i.id = a.accessory_id
+		WHERE a.item_id = ANY($1) AND i.deleted_at IS NULL ORDER BY a.item_id, a.sort`, live)
+	if err != nil {
+		return nil, nil, err
+	}
+	for rows.Next() {
+		var itemID, accID uuid.UUID
+		if err := rows.Scan(&itemID, &accID); err != nil {
+			rows.Close()
+			return nil, nil, err
+		}
+		out[idx[itemID]].Accessories = append(out[idx[itemID]].Accessories, accID)
 	}
 	rows.Close()
 	return out, found, rows.Err()

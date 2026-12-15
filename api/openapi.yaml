@@ -2899,6 +2899,336 @@ paths:
           description: "Done; no body."
         default:
           "$ref": "#/components/responses/Problem"
+  "/api/v1/inventory/serials/{id}/history":
+    get:
+      tags:
+        - "inventory"
+      summary: "A serial / IMEI unit's history"
+      operationId: "getInventorySerialsByIdHistory"
+      description: "Every step of the unit, oldest first: bought, sold, returned, warranty claim, sent to the vendor, replaced, delivered (X7).\n\nPermission: inventory.item.view."
+      x-permission: "inventory.item.view"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                required:
+                  - "items"
+                properties:
+                  items:
+                    type: "array"
+                    items:
+                      "$ref": "#/components/schemas/inventory.SerialEvent"
+                  next_cursor:
+                    "$ref": "#/components/schemas/Cursor"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/inventory/items/{id}/accessories":
+    get:
+      tags:
+        - "inventory"
+      summary: "An item's accessories"
+      operationId: "getInventoryItemsByIdAccessories"
+      description: "Items the till suggests when this one is sold (X7).\n\nPermission: inventory.item.view."
+      x-permission: "inventory.item.view"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                required:
+                  - "items"
+                properties:
+                  items:
+                    type: "array"
+                    items:
+                      "$ref": "#/components/schemas/inventory.Accessory"
+                  next_cursor:
+                    "$ref": "#/components/schemas/Cursor"
+        default:
+          "$ref": "#/components/responses/Problem"
+    put:
+      tags:
+        - "inventory"
+      summary: "Set an item's accessories"
+      operationId: "putInventoryItemsByIdAccessories"
+      description: "Replaces the list, in the order given (at most 20; each a sold item).\n\nPermission: inventory.item.edit."
+      x-permission: "inventory.item.edit"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              type: "object"
+              properties:
+                accessory_ids:
+                  type: "array"
+                  items:
+                    type: "string"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                required:
+                  - "items"
+                properties:
+                  items:
+                    type: "array"
+                    items:
+                      "$ref": "#/components/schemas/inventory.Accessory"
+                  next_cursor:
+                    "$ref": "#/components/schemas/Cursor"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/inventory/warranty-claims":
+    get:
+      tags:
+        - "inventory"
+      summary: "Warranty claims, newest first"
+      operationId: "getInventoryWarrantyClaims"
+      description: "status: received, at_vendor, ready, delivered, cancelled, or open (the first three); q finds a serial, claim number or customer.\n\nPermission: inventory.warranty.view."
+      x-permission: "inventory.warranty.view"
+      parameters:
+        - name: "status"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "q"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "limit"
+          in: "query"
+          required: false
+          schema:
+            type: "integer"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                required:
+                  - "items"
+                properties:
+                  items:
+                    type: "array"
+                    items:
+                      "$ref": "#/components/schemas/inventory.WarrantyClaim"
+                  next_cursor:
+                    "$ref": "#/components/schemas/Cursor"
+        default:
+          "$ref": "#/components/responses/Problem"
+    post:
+      tags:
+        - "inventory"
+      summary: "Take a unit in on a warranty claim"
+      operationId: "postInventoryWarrantyClaims"
+      description: "The unit must have been sold and have no open claim; in warranty is decided by the date received (X7).\n\nPermission: inventory.warranty.create."
+      x-permission: "inventory.warranty.create"
+      parameters:
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/inventory.ClaimInput"
+      responses:
+        "201":
+          description: "Created."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/inventory.WarrantyClaim"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/inventory/warranty-claims/{id}":
+    get:
+      tags:
+        - "inventory"
+      summary: "A warranty claim"
+      operationId: "getInventoryWarrantyClaimsById"
+      description: "Permission: inventory.warranty.view."
+      x-permission: "inventory.warranty.view"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/inventory.WarrantyClaim"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/inventory/warranty-claims/{id}/send":
+    post:
+      tags:
+        - "inventory"
+      summary: "Send the unit to the vendor (RMA)"
+      operationId: "postInventoryWarrantyClaimsByIdSend"
+      description: "The vendor defaults to the one the unit was bought from; the claim gets an RMA number.\n\nPermission: inventory.warranty.edit."
+      x-permission: "inventory.warranty.edit"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: false
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/inventory.ClaimSendInput"
+      responses:
+        "200":
+          description: "OK."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/inventory.WarrantyClaim"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/inventory/warranty-claims/{id}/back":
+    post:
+      tags:
+        - "inventory"
+      summary: "Record what came back"
+      operationId: "postInventoryWarrantyClaimsByIdBack"
+      description: "repaired, replaced (with the new unit's serial, which takes the old unit's sale and warranty) or rejected; the claim is ready to hand back.\n\nPermission: inventory.warranty.edit."
+      x-permission: "inventory.warranty.edit"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/inventory.ClaimBackInput"
+      responses:
+        "200":
+          description: "OK."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/inventory.WarrantyClaim"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/inventory/warranty-claims/{id}/deliver":
+    post:
+      tags:
+        - "inventory"
+      summary: "Hand the unit back to the customer"
+      operationId: "postInventoryWarrantyClaimsByIdDeliver"
+      description: "Permission: inventory.warranty.edit."
+      x-permission: "inventory.warranty.edit"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: false
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/inventory.ClaimStepInput"
+      responses:
+        "200":
+          description: "OK."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/inventory.WarrantyClaim"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/inventory/warranty-claims/{id}/cancel":
+    post:
+      tags:
+        - "inventory"
+      summary: "Close a claim not sent to the vendor"
+      operationId: "postInventoryWarrantyClaimsByIdCancel"
+      description: "Permission: inventory.warranty.edit."
+      x-permission: "inventory.warranty.edit"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: false
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/inventory.ClaimStepInput"
+      responses:
+        "200":
+          description: "OK."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/inventory.WarrantyClaim"
+        default:
+          "$ref": "#/components/responses/Problem"
   "/api/v1/inventory/markdowns":
     get:
       tags:
@@ -22742,6 +23072,17 @@ components:
         ot_rules: {}
         version:
           type: "integer"
+    inventory.Accessory:
+      type: "object"
+      properties:
+        id:
+          "$ref": "#/components/schemas/UUID"
+        code:
+          type: "string"
+        name:
+          type: "string"
+        sale_price:
+          "$ref": "#/components/schemas/Decimal"
     inventory.AdjustInput:
       type: "object"
       properties:
@@ -22956,6 +23297,44 @@ components:
           type: "string"
         version:
           type: "integer"
+    inventory.ClaimBackInput:
+      type: "object"
+      properties:
+        outcome:
+          type: "string"
+        new_serial_no:
+          type: "string"
+        resolution:
+          type: "string"
+        date:
+          type: "string"
+    inventory.ClaimInput:
+      type: "object"
+      properties:
+        serial_no:
+          type: "string"
+        item_id:
+          "$ref": "#/components/schemas/UUID"
+        problem:
+          type: "string"
+        date:
+          type: "string"
+    inventory.ClaimSendInput:
+      type: "object"
+      properties:
+        vendor_id:
+          "$ref": "#/components/schemas/UUID"
+        date:
+          type: "string"
+        note:
+          type: "string"
+    inventory.ClaimStepInput:
+      type: "object"
+      properties:
+        date:
+          type: "string"
+        note:
+          type: "string"
     inventory.CreateItemRequest:
       type: "object"
       properties:
@@ -23945,6 +24324,44 @@ components:
           "$ref": "#/components/schemas/Decimal"
         free_qty:
           "$ref": "#/components/schemas/Decimal"
+    inventory.SerialEvent:
+      type: "object"
+      properties:
+        id:
+          "$ref": "#/components/schemas/UUID"
+        serial_id:
+          "$ref": "#/components/schemas/UUID"
+        serial_no:
+          type: "string"
+        item_id:
+          "$ref": "#/components/schemas/UUID"
+        item_code:
+          type: "string"
+        item_name:
+          type: "string"
+        at:
+          type: "string"
+          format: "date-time"
+        kind:
+          type: "string"
+        doc_type:
+          type: "string"
+        doc_id:
+          anyOf:
+            - "$ref": "#/components/schemas/UUID"
+            - type: "null"
+        doc_no:
+          type: "string"
+        party_id:
+          anyOf:
+            - "$ref": "#/components/schemas/UUID"
+            - type: "null"
+        party_name:
+          type: "string"
+        warehouse:
+          type: "string"
+        note:
+          type: "string"
     inventory.SerialRow:
       type: "object"
       properties:
@@ -24161,6 +24578,75 @@ components:
           anyOf:
             - "$ref": "#/components/schemas/Decimal"
             - type: "null"
+    inventory.WarrantyClaim:
+      type: "object"
+      properties:
+        id:
+          "$ref": "#/components/schemas/UUID"
+        doc_no:
+          type: "string"
+        serial_id:
+          "$ref": "#/components/schemas/UUID"
+        serial_no:
+          type: "string"
+        item_id:
+          "$ref": "#/components/schemas/UUID"
+        item_code:
+          type: "string"
+        item_name:
+          type: "string"
+        customer_id:
+          anyOf:
+            - "$ref": "#/components/schemas/UUID"
+            - type: "null"
+        customer_name:
+          type: "string"
+        invoice_id:
+          anyOf:
+            - "$ref": "#/components/schemas/UUID"
+            - type: "null"
+        invoice_no:
+          type: "string"
+        received_on:
+          type: "string"
+        problem:
+          type: "string"
+        in_warranty:
+          type: "boolean"
+        warranty_until:
+          type:
+            - "string"
+            - "null"
+        status:
+          type: "string"
+        vendor_id:
+          anyOf:
+            - "$ref": "#/components/schemas/UUID"
+            - type: "null"
+        vendor_name:
+          type: "string"
+        rma_no:
+          type: "string"
+        sent_on:
+          type:
+            - "string"
+            - "null"
+        back_on:
+          type:
+            - "string"
+            - "null"
+        outcome:
+          type: "string"
+        replacement_serial_no:
+          type: "string"
+        resolution:
+          type: "string"
+        delivered_on:
+          type:
+            - "string"
+            - "null"
+        version:
+          type: "integer"
     inventory.WeightCorrection:
       type: "object"
       properties:
@@ -26975,6 +27461,10 @@ components:
           type: "array"
           items:
             "$ref": "#/components/schemas/pos.CatalogPrice"
+        accessories:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/UUID"
         deleted:
           type: "boolean"
     pos.CatalogPage:
@@ -27819,6 +28309,10 @@ components:
           anyOf:
             - "$ref": "#/components/schemas/Decimal"
             - type: "null"
+        accessories:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/inventory.Accessory"
     pos.LoyaltyAccount:
       type: "object"
       properties:
@@ -28042,6 +28536,10 @@ components:
           type: "integer"
         qty:
           "$ref": "#/components/schemas/Decimal"
+        serials:
+          type: "array"
+          items:
+            type: "string"
     pos.ReturnResult:
       type: "object"
       properties:
@@ -32449,6 +32947,10 @@ components:
           "$ref": "#/components/schemas/UUID"
         qty:
           "$ref": "#/components/schemas/Decimal"
+        serials:
+          type: "array"
+          items:
+            type: "string"
     sales.ReturnResult:
       type: "object"
       properties:

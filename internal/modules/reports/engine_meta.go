@@ -358,6 +358,7 @@ func init() {
 	describe("sales.primary_secondary", nil, with(dates, "item_id")...)
 	// apparel (X6, ADR-0051)
 	describe("inventory.sell_through", nil, with(dates, "season", "collection", "category_id")...)
+	describe("inventory.serial_history", nil, with(dates, "serial", "item_id")...)
 
 	// audit (§3.10)
 	describe("audit.user_activity", toReport("audit.document_history", "entity", "entity", "entity_id", "entity_id"),

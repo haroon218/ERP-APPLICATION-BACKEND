@@ -22,6 +22,9 @@ import (
 type ReturnLine struct {
 	InvoiceLineID uuid.UUID   `json:"invoice_line_id"`
 	Qty           dec.Decimal `json:"qty"`
+	// Serials names the serial / IMEI units coming back (items tracked by serial). Without them, the units
+	// of the line still out are taken when they are exactly the quantity returned.
+	Serials []string `json:"serials,omitempty"`
 }
 
 // ReturnInput is a sales return (credit note) against one invoice.
@@ -154,6 +157,8 @@ func (s *Service) createReturnTx(ctx context.Context, tx pgx.Tx, in ReturnInput)
 		lotID               uuid.UUID
 		moves               []inventory.Move
 		retID               uuid.UUID   // the return line
+		serialID            *uuid.UUID  // the unit the invoice line sold, when it sold one
+		serials             []string
 		tax                 dec.Decimal // given back with it
 		taxes               []tax.Entry
 	}
@@ -165,14 +170,14 @@ func (s *Service) createReturnTx(ctx context.Context, tx pgx.Tx, in ReturnInput)
 			return out, apperr.Validation("duplicate_line", "line %d: the same invoice line is listed twice", i+1)
 		}
 		seen[l.InvoiceLineID] = true
-		r := &retLine{lineID: l.InvoiceLineID, qty: dec.Qty(l.Qty), retID: ids.New()}
+		r := &retLine{lineID: l.InvoiceLineID, qty: dec.Qty(l.Qty), retID: ids.New(), serials: l.Serials}
 		var deliveryLine *uuid.UUID
 		err := tx.QueryRow(ctx, `
 			SELECT l.item_id, l.qty, l.returned_qty, l.line_total, l.returned_amount, l.cost_total, l.returned_cost, l.delivery_line_id,
-				coalesce(i.category_id, `+zeroUUID+`)
+				coalesce(i.category_id, `+zeroUUID+`), l.serial_id
 			FROM sales.invoice_lines l JOIN inventory.items i ON i.id = l.item_id
 			WHERE l.id = $1 AND l.invoice_id = $2 AND l.doc_date = $3 FOR UPDATE OF l`, l.InvoiceLineID, in.InvoiceID, invDate).
-			Scan(&r.itemID, &r.sold, &r.returned, &r.lineTotal, &r.retAmt, &r.costTotal, &r.retCost, &deliveryLine, &r.categoryID)
+			Scan(&r.itemID, &r.sold, &r.returned, &r.lineTotal, &r.retAmt, &r.costTotal, &r.retCost, &deliveryLine, &r.categoryID, &r.serialID)
 		if err == pgx.ErrNoRows {
 			return out, apperr.Validation("line_not_found", "line %d does not belong to invoice %s", i+1, invDocNo)
 		}
@@ -300,6 +305,16 @@ func (s *Service) createReturnTx(ctx context.Context, tx pgx.Tx, in ReturnInput)
 		commissions = append(commissions, back...)
 		if len(r.moves) > 0 {
 			if _, err := inventory.Post(ctx, tx, in.CompanyID, r.moves); err != nil {
+				return out, err
+			}
+		}
+		if r.serialID != nil || len(r.serials) > 0 || len(r.moves) > 0 {
+			it, err := inventory.GetItem(ctx, tx, r.itemID)
+			if err != nil {
+				return out, err
+			}
+			if err := inventory.ReturnSerials(ctx, tx, in.CompanyID, it, in.InvoiceID, r.serialID, r.qty, r.serials, warehouseID,
+				inventory.SerialDoc{Type: "sales_return", ID: returnID, No: docNo, PartyID: partyID}, date); err != nil {
 				return out, err
 			}
 		}
