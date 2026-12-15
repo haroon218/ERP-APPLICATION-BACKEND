@@ -140,49 +140,13 @@ func EvaluatePromotions(promos []Promotion, lines []PromoLine, local time.Time) 
 	return out
 }
 
-// QuotePromotions works out the promotions of a bill at a moment, in the company's time zone. The
-// lines' categories are looked up here.
-func QuotePromotions(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, at time.Time, lines []PromoLine) ([]LinePromo, error) {
-	var tz string
-	if err := tx.QueryRow(ctx, `SELECT timezone FROM core.companies WHERE id = $1`, companyID).Scan(&tz); err != nil {
-		return nil, err
-	}
-	loc, err := time.LoadLocation(tz)
-	if err != nil {
-		loc = time.UTC
-	}
-	local := at.In(loc)
-	day := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, time.UTC)
-	promos, err := loadPromotions(ctx, tx, companyID, &day)
+// QuotePromotions works out the promotions of a bill at a moment, in the company's time zone, for
+// the customer (uuid.Nil: a walk-in; promotions limited to customer groups do not count). The lines'
+// categories are looked up here.
+func QuotePromotions(ctx context.Context, tx pgx.Tx, companyID, customerID uuid.UUID, at time.Time, lines []PromoLine) ([]LinePromo, error) {
+	promos, local, err := promotionsAt(ctx, tx, companyID, customerID, at, lines)
 	if err != nil || len(promos) == 0 {
 		return make([]LinePromo, len(lines)), err
-	}
-	var itemIDs []uuid.UUID
-	for _, l := range lines {
-		itemIDs = append(itemIDs, l.ItemID)
-	}
-	rows, err := tx.Query(ctx, `SELECT id, category_id FROM inventory.items WHERE id = ANY($1)`, itemIDs)
-	if err != nil {
-		return nil, err
-	}
-	cats := map[uuid.UUID]uuid.UUID{}
-	for rows.Next() {
-		var id uuid.UUID
-		var cat *uuid.UUID
-		if err := rows.Scan(&id, &cat); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		if cat != nil {
-			cats[id] = *cat
-		}
-	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	for i := range lines {
-		lines[i].CategoryID = cats[lines[i].ItemID]
 	}
 	return EvaluatePromotions(promos, lines, local), nil
 }

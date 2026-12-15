@@ -74,7 +74,7 @@ var resources = map[string][]string{
 	"inventory": {"item", "category", "uom", "price_list", "promotion", "lot", "adjustment", "transfer", "landed_cost", "reason_code"},
 	"wms":       {"bin", "putaway_rule", "asn", "gate_entry", "qc", "task", "wave", "package", "shipment", "count"},
 	"purchase":  {"requisition", "rfq", "order", "grn", "bill", "return", "quick_purchase"},
-	"sales":     {"lead", "quotation", "order", "delivery", "invoice", "return", "quick_sale", "approval_note", "loan", "installment_plan", "commission", "reminder"},
+	"sales":     {"lead", "quotation", "order", "delivery", "invoice", "return", "quick_sale", "approval_note", "loan", "installment_plan", "commission", "reminder", "route", "target"},
 	"pos":       {"register", "shift", "sale", "cash_movement", "held_cart"},
 	"mfg":       {"bom", "assembly", "work_order", "work_center", "routing", "mrp", "subcontract"},
 	"acct":      {"account", "journal", "payment", "receipt", "expense", "bank_account", "cheque", "bank_reconciliation", "tax", "cost_center", "budget", "fixed_asset", "posting_rule"},

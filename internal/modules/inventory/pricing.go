@@ -346,6 +346,8 @@ type PromoRule struct {
 	Days     int    `json:"days,omitempty"`
 	FromTime string `json:"from_time,omitempty"`
 	ToTime   string `json:"to_time,omitempty"`
+	// Trade schemes (X2, ADR-0049): only customers in one of these groups get the promotion (empty: everyone).
+	CustomerGroupIDs []uuid.UUID `json:"customer_group_ids,omitempty"`
 }
 
 // Promotion is a time-limited discount rule.

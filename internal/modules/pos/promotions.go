@@ -36,6 +36,8 @@ type QuoteLine struct {
 // QuoteInput is the cart.
 type QuoteInput struct {
 	Lines []QuoteLine `json:"lines"`
+	// CustomerID counts the promotions limited to the customer's group (X2); empty: a walk-in.
+	CustomerID uuid.UUID `json:"customer_id"`
 }
 
 // Quote is what the promotions give each line, in the cart's order, and in all.
@@ -57,7 +59,7 @@ func (s *Service) QuotePromotions(ctx context.Context, in QuoteInput) (Quote, er
 			lines[i] = inventory.PromoLine{ItemID: l.ItemID, Qty: l.Qty, Gross: dec.Money(l.Qty.Mul(l.UnitPrice))}
 		}
 		var err error
-		out.Lines, err = inventory.QuotePromotions(ctx, tx, id.CompanyID, time.Now(), lines)
+		out.Lines, err = inventory.QuotePromotions(ctx, tx, id.CompanyID, in.CustomerID, time.Now(), lines)
 		for _, l := range out.Lines {
 			out.Total = out.Total.Add(l.Discount)
 		}
@@ -93,7 +95,7 @@ func recordPromotions(ctx context.Context, tx pgx.Tx, id tenancy.Identity, in Sa
 	if in.OfflineAt != nil {
 		at = *in.OfflineAt
 	}
-	quote, err := inventory.QuotePromotions(ctx, tx, id.CompanyID, at, lines)
+	quote, err := inventory.QuotePromotions(ctx, tx, id.CompanyID, in.CustomerID, at, lines)
 	if err != nil {
 		return nil, err
 	}

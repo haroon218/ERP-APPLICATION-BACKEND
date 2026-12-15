@@ -70,6 +70,8 @@ type SaleLine struct {
 	trustedPrice   bool // the price comes from an earlier document (approval note, sales order)
 	preQty2        dec.Decimal
 	deliveryLineID uuid.UUID
+	// scheme: the discount or free goods were given by a trade scheme (X2), not by whoever sells.
+	scheme bool
 }
 
 // SaleInput is a Quick Sale, a POS receipt or a full invoice.
@@ -98,7 +100,13 @@ type SaleInput struct {
 	Installments *InstallmentInput `json:"installments"`
 	// Prescription: doctor and patient, needed when the sale has prescription or controlled medicines (X5).
 	Prescription *Prescription `json:"prescription"`
-	Notes        string        `json:"notes"`
+	// RouteID makes it a van sale on the route (X2, ADR-0049): the warehouse defaults to the route's
+	// van and the salesperson to the route's.
+	RouteID uuid.UUID `json:"route_id"`
+	// ApplySchemes gives the customer's trade schemes: free goods (buy X get Y) as extra free lines,
+	// other promotions as line discounts, on lines without a discount of their own.
+	ApplySchemes bool   `json:"apply_schemes"`
+	Notes        string `json:"notes"`
 	// ClientUUID makes the sale idempotent (offline POS): the same id posts once.
 	ClientUUID uuid.UUID  `json:"client_uuid"`
 	OfflineAt  *time.Time `json:"offline_at"`
@@ -265,6 +273,11 @@ func (s *Service) CreateSaleTx(ctx context.Context, tx pgx.Tx, in SaleInput) (Sa
 		}
 	}
 
+	if in.RouteID != uuid.Nil {
+		if err := routeDefaults(ctx, tx, &in); err != nil {
+			return out, err
+		}
+	}
 	branchID, err := checkWarehouse(ctx, tx, in.CompanyID, in.WarehouseID)
 	if err != nil {
 		return out, err
@@ -305,6 +318,12 @@ func (s *Service) CreateSaleTx(ctx context.Context, tx pgx.Tx, in SaleInput) (Sa
 	env.srcID = env.invoiceID
 	if cust != nil {
 		env.priceListID = cust.PriceListID
+	}
+	var schemes []schemeUse
+	if in.ApplySchemes {
+		if in.Lines, schemes, err = applySchemes(ctx, tx, in, items, env, saleAt); err != nil {
+			return out, err
+		}
 	}
 	preps := make([]linePrep, len(in.Lines))
 	lockIDs := []uuid.UUID{}
@@ -360,11 +379,14 @@ func (s *Service) CreateSaleTx(ctx context.Context, tx pgx.Tx, in SaleInput) (Sa
 	}
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO sales.invoices (id, tenant_id, company_id, branch_id, doc_no, doc_date, kind, status, customer_id, salesperson_id, warehouse_id,
-			shift_id, price_list_id, sales_order_id, approval_note_id, notes, client_uuid, offline_at, created_by, updated_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, 'posted', $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $18)`,
+			shift_id, price_list_id, sales_order_id, approval_note_id, notes, client_uuid, offline_at, created_by, updated_by, route_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, 'posted', $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $18, $19)`,
 		env.invoiceID, who.TenantID, in.CompanyID, nullUUID(branchID), docNo, date, in.Kind, nullUUID(in.CustomerID), nullUUID(in.SalespersonID),
 		in.WarehouseID, nullUUID(in.ShiftID), nullUUID(env.priceListID), nullUUID(in.salesOrderID), nullUUID(in.approvalNoteID),
-		nullStr(in.Notes), nullUUID(in.ClientUUID), in.OfflineAt, userID(ctx)); err != nil {
+		nullStr(in.Notes), nullUUID(in.ClientUUID), in.OfflineAt, userID(ctx), nullUUID(in.RouteID)); err != nil {
+		return out, err
+	}
+	if err := recordSchemes(ctx, tx, who.TenantID, in, env.invoiceID, date, schemes); err != nil {
 		return out, err
 	}
 	if err := savePrescription(ctx, tx, who.TenantID, in.CompanyID, env.invoiceID, date, in.Prescription, userID(ctx)); err != nil {
@@ -616,7 +638,16 @@ func (s *Service) CreateSaleTx(ctx context.Context, tx pgx.Tx, in SaleInput) (Sa
 			if err := require(ctx, PermSellOnCredit, "sell on credit"); err != nil {
 				return out, err
 			}
-			w, err := checkCredit(ctx, tx, in.CompanyID, *cust, date, openID, dec.Zero, in.OverrideCredit)
+			// A credit hold stops orders; a sale on the spot is blocked instead, except the invoice
+			// of an order, which passed the check or was released (X2, ADR-0049).
+			chk := *cust
+			if chk.CreditPolicy == "hold" {
+				chk.CreditPolicy = "block"
+				if in.salesOrderID != uuid.Nil {
+					chk.CreditPolicy = "warn"
+				}
+			}
+			w, err := checkCredit(ctx, tx, in.CompanyID, chk, date, openID, dec.Zero, in.OverrideCredit)
 			if err != nil {
 				return out, err
 			}
@@ -979,7 +1010,7 @@ func (s *Service) postLine(ctx context.Context, tx pgx.Tx, env saleEnv, lineNo i
 // a discount needs sales.discount.apply, a price other than the list price needs sales.price.override,
 // and a price under the item's minimum needs sales.price.below_min.
 func checkPricePermissions(ctx context.Context, tx pgx.Tx, item inventory.Item, l SaleLine, basis string, price dec.Decimal, uomID uuid.UUID, factor dec.Decimal, env saleEnv) error {
-	if l.IsFree || l.Discount.IsPositive() {
+	if (l.IsFree || l.Discount.IsPositive()) && !l.scheme {
 		if err := require(ctx, PermDiscountApply, "give a discount or a free item"); err != nil {
 			return err
 		}

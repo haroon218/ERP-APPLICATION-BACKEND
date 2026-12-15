@@ -10924,6 +10924,432 @@
         }
       }
     },
+    "/api/v1/sales/orders/{id}/release": {
+      "post": {
+        "tags": [
+          "sales"
+        ],
+        "summary": "Release an order from credit hold",
+        "operationId": "postSalesOrdersByIdRelease",
+        "description": "An order of a customer whose credit policy is hold waits on hold when it would take the customer over the limit or the customer has overdue invoices (X2). Released, it can be delivered.\n\nPermission: sales.order.approve.",
+        "x-permission": "sales.order.approve",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/common.StatusResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/sales/routes": {
+      "get": {
+        "tags": [
+          "sales"
+        ],
+        "summary": "Sales routes",
+        "operationId": "getSalesRoutes",
+        "description": "Each with its salesperson, van (warehouse), visit days (bits, Monday = 1) and number of customers.\n\nPermission: sales.route.view.",
+        "x-permission": "sales.route.view",
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/sales.Route"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "sales"
+        ],
+        "summary": "Create a sales route",
+        "operationId": "postSalesRoutes",
+        "description": "Permission: sales.route.create.",
+        "x-permission": "sales.route.create",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/sales.RouteInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/sales.Route"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/sales/routes/{id}": {
+      "put": {
+        "tags": [
+          "sales"
+        ],
+        "summary": "Change a sales route",
+        "operationId": "putSalesRoutesById",
+        "description": "Permission: sales.route.edit.",
+        "x-permission": "sales.route.edit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/sales.RouteInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/sales.Route"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/sales/routes/{id}/customers": {
+      "get": {
+        "tags": [
+          "sales"
+        ],
+        "summary": "A route's customers in visit order",
+        "operationId": "getSalesRoutesByIdCustomers",
+        "description": "Permission: sales.route.view.",
+        "x-permission": "sales.route.view",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/sales.RouteCustomer"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "sales"
+        ],
+        "summary": "Set a route's customers",
+        "operationId": "putSalesRoutesByIdCustomers",
+        "description": "The order given is the visit order; a customer leaves any other route.\n\nPermission: sales.route.edit.",
+        "x-permission": "sales.route.edit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/sales.RouteCustomersInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/sales.RouteCustomer"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/sales/schemes/quote": {
+      "post": {
+        "tags": [
+          "sales"
+        ],
+        "summary": "What the customer's trade schemes give a sale",
+        "operationId": "postSalesSchemesQuote",
+        "description": "Buy X get Y gives free goods on top of the quantity bought; other promotions a line discount, on lines without a discount of their own. Nothing is posted.\n\nPermission: sales.quick_sale.post.",
+        "x-permission": "sales.quick_sale.post",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/sales.SchemeQuoteInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/sales.SchemeQuote"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/sales/targets": {
+      "get": {
+        "tags": [
+          "sales"
+        ],
+        "summary": "Salesperson targets of a month",
+        "operationId": "getSalesTargets",
+        "description": "Achieved is the invoices' sales after discounts and before tax, less sales returns.\n\nPermission: sales.target.view.",
+        "x-permission": "sales.target.view",
+        "parameters": [
+          {
+            "name": "month",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/sales.Target"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "sales"
+        ],
+        "summary": "Set a salesperson's target",
+        "operationId": "putSalesTargets",
+        "description": "A zero amount removes it.\n\nPermission: sales.target.edit.",
+        "x-permission": "sales.target.edit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/sales.TargetInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/sales.Target"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/api/v1/sales/orders/{id}/deliveries": {
       "post": {
         "tags": [
@@ -37547,6 +37973,12 @@
           },
           "to_time": {
             "type": "string"
+          },
+          "customer_group_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UUID"
+            }
           }
         }
       },
@@ -37704,6 +38136,23 @@
           },
           "is_active": {
             "type": "boolean"
+          }
+        }
+      },
+      "inventory.SchemeLine": {
+        "type": "object",
+        "properties": {
+          "promotion_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "name": {
+            "type": "string"
+          },
+          "discount": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "free_qty": {
+            "$ref": "#/components/schemas/Decimal"
           }
         }
       },
@@ -43834,6 +44283,9 @@
             "items": {
               "$ref": "#/components/schemas/pos.QuoteLine"
             }
+          },
+          "customer_id": {
+            "$ref": "#/components/schemas/UUID"
           }
         }
       },
@@ -51223,6 +51675,109 @@
           }
         }
       },
+      "sales.Route": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "salesperson_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "salesperson_name": {
+            "type": "string"
+          },
+          "warehouse_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "warehouse_name": {
+            "type": "string"
+          },
+          "days": {
+            "type": "integer"
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "customers": {
+            "type": "integer"
+          }
+        }
+      },
+      "sales.RouteCustomer": {
+        "type": "object",
+        "properties": {
+          "party_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "name": {
+            "type": "string"
+          },
+          "seq": {
+            "type": "integer"
+          }
+        }
+      },
+      "sales.RouteCustomersInput": {
+        "type": "object",
+        "properties": {
+          "customer_ids": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        }
+      },
+      "sales.RouteInput": {
+        "type": "object",
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "salesperson_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "warehouse_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "days": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "is_active": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
       "sales.SaleInput": {
         "type": "object",
         "properties": {
@@ -51293,6 +51848,12 @@
                 "type": "null"
               }
             ]
+          },
+          "route_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "apply_schemes": {
+            "type": "boolean"
           },
           "notes": {
             "type": "string"
@@ -51556,6 +52117,61 @@
           }
         }
       },
+      "sales.SchemeQuote": {
+        "type": "object",
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/inventory.SchemeLine"
+            }
+          },
+          "discount_total": {
+            "$ref": "#/components/schemas/Decimal"
+          }
+        }
+      },
+      "sales.SchemeQuoteInput": {
+        "type": "object",
+        "properties": {
+          "customer_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "date": {
+            "type": "string"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/sales.SchemeQuoteLine"
+            }
+          }
+        }
+      },
+      "sales.SchemeQuoteLine": {
+        "type": "object",
+        "properties": {
+          "item_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "qty": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "uom_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "unit_price": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Decimal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "sales.SettleInput": {
         "type": "object",
         "properties": {
@@ -51595,6 +52211,43 @@
             "$ref": "#/components/schemas/Decimal"
           },
           "returned": {
+            "$ref": "#/components/schemas/Decimal"
+          }
+        }
+      },
+      "sales.Target": {
+        "type": "object",
+        "properties": {
+          "salesperson_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "salesperson_name": {
+            "type": "string"
+          },
+          "month": {
+            "type": "string"
+          },
+          "target": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "achieved": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "percent": {
+            "$ref": "#/components/schemas/Decimal"
+          }
+        }
+      },
+      "sales.TargetInput": {
+        "type": "object",
+        "properties": {
+          "salesperson_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "month": {
+            "type": "string"
+          },
+          "amount": {
             "$ref": "#/components/schemas/Decimal"
           }
         }

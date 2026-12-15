@@ -102,6 +102,7 @@ var eventMeta = map[string]struct{ entity, idKey, action string }{
 	"sales.approval.settled":     {SrcApprovalNote, "approval_note_id", audit.ActionUpdate},
 	"sales.order.confirmed":      {SrcSalesOrder, "sales_order_id", audit.ActionCreate},
 	"sales.order.cancelled":      {SrcSalesOrder, "sales_order_id", audit.ActionCancel},
+	"sales.order.released":       {SrcSalesOrder, "sales_order_id", audit.ActionApprove},
 	"sales.delivery.posted":      {SrcDelivery, "delivery_id", audit.ActionPost},
 	"sales.quotation.created":    {SrcQuotation, "quotation_id", audit.ActionCreate},
 	"sales.installments.planned": {"sales.installment_plan", "plan_id", audit.ActionCreate},

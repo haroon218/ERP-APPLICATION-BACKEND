@@ -3,6 +3,7 @@ package sales
 import (
 	"context"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -348,9 +349,25 @@ func (s *Service) CreateSalesOrder(ctx context.Context, in OrderInput) (OrderRes
 			return err
 		}
 		// The customer will owe the order with its tax.
-		warnings, err := checkCredit(ctx, tx, in.CompanyID, cust, date, uuid.Nil, tot.total, in.OverrideCredit)
+		// Credit hold (X2, ADR-0049): an order the customer's credit would not allow is saved on hold
+		// and waits for a release (sales.order.approve), unless whoever enters it may override.
+		chk, holdReason := cust, ""
+		if cust.CreditPolicy == "hold" {
+			chk.CreditPolicy = "warn"
+		}
+		warnings, err := checkCredit(ctx, tx, in.CompanyID, chk, date, uuid.Nil, tot.total, in.OverrideCredit)
 		if err != nil {
 			return err
+		}
+		status := "confirmed"
+		if cust.CreditPolicy == "hold" && len(warnings) > 0 {
+			if in.OverrideCredit {
+				if err := require(ctx, PermOverrideCredit, "override a credit hold"); err != nil {
+					return err
+				}
+			} else {
+				status, holdReason = "on_hold", strings.Join(warnings, ",")
+			}
 		}
 		var lockIDs []uuid.UUID
 		for _, l := range lines {
@@ -359,16 +376,16 @@ func (s *Service) CreateSalesOrder(ctx context.Context, in OrderInput) (OrderRes
 		if err := lockPools(ctx, tx, in.CompanyID, lockIDs); err != nil {
 			return err
 		}
-		out = OrderResult{ID: ids.New(), Status: "confirmed", Tax: tot.tax, Total: tot.total, PricesIncludeTax: tot.inclusive, Warnings: warnings}
+		out = OrderResult{ID: ids.New(), Status: status, Tax: tot.tax, Total: tot.total, PricesIncludeTax: tot.inclusive, Warnings: warnings}
 		if out.DocNo, err = numbering.Next(ctx, tx, in.CompanyID, SrcSalesOrder, "SO"); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `
 			INSERT INTO sales.sales_orders (id, tenant_id, company_id, branch_id, doc_no, doc_date, customer_id, warehouse_id, quotation_id, status, total,
-				expected_date, notes, created_by, updated_by, prices_include_tax, tax_total)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, 'confirmed', $10, $11, $12, $13, $13, $14, $15)`,
+				expected_date, notes, created_by, updated_by, prices_include_tax, tax_total, hold_reason)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $16, $10, $11, $12, $13, $13, $14, $15, $17)`,
 			out.ID, tid, in.CompanyID, nullUUID(branchID), out.DocNo, date, in.CustomerID, in.WarehouseID, nullUUID(in.QuotationID), tot.total,
-			nullDate(in.ExpectedDate), nullStr(in.Notes), userID(ctx), tot.inclusive, tot.tax); err != nil {
+			nullDate(in.ExpectedDate), nullStr(in.Notes), userID(ctx), tot.inclusive, tot.tax, status, nullStr(holdReason)); err != nil {
 			return err
 		}
 		short := false
@@ -518,6 +535,9 @@ func (s *Service) DeliverOrderTx(ctx context.Context, tx pgx.Tx, in DeliveryInpu
 	}
 	if err != nil {
 		return out, err
+	}
+	if status == "on_hold" {
+		return out, apperr.Conflict("order_on_hold", "sales order %s is on credit hold: release it first", orderNo)
 	}
 	if status != "confirmed" && status != "picking" && status != "partially_delivered" {
 		return out, apperr.Validation("order_not_open", "sales order %s is %s and cannot be delivered", orderNo, status)

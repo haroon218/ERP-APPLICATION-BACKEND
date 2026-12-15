@@ -38,7 +38,7 @@ type CustomerProfile struct {
 	PaymentTermID   *uuid.UUID  `json:"payment_term_id"`
 	CreditLimit     dec.Decimal `json:"credit_limit"`
 	CreditDays      int         `json:"credit_days"`
-	CreditPolicy    string      `json:"credit_policy"` // warn (default) or block
+	CreditPolicy    string      `json:"credit_policy"` // warn (default), block, or hold (orders wait for a release, X2)
 	SalespersonID   *uuid.UUID  `json:"salesperson_id"`
 }
 
@@ -172,8 +172,8 @@ func (p *CustomerProfile) validate() error {
 	if p.CreditPolicy == "" {
 		p.CreditPolicy = "warn"
 	}
-	if p.CreditPolicy != "warn" && p.CreditPolicy != "block" {
-		return apperr.Validation("bad_credit_policy", "credit policy must be warn or block")
+	if p.CreditPolicy != "warn" && p.CreditPolicy != "block" && p.CreditPolicy != "hold" {
+		return apperr.Validation("bad_credit_policy", "credit policy must be warn, block or hold")
 	}
 	return nil
 }

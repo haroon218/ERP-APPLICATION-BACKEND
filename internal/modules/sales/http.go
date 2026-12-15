@@ -413,6 +413,61 @@ func (s *Service) Routes() chi.Router {
 		}
 		return map[string]any{"id": id, "status": "cancelled"}, nil
 	}))
+	// Wholesale (X2, ADR-0049): credit hold release, routes, targets.
+	r.With(auth.Require("sales.order.approve")).Post("/orders/{id}/release", post(http.StatusOK, func(r *http.Request, _ struct{}) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.ReleaseOrder(r.Context(), companyOf(r), id)
+	}))
+	r.With(auth.Require("sales.route.view")).Get("/routes", get(func(r *http.Request) (any, error) {
+		rows, err := s.ListRoutes(r.Context(), companyOf(r))
+		return map[string]any{"items": rows}, err
+	}))
+	r.With(auth.Require("sales.route.create")).Post("/routes", post(http.StatusCreated, func(r *http.Request, in RouteInput) (any, error) {
+		in.CompanyID = companyOf(r)
+		return s.SaveRoute(r.Context(), uuid.Nil, in)
+	}))
+	r.With(auth.Require("sales.route.edit")).Put("/routes/{id}", post(http.StatusOK, func(r *http.Request, in RouteInput) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		in.CompanyID = companyOf(r)
+		return s.SaveRoute(r.Context(), id, in)
+	}))
+	r.With(auth.Require("sales.route.view")).Get("/routes/{id}/customers", get(func(r *http.Request) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		rows, err := s.RouteCustomers(r.Context(), companyOf(r), id)
+		return map[string]any{"items": rows}, err
+	}))
+	r.With(auth.Require("sales.route.edit")).Put("/routes/{id}/customers", post(http.StatusOK, func(r *http.Request, in struct {
+		CustomerIDs []uuid.UUID `json:"customer_ids"`
+	}) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		rows, err := s.SetRouteCustomers(r.Context(), companyOf(r), id, in.CustomerIDs)
+		return map[string]any{"items": rows}, err
+	}))
+	r.With(auth.Require("sales.quick_sale.post")).Post("/schemes/quote", post(http.StatusOK, func(r *http.Request, in SchemeQuoteInput) (any, error) {
+		in.CompanyID = companyOf(r)
+		return s.QuoteSchemes(r.Context(), in)
+	}))
+	r.With(auth.Require("sales.target.view")).Get("/targets", get(func(r *http.Request) (any, error) {
+		rows, err := s.ListTargets(r.Context(), companyOf(r), r.URL.Query().Get("month"))
+		return map[string]any{"items": rows}, err
+	}))
+	r.With(auth.Require("sales.target.edit")).Put("/targets", post(http.StatusOK, func(r *http.Request, in TargetInput) (any, error) {
+		in.CompanyID = companyOf(r)
+		rows, err := s.SetTarget(r.Context(), in)
+		return map[string]any{"items": rows}, err
+	}))
 	r.With(auth.Require("sales.delivery.post")).Post("/orders/{id}/deliveries", post(http.StatusCreated, func(r *http.Request, in DeliveryInput) (any, error) {
 		id, err := httpx.PathUUID(r, "id")
 		if err != nil {

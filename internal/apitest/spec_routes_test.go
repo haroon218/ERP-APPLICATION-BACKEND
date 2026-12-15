@@ -87,6 +87,9 @@ type (
 	common_Comment struct {
 		Comment string `json:"comment"`
 	}
+	sales_RouteCustomersInput struct {
+		CustomerIDs []uuid.UUID `json:"customer_ids"`
+	}
 	reports_AnyPage struct {
 		Items      []any            `json:"items"`
 		NextCursor string           `json:"next_cursor,omitempty"`
@@ -598,6 +601,15 @@ func routeGroups() []group {
 			{m: "POST", p: "/orders", sum: "Create a sales order", perm: "sales.order.post", in: sales.OrderInput{}, out: sales.OrderResult{}},
 			{m: "POST", p: "/orders/{id}/cancel", sum: "Cancel a sales order", perm: "sales.order.cancel", in: common_Reason{}, out: common_StatusResult{}, st: 200},
 			{m: "GET", p: "/orders/{id}", sum: "A sales order with its lines", perm: "sales.order.view", out: sales.OrderDetail{}},
+			{m: "POST", p: "/orders/{id}/release", sum: "Release an order from credit hold", desc: "An order of a customer whose credit policy is hold waits on hold when it would take the customer over the limit or the customer has overdue invoices (X2). Released, it can be delivered.", perm: "sales.order.approve", optBody: true, out: common_StatusResult{}, st: 200},
+			{m: "GET", p: "/routes", sum: "Sales routes", desc: "Each with its salesperson, van (warehouse), visit days (bits, Monday = 1) and number of customers.", perm: "sales.route.view", out: sales.Route{}, wrap: wrapItems},
+			{m: "POST", p: "/routes", sum: "Create a sales route", perm: "sales.route.create", in: sales.RouteInput{}, out: sales.Route{}},
+			{m: "PUT", p: "/routes/{id}", sum: "Change a sales route", perm: "sales.route.edit", in: sales.RouteInput{}, out: sales.Route{}, st: 200},
+			{m: "GET", p: "/routes/{id}/customers", sum: "A route's customers in visit order", perm: "sales.route.view", out: sales.RouteCustomer{}, wrap: wrapItems},
+			{m: "PUT", p: "/routes/{id}/customers", sum: "Set a route's customers", desc: "The order given is the visit order; a customer leaves any other route.", perm: "sales.route.edit", in: sales_RouteCustomersInput{}, out: sales.RouteCustomer{}, wrap: wrapItems, st: 200},
+			{m: "POST", p: "/schemes/quote", sum: "What the customer's trade schemes give a sale", desc: "Buy X get Y gives free goods on top of the quantity bought; other promotions a line discount, on lines without a discount of their own. Nothing is posted.", perm: "sales.quick_sale.post", in: sales.SchemeQuoteInput{}, out: sales.SchemeQuote{}, st: 200},
+			{m: "GET", p: "/targets", sum: "Salesperson targets of a month", desc: "Achieved is the invoices' sales after discounts and before tax, less sales returns.", perm: "sales.target.view", q: qs("month:string"), out: sales.Target{}, wrap: wrapItems},
+			{m: "PUT", p: "/targets", sum: "Set a salesperson's target", desc: "A zero amount removes it.", perm: "sales.target.edit", in: sales.TargetInput{}, out: sales.Target{}, wrap: wrapItems, st: 200},
 			{m: "POST", p: "/orders/{id}/deliveries", sum: "Deliver a sales order", perm: "sales.delivery.post", in: sales.DeliveryInput{}, out: sales.DeliveryResult{}},
 			{m: "POST", p: "/orders/{id}/invoice", sum: "Invoice a sales order", perm: "sales.invoice.post", in: sales.OrderInvoiceInput{}, out: sales.SaleResult{}},
 			{m: "GET", p: "/profit/{by}", sum: "Profit by lines, invoices, products or customers", desc: "by is lines, invoices, products or customers.", perm: sales.PermProfitView,

@@ -121,6 +121,7 @@ var knownFilters = map[string]Filter{
 	"employee_id":       {Type: "uuid", Label: "Employee", Lookup: "employee"},
 	"department_id":     {Type: "uuid", Label: "Department", Lookup: "department"},
 	"terminal_id":       {Type: "uuid", Label: "Register", Lookup: "pos_terminal"},
+	"route_id":          {Type: "uuid", Label: "Route", Lookup: "sales_route"},
 	"reason_id":         {Type: "uuid", Label: "Reason", Lookup: "reason_code"},
 	"account_id":        {Type: "uuid", Label: "Account", Lookup: "account"},
 	"count_id":          {Type: "uuid", Label: "Count", Lookup: "wms_count"},
@@ -347,6 +348,10 @@ func init() {
 	// retail (X1, ADR-0047)
 	describe("inventory.shrinkage", nil, with(dates, "warehouse_id")...)
 	describe("pharmacy.controlled_register", nil, with(dates, "item_id")...)
+	// wholesale (X2, ADR-0049)
+	describe("sales.route_sales", nil, with(dates, "route_id")...)
+	describe("sales.targets", nil, dates...)
+	describe("sales.schemes", nil, dates...)
 
 	// audit (§3.10)
 	describe("audit.user_activity", toReport("audit.document_history", "entity", "entity", "entity_id", "entity_id"),

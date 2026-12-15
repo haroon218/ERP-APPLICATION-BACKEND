@@ -123,6 +123,8 @@ var permissionAreas = map[string]area{
 	"sales.quotation.":            of(ModuleSalesAdvanced),
 	"sales.order.":                of(ModuleSalesAdvanced),
 	"sales.delivery.":             of(ModuleSalesAdvanced),
+	"sales.route.":                of(ModuleSalesAdvanced), // routes and van sales (X2, ADR-0049)
+	"sales.target.":               of(ModuleSalesAdvanced),
 	"sales.approval_note.":        of(ModuleCredit),
 	"sales.loan.":                 of(ModuleCredit),
 	"sales.installment_plan.":     of(ModuleCredit),
