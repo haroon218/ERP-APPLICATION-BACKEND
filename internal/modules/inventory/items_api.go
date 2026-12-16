@@ -50,11 +50,13 @@ type ItemDetail struct {
 	Status        string          `json:"status"`
 	Custom        json.RawMessage `json:"custom"`
 	// Season and collection (X6, ADR-0051): apparel buying and markdowns go by them; a variant takes its style's.
-	Season     *string    `json:"season"`
-	Collection *string    `json:"collection"`
-	Version    int        `json:"version"`
-	UpdatedAt  time.Time  `json:"updated_at"`
-	DeletedAt  *time.Time `json:"deleted_at,omitempty"`
+	Season     *string `json:"season"`
+	Collection *string `json:"collection"`
+	// ShelfLifeDays is how many days a batch sells, counting the day it is made (bakery, X4); nil = none.
+	ShelfLifeDays *int       `json:"shelf_life_days"`
+	Version       int        `json:"version"`
+	UpdatedAt     time.Time  `json:"updated_at"`
+	DeletedAt     *time.Time `json:"deleted_at,omitempty"`
 	// Uoms are the units a document line may use besides the base unit: the item's own
 	// conversions (1 bag = 25 kg) first, then the other sizes of the base unit's kind (g for kg, dozen
 	// for pcs; same-size names such as pair or box for pcs are left out).
@@ -119,13 +121,13 @@ func attachUnits(ctx context.Context, tx pgx.Tx, items []ItemDetail) error {
 
 const detailCols = `i.id, i.company_id, i.code, i.name, i.description, i.item_type, i.category_id, i.brand_id, i.base_uom_id, u.code,
 	i.template_id, i.variant_values, i.tracking, i.has_expiry, i.track_mode, i.secondary_uom_id, i.std_qty2_per_qty, i.valuation_method,
-	i.cost_by_lot, i.last_cost, i.sale_price, i.min_price, i.reorder_level, i.max_qty, i.features, i.status, i.custom, i.season, i.collection, i.version, i.updated_at, i.deleted_at`
+	i.cost_by_lot, i.last_cost, i.sale_price, i.min_price, i.reorder_level, i.max_qty, i.features, i.status, i.custom, i.season, i.collection, i.shelf_life_days, i.version, i.updated_at, i.deleted_at`
 
 func scanDetail(row pgx.Row) (ItemDetail, error) {
 	var d ItemDetail
 	err := row.Scan(&d.ID, &d.CompanyID, &d.Code, &d.Name, &d.Description, &d.ItemType, &d.CategoryID, &d.BrandID, &d.BaseUomID, &d.BaseUom,
 		&d.TemplateID, &d.VariantValues, &d.Tracking, &d.HasExpiry, &d.TrackMode, &d.SecondaryUom, &d.StdQty2PerQty, &d.Valuation,
-		&d.CostByLot, &d.LastCost, &d.SalePrice, &d.MinPrice, &d.ReorderLevel, &d.MaxQty, &d.Features, &d.Status, &d.Custom, &d.Season, &d.Collection, &d.Version, &d.UpdatedAt, &d.DeletedAt)
+		&d.CostByLot, &d.LastCost, &d.SalePrice, &d.MinPrice, &d.ReorderLevel, &d.MaxQty, &d.Features, &d.Status, &d.Custom, &d.Season, &d.Collection, &d.ShelfLifeDays, &d.Version, &d.UpdatedAt, &d.DeletedAt)
 	return d, err
 }
 
@@ -265,6 +267,8 @@ type ItemPatch struct {
 	// Season and collection: "" clears; a style's change goes to its variants too (X6).
 	Season     *string `json:"season"`
 	Collection *string `json:"collection"`
+	// ShelfLifeDays: days a batch sells, the day it is made included (0 clears).
+	ShelfLifeDays *int `json:"shelf_life_days"`
 }
 
 // UpdateItem applies a patch with optimistic locking: a stale version gives a 409.
@@ -281,6 +285,9 @@ func (s *Service) UpdateItem(ctx context.Context, itemID uuid.UUID, p ItemPatch)
 		}
 		if p.Name != nil && strings.TrimSpace(*p.Name) == "" {
 			return apperr.Validation("name_required", "item name is required")
+		}
+		if p.ShelfLifeDays != nil && (*p.ShelfLifeDays < 0 || *p.ShelfLifeDays > 3650) {
+			return apperr.Validation("bad_shelf_life", "shelf life is 0 to 3650 days")
 		}
 		for _, d := range []*dec.Decimal{p.SalePrice, p.MinPrice, p.ReorderLevel, p.MaxQty} {
 			if d != nil && d.IsNegative() {
@@ -332,10 +339,11 @@ func (s *Service) UpdateItem(ctx context.Context, itemID uuid.UUID, p ItemPatch)
 				custom = coalesce($12::jsonb, custom), status = coalesce($13, status),
 				season = CASE WHEN $15::text IS NULL THEN season ELSE nullif($15, '') END,
 				collection = CASE WHEN $16::text IS NULL THEN collection ELSE nullif($16, '') END,
+				shelf_life_days = CASE WHEN $17::int IS NULL THEN shelf_life_days ELSE nullif($17, 0) END,
 				version = version + 1, updated_at = now(), updated_by = $14
 			WHERE id = $1 AND version = $2`,
 			itemID, p.Version, trimPtr(p.Name), p.Description, p.CategoryID, p.BrandID, p.SalePrice, p.MinPrice, p.ReorderLevel, p.MaxQty,
-			p.Valuation, custom, p.Status, nullUUID(id.UserID), trimPtr(p.Season), trimPtr(p.Collection))
+			p.Valuation, custom, p.Status, nullUUID(id.UserID), trimPtr(p.Season), trimPtr(p.Collection), p.ShelfLifeDays)
 		if err != nil {
 			return mapDBError(err, "item")
 		}

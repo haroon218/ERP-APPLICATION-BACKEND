@@ -271,6 +271,15 @@ func (s *Service) Routes() chi.Router {
 		in.CompanyID = companyOf(r)
 		return s.Repack(r.Context(), in)
 	}))
+	// Bake plan (bakery, X4).
+	r.With(auth.Require("mfg.assembly.view")).Post("/bake-plan", post(http.StatusOK, func(r *http.Request, in BakePlanInput) (any, error) {
+		in.CompanyID = companyOf(r)
+		return s.PlanBake(r.Context(), in)
+	}))
+	r.With(auth.Require("mfg.assembly.create")).Post("/bakes", post(http.StatusCreated, func(r *http.Request, in BakeInput) (any, error) {
+		in.CompanyID = companyOf(r)
+		return s.Bake(r.Context(), in)
+	}))
 	r.With(auth.Require("mfg.assembly.create")).Post("/disassemblies", post(http.StatusCreated, func(r *http.Request, in DisassembleInput) (any, error) {
 		in.CompanyID = companyOf(r)
 		return s.Disassemble(r.Context(), in)

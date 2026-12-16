@@ -2899,6 +2899,43 @@ paths:
           description: "Done; no body."
         default:
           "$ref": "#/components/responses/Problem"
+  "/api/v1/inventory/stale-stock":
+    get:
+      tags:
+        - "inventory"
+      summary: "Stale batches for the day-end wastage"
+      operationId: "getInventoryStaleStock"
+      description: "Batches in the warehouse whose last selling day is the date or earlier, still on the shelf (X4).\n\nPermission: inventory.adjustment.view."
+      x-permission: "inventory.adjustment.view"
+      parameters:
+        - name: "warehouse_id"
+          in: "query"
+          required: false
+          schema:
+            "$ref": "#/components/schemas/UUID"
+        - name: "date"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                required:
+                  - "items"
+                properties:
+                  items:
+                    type: "array"
+                    items:
+                      "$ref": "#/components/schemas/inventory.StaleRow"
+                  next_cursor:
+                    "$ref": "#/components/schemas/Cursor"
+        default:
+          "$ref": "#/components/responses/Problem"
   "/api/v1/inventory/serials/{id}/history":
     get:
       tags:
@@ -6018,6 +6055,159 @@ paths:
                 "$ref": "#/components/schemas/purchase.Order"
         default:
           "$ref": "#/components/responses/Problem"
+  "/api/v1/sales/preorders":
+    get:
+      tags:
+        - "sales"
+      summary: "Pre-orders by pickup time"
+      operationId: "getSalesPreorders"
+      description: "status: open, collected, cancelled (all when blank); date: the local pickup day.\n\nPermission: sales.preorder.view."
+      x-permission: "sales.preorder.view"
+      parameters:
+        - name: "status"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "date"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                required:
+                  - "items"
+                properties:
+                  items:
+                    type: "array"
+                    items:
+                      "$ref": "#/components/schemas/sales.Preorder"
+                  next_cursor:
+                    "$ref": "#/components/schemas/Cursor"
+        default:
+          "$ref": "#/components/responses/Problem"
+    post:
+      tags:
+        - "sales"
+      summary: "Take a pre-order with a deposit"
+      operationId: "postSalesPreorders"
+      description: "The deposit is an advance on the customer's account; pickup_at is local time YYYY-MM-DDTHH:MM (X4).\n\nPermission: sales.preorder.create."
+      x-permission: "sales.preorder.create"
+      parameters:
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/sales.PreorderInput"
+      responses:
+        "201":
+          description: "Created."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/sales.Preorder"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/sales/preorders/{id}":
+    get:
+      tags:
+        - "sales"
+      summary: "A pre-order"
+      operationId: "getSalesPreordersById"
+      description: "Permission: sales.preorder.view."
+      x-permission: "sales.preorder.view"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/sales.Preorder"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/sales/preorders/{id}/collect":
+    post:
+      tags:
+        - "sales"
+      summary: "Hand a pre-order over"
+      operationId: "postSalesPreordersByIdCollect"
+      description: "Sells it to the customer (the deposit is used first); the payments pay the rest.\n\nPermission: sales.preorder.edit."
+      x-permission: "sales.preorder.edit"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: false
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/sales.PreorderCollectInput"
+      responses:
+        "200":
+          description: "OK."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/sales.Preorder"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/sales/preorders/{id}/cancel":
+    post:
+      tags:
+        - "sales"
+      summary: "Cancel a pre-order"
+      operationId: "postSalesPreordersByIdCancel"
+      description: "The deposit stays on the customer's account as an advance.\n\nPermission: sales.preorder.edit."
+      x-permission: "sales.preorder.edit"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/sales.PreorderCancelInput"
+      responses:
+        "200":
+          description: "OK."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/sales.Preorder"
+        default:
+          "$ref": "#/components/responses/Problem"
   "/api/v1/sales/quick-sales":
     post:
       tags:
@@ -9056,6 +9246,62 @@ paths:
             "application/json":
               schema:
                 "$ref": "#/components/schemas/pos.ResolveResult"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/mfg/bake-plan":
+    post:
+      tags:
+        - "mfg"
+      summary: "A day's bake plan"
+      operationId: "postMfgBakePlan"
+      description: "Each sold item with a recipe up to its par (reorder level) less what is still fresh that day, plus that day's pre-orders; with lines, the quantities given. The recipes' ingredients against stock (X4).\n\nPermission: mfg.assembly.view."
+      x-permission: "mfg.assembly.view"
+      parameters:
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/mfg.BakePlanInput"
+      responses:
+        "200":
+          description: "OK."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/mfg.BakePlan"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/mfg/bakes":
+    post:
+      tags:
+        - "mfg"
+      summary: "Bake the plan"
+      operationId: "postMfgBakes"
+      description: "One assembly per item, all in one transaction; each batch's expiry comes from the item's shelf life or the company's default.\n\nPermission: mfg.assembly.create."
+      x-permission: "mfg.assembly.create"
+      parameters:
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/mfg.BakeInput"
+      responses:
+        "201":
+          description: "Created."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/mfg.BakeResult"
         default:
           "$ref": "#/components/responses/Problem"
   "/api/v1/mfg/boms":
@@ -23708,6 +23954,10 @@ components:
           type:
             - "string"
             - "null"
+        shelf_life_days:
+          type:
+            - "integer"
+            - "null"
         version:
           type: "integer"
         updated_at:
@@ -23777,6 +24027,10 @@ components:
         collection:
           type:
             - "string"
+            - "null"
+        shelf_life_days:
+          type:
+            - "integer"
             - "null"
     inventory.ItemPharma:
       type: "object"
@@ -24404,6 +24658,29 @@ components:
             - "string"
             - "null"
           format: "date-time"
+    inventory.StaleRow:
+      type: "object"
+      properties:
+        item_id:
+          "$ref": "#/components/schemas/UUID"
+        code:
+          type: "string"
+        name:
+          type: "string"
+        uom:
+          type: "string"
+        lot_id:
+          "$ref": "#/components/schemas/UUID"
+        lot_no:
+          type: "string"
+        made_on:
+          type: "string"
+        expiry_date:
+          type: "string"
+        qty:
+          "$ref": "#/components/schemas/Decimal"
+        sale_price:
+          "$ref": "#/components/schemas/Decimal"
     inventory.StockDetailRow:
       type: "object"
       properties:
@@ -24715,6 +24992,122 @@ components:
           type: "boolean"
         notes:
           type: "string"
+    mfg.BakeInput:
+      type: "object"
+      properties:
+        date:
+          type: "string"
+        warehouse_id:
+          "$ref": "#/components/schemas/UUID"
+        lines:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/mfg.BakeQty"
+        notes:
+          type: "string"
+    mfg.BakeNeed:
+      type: "object"
+      properties:
+        item_id:
+          "$ref": "#/components/schemas/UUID"
+        code:
+          type: "string"
+        name:
+          type: "string"
+        uom:
+          type: "string"
+        need:
+          "$ref": "#/components/schemas/Decimal"
+        on_hand:
+          "$ref": "#/components/schemas/Decimal"
+        short:
+          "$ref": "#/components/schemas/Decimal"
+    mfg.BakePlan:
+      type: "object"
+      properties:
+        date:
+          type: "string"
+        warehouse_id:
+          "$ref": "#/components/schemas/UUID"
+        lines:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/mfg.BakePlanLine"
+        needs:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/mfg.BakeNeed"
+        short:
+          type: "boolean"
+    mfg.BakePlanInput:
+      type: "object"
+      properties:
+        date:
+          type: "string"
+        warehouse_id:
+          "$ref": "#/components/schemas/UUID"
+        lines:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/mfg.BakeQty"
+    mfg.BakePlanLine:
+      type: "object"
+      properties:
+        item_id:
+          "$ref": "#/components/schemas/UUID"
+        code:
+          type: "string"
+        name:
+          type: "string"
+        par:
+          "$ref": "#/components/schemas/Decimal"
+        fresh:
+          "$ref": "#/components/schemas/Decimal"
+        preorders:
+          "$ref": "#/components/schemas/Decimal"
+        suggested:
+          "$ref": "#/components/schemas/Decimal"
+        qty:
+          "$ref": "#/components/schemas/Decimal"
+    mfg.BakeQty:
+      type: "object"
+      properties:
+        item_id:
+          "$ref": "#/components/schemas/UUID"
+        qty:
+          "$ref": "#/components/schemas/Decimal"
+    mfg.BakeResult:
+      type: "object"
+      properties:
+        date:
+          type: "string"
+        batches:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/mfg.BakedBatch"
+        cost:
+          "$ref": "#/components/schemas/Decimal"
+    mfg.BakedBatch:
+      type: "object"
+      properties:
+        item_id:
+          "$ref": "#/components/schemas/UUID"
+        code:
+          type: "string"
+        name:
+          type: "string"
+        qty:
+          "$ref": "#/components/schemas/Decimal"
+        doc_no:
+          type: "string"
+        lot_no:
+          type: "string"
+        expiry_date:
+          type:
+            - "string"
+            - "null"
+        cost:
+          "$ref": "#/components/schemas/Decimal"
     mfg.Bom:
       type: "object"
       properties:
@@ -32765,6 +33158,121 @@ components:
           type: "array"
           items:
             "$ref": "#/components/schemas/sales.Installment"
+    sales.Preorder:
+      type: "object"
+      properties:
+        id:
+          "$ref": "#/components/schemas/UUID"
+        doc_no:
+          type: "string"
+        customer_id:
+          "$ref": "#/components/schemas/UUID"
+        customer_name:
+          type: "string"
+        customer_phone:
+          type: "string"
+        warehouse_id:
+          "$ref": "#/components/schemas/UUID"
+        pickup_at:
+          type: "string"
+        message:
+          type: "string"
+        notes:
+          type: "string"
+        total:
+          "$ref": "#/components/schemas/Decimal"
+        deposit:
+          "$ref": "#/components/schemas/Decimal"
+        deposit_no:
+          type: "string"
+        balance:
+          "$ref": "#/components/schemas/Decimal"
+        status:
+          type: "string"
+        invoice_id:
+          anyOf:
+            - "$ref": "#/components/schemas/UUID"
+            - type: "null"
+        invoice_no:
+          type: "string"
+        cancel_reason:
+          type: "string"
+        created_at:
+          type: "string"
+          format: "date-time"
+        lines:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/sales.PreorderLine"
+    sales.PreorderCancelInput:
+      type: "object"
+      properties:
+        reason:
+          type: "string"
+    sales.PreorderCollectInput:
+      type: "object"
+      properties:
+        date:
+          type: "string"
+        payments:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/sales.Tender"
+    sales.PreorderInput:
+      type: "object"
+      properties:
+        customer_id:
+          "$ref": "#/components/schemas/UUID"
+        warehouse_id:
+          "$ref": "#/components/schemas/UUID"
+        pickup_at:
+          type: "string"
+        message:
+          type: "string"
+        notes:
+          type: "string"
+        lines:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/sales.PreorderLineInput"
+        deposit:
+          "$ref": "#/components/schemas/Decimal"
+        deposit_method:
+          type: "string"
+        deposit_reference:
+          type: "string"
+        date:
+          type: "string"
+    sales.PreorderLine:
+      type: "object"
+      properties:
+        item_id:
+          "$ref": "#/components/schemas/UUID"
+        code:
+          type: "string"
+        name:
+          type: "string"
+        qty:
+          "$ref": "#/components/schemas/Decimal"
+        unit_price:
+          "$ref": "#/components/schemas/Decimal"
+        line_total:
+          "$ref": "#/components/schemas/Decimal"
+        note:
+          type: "string"
+    sales.PreorderLineInput:
+      type: "object"
+      properties:
+        item_id:
+          "$ref": "#/components/schemas/UUID"
+        qty:
+          "$ref": "#/components/schemas/Decimal"
+        unit_price:
+          anyOf:
+            - "$ref": "#/components/schemas/Decimal"
+            - type: "null"
+        note:
+          type: "string"
     sales.Prescription:
       type: "object"
       properties:

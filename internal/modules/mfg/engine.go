@@ -710,8 +710,15 @@ func TransformTx(ctx context.Context, tx pgx.Tx, in TransformInput) (Result, err
 			if o.item.Dual() {
 				avg = dec.Cost(dec.Div(o.qty2, o.qty))
 			}
+			expiry := o.line.ExpiryDate
+			if expiry == nil {
+				// Made today: the batch keeps for the item's shelf life (bakery, X4).
+				if expiry, err = inventory.DefaultExpiry(ctx, tx, *o.item, in.Date); err != nil {
+					return Result{}, err
+				}
+			}
 			if o.lotID, err = inventory.EnsureLot(ctx, tx, inventory.LotInput{CompanyID: in.CompanyID, ItemID: o.item.ID, LotNo: o.line.LotNo,
-				SourceType: SourceType, SourceID: tid, ExpiryDate: o.line.ExpiryDate, AvgQty2PerQty: avg}); err != nil {
+				SourceType: SourceType, SourceID: tid, ExpiryDate: expiry, AvgQty2PerQty: avg}); err != nil {
 				return Result{}, err
 			}
 		}

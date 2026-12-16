@@ -49,6 +49,37 @@ func (s *Service) Routes() chi.Router {
 		out, err := s.CreateSale(r.Context(), in)
 		return hideCost(r.Context(), out), err
 	}))
+	// Pre-orders with a deposit (bakery, X4, ADR-0053).
+	r.With(auth.Require("sales.preorder.view")).Get("/preorders", get(func(r *http.Request) (any, error) {
+		q := r.URL.Query()
+		rows, err := s.ListPreorders(r.Context(), companyOf(r), q.Get("status"), q.Get("date"), 0)
+		return httpx.Page[Preorder]{Items: rows}, err
+	}))
+	r.With(auth.Require("sales.preorder.create")).Post("/preorders", post(http.StatusCreated, func(r *http.Request, in PreorderInput) (any, error) {
+		in.CompanyID = companyOf(r)
+		return s.CreatePreorder(r.Context(), in)
+	}))
+	r.With(auth.Require("sales.preorder.view")).Get("/preorders/{id}", get(func(r *http.Request) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.GetPreorder(r.Context(), companyOf(r), id)
+	}))
+	r.With(auth.Require("sales.preorder.edit"), auth.Require("sales.quick_sale.post")).Post("/preorders/{id}/collect", post(http.StatusOK, func(r *http.Request, in PreorderCollectInput) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.CollectPreorder(r.Context(), companyOf(r), id, in)
+	}))
+	r.With(auth.Require("sales.preorder.edit")).Post("/preorders/{id}/cancel", post(http.StatusOK, func(r *http.Request, in PreorderCancelInput) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.CancelPreorder(r.Context(), companyOf(r), id, in)
+	}))
 	r.With(auth.Require("sales.invoice.post")).Post("/invoices", post(http.StatusCreated, func(r *http.Request, in SaleInput) (any, error) {
 		in.CompanyID, in.Kind = companyOf(r), "invoice"
 		out, err := s.CreateSale(r.Context(), in)

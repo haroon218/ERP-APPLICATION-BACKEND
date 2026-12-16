@@ -452,6 +452,7 @@ func routeGroups() []group {
 			{m: "GET", p: "/inventory/price-lists/{id}/items", sum: "Prices of a price list", perm: "inventory.price_list.view", q: qs("item_id:uuid"), out: inventory.PriceListItem{}, wrap: wrapItems},
 			{m: "PUT", p: "/inventory/price-lists/{id}/items", sum: "Set a price", perm: "inventory.price_list.edit", in: inventory.PriceListItem{}, out: inventory.PriceListItem{}},
 			{m: "DELETE", p: "/inventory/price-lists/{id}/items/{price_id}", sum: "Delete a price", perm: "inventory.price_list.edit"},
+			{m: "GET", p: "/inventory/stale-stock", sum: "Stale batches for the day-end wastage", desc: "Batches in the warehouse whose last selling day is the date or earlier, still on the shelf (X4).", perm: "inventory.adjustment.view", q: qs("warehouse_id:uuid", "date"), out: inventory.StaleRow{}, wrap: wrapItems},
 			{m: "GET", p: "/inventory/serials/{id}/history", sum: "A serial / IMEI unit's history", desc: "Every step of the unit, oldest first: bought, sold, returned, warranty claim, sent to the vendor, replaced, delivered (X7).", perm: "inventory.item.view", out: inventory.SerialEvent{}, wrap: wrapItems},
 			{m: "GET", p: "/inventory/items/{id}/accessories", sum: "An item's accessories", desc: "Items the till suggests when this one is sold (X7).", perm: "inventory.item.view", out: inventory.Accessory{}, wrap: wrapItems},
 			{m: "PUT", p: "/inventory/items/{id}/accessories", sum: "Set an item's accessories", desc: "Replaces the list, in the order given (at most 20; each a sold item).", perm: "inventory.item.edit", in: struct {
@@ -575,6 +576,11 @@ func routeGroups() []group {
 		}},
 
 		{tag: "sales", tagDesc: "Quick Sale, invoices, returns, customer credit (receipts, khata, due list), installments, cash loans, goods on approval, orders and profit. Dates in bodies are YYYY-MM-DD.", prefix: "/api/v1/sales", sec: secCompany, ops: []op{
+			{m: "GET", p: "/preorders", sum: "Pre-orders by pickup time", desc: "status: open, collected, cancelled (all when blank); date: the local pickup day.", perm: "sales.preorder.view", q: qs("status", "date"), out: sales.Preorder{}, wrap: wrapItems},
+			{m: "POST", p: "/preorders", sum: "Take a pre-order with a deposit", desc: "The deposit is an advance on the customer's account; pickup_at is local time YYYY-MM-DDTHH:MM (X4).", perm: "sales.preorder.create", in: sales.PreorderInput{}, out: sales.Preorder{}},
+			{m: "GET", p: "/preorders/{id}", sum: "A pre-order", perm: "sales.preorder.view", out: sales.Preorder{}},
+			{m: "POST", p: "/preorders/{id}/collect", sum: "Hand a pre-order over", desc: "Sells it to the customer (the deposit is used first); the payments pay the rest.", perm: "sales.preorder.edit", optBody: true, in: sales.PreorderCollectInput{}, out: sales.Preorder{}, st: 200},
+			{m: "POST", p: "/preorders/{id}/cancel", sum: "Cancel a pre-order", desc: "The deposit stays on the customer's account as an advance.", perm: "sales.preorder.edit", in: sales.PreorderCancelInput{}, out: sales.Preorder{}, st: 200},
 			{m: "POST", p: "/quick-sales", sum: "Quick Sale", desc: "Cost and profit are zero without sales.profit.view.", perm: "sales.quick_sale.post", in: sales.SaleInput{}, out: sales.SaleResult{}},
 			{m: "POST", p: "/invoices", sum: "Post a sales invoice", perm: "sales.invoice.post", in: sales.SaleInput{}, out: sales.SaleResult{}},
 			{m: "GET", p: "/invoices", sum: "List invoices", perm: "sales.invoice.view", q: append(qs("kind", "customer_id:uuid", "from:date", "to:date"), paging...), out: sales.InvoiceRow{}, wrap: wrapItems},
@@ -693,6 +699,8 @@ func routeGroups() []group {
 		}},
 
 		{tag: "mfg", tagDesc: "Recipes, Quick Assembly, unpack, break bulk, mix, repack, costing, lot trace and full manufacturing. Dates in bodies are RFC 3339.", prefix: "/api/v1/mfg", sec: secCompany, ops: []op{
+			{m: "POST", p: "/bake-plan", sum: "A day's bake plan", desc: "Each sold item with a recipe up to its par (reorder level) less what is still fresh that day, plus that day's pre-orders; with lines, the quantities given. The recipes' ingredients against stock (X4).", perm: "mfg.assembly.view", in: mfg.BakePlanInput{}, out: mfg.BakePlan{}, st: 200},
+			{m: "POST", p: "/bakes", sum: "Bake the plan", desc: "One assembly per item, all in one transaction; each batch's expiry comes from the item's shelf life or the company's default.", perm: "mfg.assembly.create", in: mfg.BakeInput{}, out: mfg.BakeResult{}},
 			{m: "GET", p: "/boms", sum: "List recipes", perm: "mfg.bom.view", q: append(qs("status", "kind", "item_id:uuid"), paging...), out: httpx.Page[mfg.Bom]{}},
 			{m: "GET", p: "/transformations", sum: "List assemblies and other transformations", perm: "mfg.assembly.view",
 				q: append(qs("kind", "status", "item_id:uuid", "from:date", "to:date"), paging...), out: httpx.Page[mfg.TransformationSummary]{}},

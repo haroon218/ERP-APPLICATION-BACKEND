@@ -182,6 +182,8 @@ type PaymentInput struct {
 	Notes     string
 	// Allocations is optional. When empty the amount is allocated oldest due first.
 	Allocations []Allocation
+	// AdvanceOnly keeps the whole amount as an advance (a deposit for a pre-order): nothing is allocated.
+	AdvanceOnly bool
 	// SourceType/SourceID link a payment taken on another document (a sale or a purchase).
 	SourceType string
 	SourceID   uuid.UUID
@@ -292,7 +294,7 @@ func PostPayment(ctx context.Context, tx pgx.Tx, in PaymentInput) (PaymentResult
 			allocs = append(allocs, Allocation{OpenItemID: a.OpenItemID, Amount: amt})
 			remaining = remaining.Sub(amt)
 		}
-	} else {
+	} else if !in.AdvanceOnly {
 		for _, o := range open {
 			if !remaining.IsPositive() {
 				break

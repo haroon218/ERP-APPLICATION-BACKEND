@@ -535,3 +535,25 @@ func nullStr(s string) *string {
 	}
 	return &s
 }
+
+// DefaultExpiry is the expiry of a batch made or received on date for an item with expiry dates: the item's
+// shelf life, or the company's default_shelf_life_days (bakery, X4). nil when the item has no expiry or no
+// shelf life is known.
+func DefaultExpiry(ctx context.Context, tx pgx.Tx, item Item, date time.Time) (*time.Time, error) {
+	if !item.HasExpiry {
+		return nil, nil
+	}
+	var days *int
+	err := tx.QueryRow(ctx, `
+		SELECT coalesce(i.shelf_life_days, nullif(c.settings->>'default_shelf_life_days', '')::int)
+		FROM inventory.items i JOIN core.companies c ON c.id = i.company_id WHERE i.id = $1`, item.ID).Scan(&days)
+	if err != nil || days == nil || *days <= 0 {
+		return nil, err
+	}
+	if date.IsZero() {
+		date = time.Now().UTC()
+	}
+	// A batch sells through its expiry date: one day of shelf life is the day it was made.
+	d := time.Date(date.Year(), date.Month(), date.Day(), 0, 0, 0, 0, time.UTC).AddDate(0, 0, *days-1)
+	return &d, nil
+}

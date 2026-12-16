@@ -616,6 +616,15 @@ func (s *Service) mount(r chi.Router) {
 		rows, err := s.Substitutes(r.Context(), itemID)
 		return http.StatusOK, map[string]any{"items": rows}, err
 	}))
+	// day-end wastage list (bakery, X4)
+	r.Get("/inventory/stale-stock", h("inventory.adjustment.view", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		wh, err := httpx.QueryUUID(r, "warehouse_id")
+		if err != nil {
+			return 0, nil, err
+		}
+		rows, err := s.StaleStock(r.Context(), wh, r.URL.Query().Get("date"))
+		return http.StatusOK, httpx.Page[StaleRow]{Items: rows}, err
+	}))
 	// serial history and warranty claims (X7, ADR-0052)
 	r.Get("/inventory/serials/{id}/history", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
 		serialID, err := httpx.PathUUID(r, "id")
