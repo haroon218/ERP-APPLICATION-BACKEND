@@ -426,6 +426,7 @@ func routeGroups() []group {
 			{m: "GET", p: "/inventory/items/{id}/uoms", sum: "Units of an item", perm: "inventory.item.view", out: inventory.ItemUomRow{}, wrap: wrapItems},
 			{m: "PUT", p: "/inventory/items/{id}/uoms", sum: "Add or change an alternate unit", perm: "inventory.item.edit", in: inventory.AltUom{}, out: inventory.ItemUomRow{}, wrap: wrapItems},
 			{m: "DELETE", p: "/inventory/items/{id}/uoms/{uom}", sum: "Remove an alternate unit (by unit code)", perm: "inventory.item.edit"},
+			{m: "GET", p: "/inventory/items/{id}/barcodes", sum: "Barcodes of an item", desc: "Oldest first. uom is empty for the base unit.", perm: "inventory.item.view", out: inventory.BarcodeInput{}, wrap: wrapItems},
 			{m: "POST", p: "/inventory/items/{id}/barcodes", sum: "Add a barcode", perm: "inventory.item.edit", in: inventory.BarcodeInput{}, out: inventory.BarcodeInput{}},
 			{m: "DELETE", p: "/inventory/items/{id}/barcodes/{barcode}", sum: "Remove a barcode", perm: "inventory.item.edit"},
 			{m: "GET", p: "/inventory/items/{id}/variants", sum: "Variants of a template item", perm: "inventory.item.view", out: inventory.ItemDetail{}, wrap: wrapItems},

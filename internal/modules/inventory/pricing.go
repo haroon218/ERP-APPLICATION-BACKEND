@@ -34,6 +34,8 @@ type PriceList struct {
 type PriceListItem struct {
 	ID        uuid.UUID   `json:"id"`
 	ItemID    uuid.UUID   `json:"item_id"`
+	ItemCode  string      `json:"item_code"` // read only
+	ItemName  string      `json:"item_name"` // read only
 	UomID     uuid.UUID   `json:"uom_id"`
 	Uom       string      `json:"uom"` // unit code; empty = the item's base unit
 	MinQty    dec.Decimal `json:"min_qty"`
@@ -165,17 +167,17 @@ func (s *Service) ListPrices(ctx context.Context, priceListID, itemID uuid.UUID)
 	var out []PriceListItem
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			SELECT p.id, p.item_id, p.uom_id, u.code, p.min_qty, p.price, p.valid_from, p.valid_to
-			FROM inventory.price_list_items p JOIN inventory.uoms u ON u.id = p.uom_id
+			SELECT p.id, p.item_id, i.code, i.name, p.uom_id, u.code, p.min_qty, p.price, p.valid_from, p.valid_to
+			FROM inventory.price_list_items p JOIN inventory.uoms u ON u.id = p.uom_id JOIN inventory.items i ON i.id = p.item_id
 			WHERE p.price_list_id = $1 AND ($2::uuid IS NULL OR p.item_id = $2)
-			ORDER BY p.item_id, u.code, p.min_qty, p.valid_from NULLS FIRST LIMIT 5000`, priceListID, nullUUID(itemID))
+			ORDER BY i.name, p.item_id, u.code, p.min_qty, p.valid_from NULLS FIRST LIMIT 5000`, priceListID, nullUUID(itemID))
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
 			var p PriceListItem
-			if err := rows.Scan(&p.ID, &p.ItemID, &p.UomID, &p.Uom, &p.MinQty, &p.Price, &p.ValidFrom, &p.ValidTo); err != nil {
+			if err := rows.Scan(&p.ID, &p.ItemID, &p.ItemCode, &p.ItemName, &p.UomID, &p.Uom, &p.MinQty, &p.Price, &p.ValidFrom, &p.ValidTo); err != nil {
 				return err
 			}
 			out = append(out, p)

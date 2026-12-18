@@ -3676,6 +3676,54 @@
       }
     },
     "/api/v1/inventory/items/{id}/barcodes": {
+      "get": {
+        "tags": [
+          "inventory"
+        ],
+        "summary": "Barcodes of an item",
+        "operationId": "getInventoryItemsByIdBarcodes",
+        "description": "Oldest first. uom is empty for the base unit.\n\nPermission: inventory.item.view.",
+        "x-permission": "inventory.item.view",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/inventory.BarcodeInput"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
       "post": {
         "tags": [
           "inventory"
@@ -39974,6 +40022,12 @@
           },
           "item_id": {
             "$ref": "#/components/schemas/UUID"
+          },
+          "item_code": {
+            "type": "string"
+          },
+          "item_name": {
+            "type": "string"
           },
           "uom_id": {
             "$ref": "#/components/schemas/UUID"

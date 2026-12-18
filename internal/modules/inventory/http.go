@@ -322,6 +322,14 @@ func (s *Service) mount(r chi.Router) {
 			return http.StatusNoContent, nil, s.RemoveItemUom(r.Context(), itemID, chi.URLParam(r, "uom"))
 		}))
 		// barcodes
+		r.Get("/barcodes", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+			itemID, err := httpx.PathUUID(r, "id")
+			if err != nil {
+				return 0, nil, err
+			}
+			rows, err := s.ListBarcodes(r.Context(), itemID)
+			return http.StatusOK, httpx.Page[BarcodeInput]{Items: rows}, err
+		}))
 		r.Post("/barcodes", h("inventory.item.edit", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
 			itemID, err := httpx.PathUUID(r, "id")
 			if err != nil {

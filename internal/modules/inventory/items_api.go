@@ -785,6 +785,25 @@ type BarcodeInput struct {
 	Kind    string `json:"kind"` // ean13 (default), upc, code128, qr, scale, tag
 }
 
+// ListBarcodes returns the barcodes of an item, oldest first (C5).
+func (s *Service) ListBarcodes(ctx context.Context, itemID uuid.UUID) ([]BarcodeInput, error) {
+	out := []BarcodeInput{}
+	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT b.barcode, coalesce(u.code, ''), b.kind FROM inventory.item_barcodes b
+			LEFT JOIN inventory.uoms u ON u.id = b.uom_id WHERE b.item_id = $1 ORDER BY b.id`, itemID)
+		if err != nil {
+			return err
+		}
+		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (BarcodeInput, error) {
+			var b BarcodeInput
+			return b, r.Scan(&b.Barcode, &b.Uom, &b.Kind)
+		})
+		return err
+	})
+	return out, err
+}
+
 // AddBarcode adds a barcode. Barcodes are unique per company.
 func (s *Service) AddBarcode(ctx context.Context, itemID uuid.UUID, in BarcodeInput) error {
 	return tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {

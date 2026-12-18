@@ -319,7 +319,7 @@ type ReorderRow struct {
 // twice the reorder level. The preferred vendor of the item is suggested.
 func ReorderReport(ctx context.Context, tx pgx.Tx, companyID uuid.UUID) ([]ReorderRow, error) {
 	rows, err := tx.Query(ctx, `
-		SELECT i.id, i.code, i.name, u.code, s.on_hand, i.reorder_level, i.max_qty, v.party_id, pa.name, v.last_price
+		SELECT i.id, i.code, i.name, u.code, s.on_hand, i.reorder_level, i.max_qty, coalesce(v.party_id, lb.vendor_id), pa.name, coalesce(v.last_price, lb.unit_price)
 		FROM inventory.items i
 		JOIN inventory.uoms u ON u.id = i.base_uom_id
 		CROSS JOIN LATERAL (
@@ -328,7 +328,13 @@ func ReorderReport(ctx context.Context, tx pgx.Tx, companyID uuid.UUID) ([]Reord
 		LEFT JOIN LATERAL (
 			SELECT iv.party_id, iv.last_price FROM inventory.item_vendors iv
 			WHERE iv.item_id = i.id ORDER BY iv.is_preferred DESC, iv.last_price NULLS LAST LIMIT 1) v ON true
-		LEFT JOIN core.parties pa ON pa.id = v.party_id
+		LEFT JOIN LATERAL ( -- no vendor set on the item: the vendor it was last bought from (as the stock.reorder report does)
+			SELECT vb.vendor_id, (bl.unit_price / nullif(bl.uom_factor, 0))::numeric(20,4) AS unit_price
+			FROM purchase.vendor_bill_lines bl
+			JOIN purchase.vendor_bills vb ON vb.id = bl.vendor_bill_id AND vb.status = 'posted'
+			WHERE v.party_id IS NULL AND bl.company_id = i.company_id AND bl.item_id = i.id
+			ORDER BY vb.doc_date DESC, bl.id DESC LIMIT 1) lb ON true
+		LEFT JOIN core.parties pa ON pa.id = coalesce(v.party_id, lb.vendor_id)
 		WHERE i.company_id = $1 AND i.deleted_at IS NULL AND i.status = 'active' AND i.reorder_level IS NOT NULL
 		  AND i.item_type NOT IN ('service', 'combo', 'digital', 'non_inventory')
 		  AND s.on_hand <= i.reorder_level
