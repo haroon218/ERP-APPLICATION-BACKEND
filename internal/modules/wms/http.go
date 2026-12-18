@@ -239,6 +239,14 @@ func (s *Service) Routes() chi.Router {
 		}
 		return nil, s.SetFrozen(r.Context(), in.WarehouseID, in.BinIDs, in.Frozen)
 	}))
+	r.With(auth.Require(PermBinView)).Get("/putaway-rules", get(func(r *http.Request) (any, error) {
+		wh, err := s.warehouseParam(r)
+		if err != nil {
+			return nil, err
+		}
+		rules, err := s.ListPutawayRules(r.Context(), wh)
+		return list(rules), err
+	}))
 	r.With(auth.Require(PermPutawayRule)).Post("/putaway-rules", post(http.StatusCreated, func(r *http.Request, in PutawayRuleInput) (any, error) {
 		in.CompanyID = companyOf(r)
 		if err := s.ownWarehouse(r.Context(), in.CompanyID, in.WarehouseID); err != nil {
@@ -411,6 +419,14 @@ func (s *Service) Routes() chi.Router {
 	}))
 
 	// Replenishment.
+	r.With(auth.Require(PermBinView)).Get("/replenishment-rules", get(func(r *http.Request) (any, error) {
+		wh, err := s.warehouseParam(r)
+		if err != nil {
+			return nil, err
+		}
+		rules, err := s.ListReplenishmentRules(r.Context(), wh)
+		return list(rules), err
+	}))
 	r.With(auth.Require(PermBinEdit)).Post("/replenishment-rules", post(http.StatusNoContent, func(r *http.Request, in ReplenishRuleInput) (any, error) {
 		in.CompanyID = companyOf(r)
 		if err := s.ownWarehouse(r.Context(), in.CompanyID, in.WarehouseID); err != nil {

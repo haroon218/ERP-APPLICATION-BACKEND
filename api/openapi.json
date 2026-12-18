@@ -17966,6 +17966,51 @@
       }
     },
     "/api/v1/wms/putaway-rules": {
+      "get": {
+        "tags": [
+          "wms"
+        ],
+        "summary": "Putaway rules of a warehouse",
+        "operationId": "getWmsPutawayRules",
+        "description": "Permission: wms.bin.view.",
+        "x-permission": "wms.bin.view",
+        "parameters": [
+          {
+            "name": "warehouse_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/wms.PutawayRuleRow"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
       "post": {
         "tags": [
           "wms"
@@ -18782,6 +18827,51 @@
       }
     },
     "/api/v1/wms/replenishment-rules": {
+      "get": {
+        "tags": [
+          "wms"
+        ],
+        "summary": "Replenishment rules of a warehouse with what the pick bin holds",
+        "operationId": "getWmsReplenishmentRules",
+        "description": "Permission: wms.bin.view.",
+        "x-permission": "wms.bin.view",
+        "parameters": [
+          {
+            "name": "warehouse_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "data"
+                  ],
+                  "properties": {
+                    "data": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/wms.ReplenishRuleRow"
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
       "post": {
         "tags": [
           "wms"
@@ -58508,6 +58598,29 @@
           }
         }
       },
+      "wms.PutawayRuleRow": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "priority": {
+            "type": "integer"
+          },
+          "strategy": {
+            "type": "string"
+          },
+          "item_name": {
+            "type": "string"
+          },
+          "category_name": {
+            "type": "string"
+          },
+          "bin_code": {
+            "type": "string"
+          }
+        }
+      },
       "wms.QCInput": {
         "type": "object",
         "properties": {
@@ -58681,6 +58794,35 @@
             "$ref": "#/components/schemas/Decimal"
           },
           "max_qty": {
+            "$ref": "#/components/schemas/Decimal"
+          }
+        }
+      },
+      "wms.ReplenishRuleRow": {
+        "type": "object",
+        "properties": {
+          "item_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "item_code": {
+            "type": "string"
+          },
+          "item_name": {
+            "type": "string"
+          },
+          "pick_bin_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "bin_code": {
+            "type": "string"
+          },
+          "min_qty": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "max_qty": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "qty": {
             "$ref": "#/components/schemas/Decimal"
           }
         }

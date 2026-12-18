@@ -770,6 +770,7 @@ func routeGroups() []group {
 				BinIDs      []uuid.UUID `json:"bin_ids"`
 				Frozen      bool        `json:"frozen"`
 			}{}},
+			{m: "GET", p: "/putaway-rules", sum: "Putaway rules of a warehouse", perm: wms.PermBinView, q: qs("warehouse_id:uuid!"), out: wms.PutawayRuleRow{}, wrap: wrapData},
 			{m: "POST", p: "/putaway-rules", sum: "Add a putaway rule", perm: wms.PermPutawayRule, in: wms.PutawayRuleInput{}, out: common_IDResult{}},
 			{m: "POST", p: "/asns", sum: "Create an ASN", perm: wms.PermASNCreate, in: wms.ASNInput{}, out: wms.ASN{}},
 			{m: "GET", p: "/asns/{id}/receiving-list", sum: "Receiving list of an ASN", perm: wms.PermASNView, out: wms.ReceivingLine{}, wrap: wrapData},
@@ -790,6 +791,7 @@ func routeGroups() []group {
 			{m: "POST", p: "/kits", sum: "Create a kitting job and its picks", perm: wms.PermTaskCreate, in: wms.KitInput{}, out: wms_KitResult{}},
 			{m: "GET", p: "/kits/{id}", sum: "Get a kitting job", perm: wms.PermTaskRead, out: wms.Kit{}},
 			{m: "POST", p: "/kits/{id}/complete", sum: "Complete a kitting job (assembly)", perm: wms.PermKitComplete, in: date, out: wms.Kit{}, st: 200},
+			{m: "GET", p: "/replenishment-rules", sum: "Replenishment rules of a warehouse with what the pick bin holds", perm: wms.PermBinView, q: qs("warehouse_id:uuid!"), out: wms.ReplenishRuleRow{}, wrap: wrapData},
 			{m: "POST", p: "/replenishment-rules", sum: "Set a replenishment rule", perm: wms.PermBinEdit, in: wms.ReplenishRuleInput{}},
 			{m: "POST", p: "/replenishment/run", sum: "Create replenishment tasks", perm: wms.PermTaskCreate, in: struct {
 				WarehouseID uuid.UUID `json:"warehouse_id"`
