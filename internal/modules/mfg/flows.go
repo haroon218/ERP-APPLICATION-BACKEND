@@ -45,6 +45,18 @@ type AssembleInput struct {
 	// AutoSubAssemble first assembles any component that is itself a kit and is short in stock.
 	AutoSubAssemble bool   `json:"auto_sub_assemble"`
 	Notes           string `json:"notes"`
+	// ActualQty is what the batch really gave (process batches, ADR-0055). Zero = Qty. The ingredients and
+	// the recipe charges are for Qty, the batch size; the yield is ActualQty ÷ Qty.
+	ActualQty dec.Decimal `json:"actual_qty"`
+	// Byproducts gives the weighed quantity of by-products, in the unit of their recipe line. One not listed
+	// comes out at the recipe quantity; zero leaves it out.
+	Byproducts []ByproductQty `json:"byproducts"`
+}
+
+// ByproductQty is the actual quantity of one by-product of a batch.
+type ByproductQty struct {
+	ItemID uuid.UUID   `json:"item_id"`
+	Qty    dec.Decimal `json:"qty"`
 }
 
 // Assemble consumes the components of a recipe and produces the product. The cost of the product is
@@ -65,8 +77,15 @@ func AssembleTx(ctx context.Context, tx pgx.Tx, in AssembleInput) (Result, error
 }
 
 func assembleTx(ctx context.Context, tx pgx.Tx, in AssembleInput, depth int) (Result, error) {
-	if !in.Qty.IsPositive() {
+	if !in.Qty.IsPositive() || in.ActualQty.IsNegative() {
 		return Result{}, apperr.Validation("bad_qty", "the quantity to assemble must be greater than zero")
+	}
+	made := in.Qty
+	if in.ActualQty.IsPositive() {
+		made = in.ActualQty
+	}
+	if made.GreaterThan(in.Qty.Mul(dec.I(10))) {
+		return Result{}, apperr.Validation("bad_qty", "what was made is more than ten times the batch size: check the quantities")
 	}
 	var bom Bom
 	var err error
@@ -107,6 +126,16 @@ func assembleTx(ctx context.Context, tx pgx.Tx, in AssembleInput, depth int) (Re
 				return Result{}, err
 			}
 		}
+		if l.PotencyPct.IsPositive() {
+			p, err := potencyNeed(ctx, tx, in.CompanyID, in.WarehouseID, l, need, lots[l.ItemID])
+			if err != nil {
+				return Result{}, err
+			}
+			need = p.Need
+			if p.LotID != uuid.Nil && len(lots[l.ItemID]) == 0 {
+				lots[l.ItemID] = []ComponentLot{{ItemID: l.ItemID, LotID: p.LotID}}
+			}
+		}
 		// A short component with substitutes is completed from them, unless lots were picked for it.
 		if len(lots[l.ItemID]) == 0 {
 			takes, substituted, err := withSubstitutes(ctx, tx, in.CompanyID, in.WarehouseID, bom, l, need)
@@ -131,11 +160,24 @@ func assembleTx(ctx context.Context, tx pgx.Tx, in AssembleInput, depth int) (Re
 		charges = append(charges, ChargeLine{Type: c.Type, Description: c.Description, Amount: dec.Money(c.AmountPerUnit.Mul(in.Qty)), CreditRole: c.CreditRole})
 	}
 	charges = append(charges, in.ExtraCharges...)
-	return TransformTx(ctx, tx, TransformInput{
-		CompanyID: in.CompanyID, WarehouseID: in.WarehouseID, Date: in.Date, Kind: KindAssemble, BomID: bom.ID, AllocMethod: AllocQty,
-		Inputs: inputs, Charges: charges, Notes: in.Notes,
-		Outputs: []OutputLine{{ItemID: in.ItemID, LotNo: in.LotNo, Qty: in.Qty, Qty2: in.Qty2, ExpiryDate: in.ExpiryDate}},
+	outputs, alloc, err := batchOutputs(ctx, tx, bom, ratio, in.Byproducts)
+	if err != nil {
+		return Result{}, err
+	}
+	outputs = append([]OutputLine{{ItemID: in.ItemID, LotNo: in.LotNo, Qty: made, Qty2: in.Qty2, ExpiryDate: in.ExpiryDate}}, outputs...)
+	res, err := TransformTx(ctx, tx, TransformInput{
+		CompanyID: in.CompanyID, WarehouseID: in.WarehouseID, Date: in.Date, Kind: KindAssemble, BomID: bom.ID, AllocMethod: alloc,
+		Inputs: inputs, Charges: charges, Notes: in.Notes, Outputs: outputs,
 	})
+	if err != nil {
+		return res, err
+	}
+	// The batch size, and the yield against it when the actual output was given (ADR-0055).
+	if in.ActualQty.IsPositive() {
+		res.YieldPct = dec.Div(made, in.Qty).Mul(dec.I(100)).Round(4)
+	}
+	_, err = tx.Exec(ctx, `UPDATE mfg.transformations SET planned_qty = $2, yield_pct = $3 WHERE id = $1`, res.ID, in.Qty, res.YieldPct)
+	return res, err
 }
 
 // componentInputs turns the need of one recipe line into input lines, taking the lots given for the

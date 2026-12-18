@@ -470,7 +470,7 @@ func runMRP(ctx context.Context, tx pgx.Tx, in MRPInput, source string) (MRPResu
 func lowLevelCodes(ctx context.Context, tx pgx.Tx, companyID uuid.UUID) (map[uuid.UUID]int, error) {
 	rows, err := tx.Query(ctx, `
 		SELECT DISTINCT b.item_id, l.component_item_id FROM mfg.boms b JOIN mfg.bom_lines l ON l.bom_id = b.id
-		WHERE b.company_id = $1 AND b.is_default AND b.is_active AND b.kind <> 'disassembly'
+		WHERE b.company_id = $1 AND b.is_default AND b.is_active AND b.kind <> 'disassembly' AND NOT l.is_byproduct
 		ORDER BY 1, 2`, companyID)
 	if err != nil {
 		return nil, err

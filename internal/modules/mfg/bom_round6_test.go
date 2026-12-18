@@ -219,8 +219,8 @@ func TestDisassemblyByproductMethods(t *testing.T) {
 	}
 	labor := []mfg.BomChargeInput{{Type: "labor", Description: "Butcher", AmountPerUnit: d("500")}}
 
-	_, err := s.CreateBom(f.Ctx, mfg.BomInput{CompanyID: f.CompanyID, ItemID: goat.ID, Lines: lines()})
-	wantErr(t, "by-products on an assembly recipe", err, "byproduct_not_supported")
+	_, err := s.CreateBom(f.Ctx, mfg.BomInput{CompanyID: f.CompanyID, ItemID: goat.ID, Kind: "disassembly", ByproductMethod: mfg.ByproductShare, Lines: lines()})
+	wantErr(t, "co-products on a disassembly", err, "bad_byproduct_method")
 	_, err = s.CreateBom(f.Ctx, mfg.BomInput{CompanyID: f.CompanyID, ItemID: goat.ID, Kind: "disassembly", ByproductMethod: "fifo", Lines: lines()})
 	wantErr(t, "unknown method", err, "bad_byproduct_method")
 

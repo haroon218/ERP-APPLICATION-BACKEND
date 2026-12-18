@@ -81,16 +81,9 @@ func DisassembleTx(ctx context.Context, tx pgx.Tx, in DisassembleInput) (Result,
 		q := dec.Qty(l.Qty.Mul(ratio))
 		o := OutputLine{ItemID: l.ItemID, Qty: q, Uom: l.UomCode}
 		if l.IsByproduct {
-			v := dec.Zero
-			switch bom.ByproductMethod {
-			case ByproductNRV:
-				conv, err := inventory.ToBase(ctx, tx, item, item.StdQty2PerQty, q, l.UomID)
-				if err != nil {
-					return Result{}, err
-				}
-				v = dec.Money(conv.Qty.Mul(item.SalePrice))
-			case ByproductManual:
-				v = dec.Money(q.Mul(l.ByproductValue))
+			v, err := byproductValue(ctx, tx, bom, l, item, q)
+			if err != nil {
+				return Result{}, err
 			}
 			o.FixedCost = &v
 		} else if item.SalePrice.IsPositive() {

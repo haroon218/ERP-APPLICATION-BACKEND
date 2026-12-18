@@ -9304,6 +9304,34 @@ paths:
                 "$ref": "#/components/schemas/mfg.BakeResult"
         default:
           "$ref": "#/components/responses/Problem"
+  "/api/v1/mfg/batch-plan":
+    post:
+      tags:
+        - "mfg"
+      summary: "What a batch takes"
+      operationId: "postMfgBatchPlan"
+      description: "The ingredients of a batch of a formula, each taken by the strength of the lot it would use, against stock, and the by-products expected. Nothing is posted: POST /assemblies with actual_qty makes the batch (X9).\n\nPermission: mfg.assembly.view."
+      x-permission: "mfg.assembly.view"
+      parameters:
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/mfg.BatchPlanInput"
+      responses:
+        "200":
+          description: "OK."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/mfg.BatchPlan"
+        default:
+          "$ref": "#/components/responses/Problem"
   "/api/v1/mfg/work-centers":
     get:
       tags:
@@ -15937,6 +15965,31 @@ paths:
             "application/json":
               schema:
                 "$ref": "#/components/schemas/inventory.ItemPlanning"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/inventory/lots/{id}/potency":
+    put:
+      tags:
+        - "inventory"
+      summary: "Record a lot's strength in percent (0 clears it)"
+      operationId: "putInventoryLotsByIdPotency"
+      description: "Permission: inventory.lot.edit."
+      x-permission: "inventory.lot.edit"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/inventory.LotPotencyInput"
+      responses:
+        "204":
+          description: "Done; no body."
         default:
           "$ref": "#/components/responses/Problem"
   "/api/v1/inventory/lots/{id}/status":
@@ -24284,6 +24337,11 @@ components:
           type: "string"
         discount:
           "$ref": "#/components/schemas/Decimal"
+    inventory.LotPotencyInput:
+      type: "object"
+      properties:
+        potency_pct:
+          "$ref": "#/components/schemas/Decimal"
     inventory.LotStatusInput:
       type: "object"
       properties:
@@ -25065,6 +25123,12 @@ components:
           type: "boolean"
         notes:
           type: "string"
+        actual_qty:
+          "$ref": "#/components/schemas/Decimal"
+        byproducts:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/mfg.ByproductQty"
     mfg.BakeInput:
       type: "object"
       properties:
@@ -25181,6 +25245,87 @@ components:
             - "null"
         cost:
           "$ref": "#/components/schemas/Decimal"
+    mfg.BatchPlan:
+      type: "object"
+      properties:
+        item_id:
+          "$ref": "#/components/schemas/UUID"
+        bom_id:
+          "$ref": "#/components/schemas/UUID"
+        version:
+          type: "integer"
+        qty:
+          "$ref": "#/components/schemas/Decimal"
+        byproduct_method:
+          type: "string"
+        lines:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/mfg.BatchPlanLine"
+        byproducts:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/mfg.BatchPlanByproduct"
+        short:
+          type: "boolean"
+    mfg.BatchPlanByproduct:
+      type: "object"
+      properties:
+        item_id:
+          "$ref": "#/components/schemas/UUID"
+        code:
+          type: "string"
+        name:
+          type: "string"
+        uom:
+          type: "string"
+        qty:
+          "$ref": "#/components/schemas/Decimal"
+    mfg.BatchPlanInput:
+      type: "object"
+      properties:
+        warehouse_id:
+          "$ref": "#/components/schemas/UUID"
+        date:
+          type: "string"
+          format: "date-time"
+        item_id:
+          "$ref": "#/components/schemas/UUID"
+        qty:
+          "$ref": "#/components/schemas/Decimal"
+        component_lots:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/mfg.ComponentLot"
+    mfg.BatchPlanLine:
+      type: "object"
+      properties:
+        item_id:
+          "$ref": "#/components/schemas/UUID"
+        code:
+          type: "string"
+        name:
+          type: "string"
+        uom:
+          type: "string"
+        standard:
+          "$ref": "#/components/schemas/Decimal"
+        need:
+          "$ref": "#/components/schemas/Decimal"
+        on_hand:
+          "$ref": "#/components/schemas/Decimal"
+        short:
+          "$ref": "#/components/schemas/Decimal"
+        potency_pct:
+          "$ref": "#/components/schemas/Decimal"
+        lot_id:
+          anyOf:
+            - "$ref": "#/components/schemas/UUID"
+            - type: "null"
+        lot_no:
+          type: "string"
+        lot_potency_pct:
+          "$ref": "#/components/schemas/Decimal"
     mfg.Bom:
       type: "object"
       properties:
@@ -25211,6 +25356,10 @@ components:
           items:
             "$ref": "#/components/schemas/mfg.BomLine"
         substitutes:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/mfg.BomLine"
+        byproducts:
           type: "array"
           items:
             "$ref": "#/components/schemas/mfg.BomLine"
@@ -25320,6 +25469,8 @@ components:
           type: "boolean"
         byproduct_value:
           "$ref": "#/components/schemas/Decimal"
+        potency_pct:
+          "$ref": "#/components/schemas/Decimal"
     mfg.BomLineInput:
       type: "object"
       properties:
@@ -25343,6 +25494,8 @@ components:
           type: "boolean"
         byproduct_value:
           "$ref": "#/components/schemas/Decimal"
+        potency_pct:
+          "$ref": "#/components/schemas/Decimal"
     mfg.BreakBulkInput:
       type: "object"
       properties:
@@ -25365,6 +25518,13 @@ components:
             "$ref": "#/components/schemas/mfg.ChargeLine"
         notes:
           type: "string"
+    mfg.ByproductQty:
+      type: "object"
+      properties:
+        item_id:
+          "$ref": "#/components/schemas/UUID"
+        qty:
+          "$ref": "#/components/schemas/Decimal"
     mfg.CancelInput:
       type: "object"
       properties:

@@ -271,6 +271,11 @@ func (s *Service) Routes() chi.Router {
 		in.CompanyID = companyOf(r)
 		return s.Repack(r.Context(), in)
 	}))
+	// Batch plan (process, X9): what a batch takes by the strength of its lots; POST /assemblies makes it.
+	r.With(auth.Require("mfg.assembly.view")).Post("/batch-plan", post(http.StatusOK, func(r *http.Request, in BatchPlanInput) (any, error) {
+		in.CompanyID = companyOf(r)
+		return s.PlanBatch(r.Context(), in)
+	}))
 	// Bake plan (bakery, X4).
 	r.With(auth.Require("mfg.assembly.view")).Post("/bake-plan", post(http.StatusOK, func(r *http.Request, in BakePlanInput) (any, error) {
 		in.CompanyID = companyOf(r)

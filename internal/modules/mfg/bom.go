@@ -49,6 +49,9 @@ type BomLineInput struct {
 	IsByproduct bool `json:"is_byproduct"`
 	// ByproductValue is the fixed value per unit of a by-product (byproduct_method "manual").
 	ByproductValue dec.Decimal `json:"byproduct_value"`
+	// PotencyPct is the strength the quantity is quoted at (process formulas, ADR-0055). A batch takes
+	// qty × PotencyPct ÷ the strength of the lot it uses. Zero: the quantity is taken as it is.
+	PotencyPct dec.Decimal `json:"potency_pct"`
 }
 
 // BomChargeInput is a cost added per unit made (labor, packing fee, overhead, other).
@@ -73,8 +76,9 @@ type BomInput struct {
 	// open). When a new version starts on a date, the previous default version ends the day before.
 	ValidFrom *time.Time `json:"valid_from"`
 	ValidTo   *time.Time `json:"valid_to"`
-	// ByproductMethod is how a disassembly recipe values its by-products: none (they take no
-	// cost; default), net_realisable (their sale price) or manual (the fixed value on the line).
+	// ByproductMethod is how a recipe values its by-products: none (they take no cost; default),
+	// net_realisable (their sale price), manual (the fixed value on the line) or, on a making recipe
+	// only, share (co-products: they share the cost with the product by sales value, ADR-0055).
 	ByproductMethod string `json:"byproduct_method"`
 	// QCRequired receives the output of work orders made from this recipe into stock state "qc".
 	QCRequired bool `json:"qc_required"`
@@ -85,6 +89,7 @@ const (
 	ByproductNone   = "none"
 	ByproductNRV    = "net_realisable"
 	ByproductManual = "manual"
+	ByproductShare  = "share"
 )
 
 // Bom is a stored recipe.
@@ -102,8 +107,11 @@ type Bom struct {
 	IsDefault bool `json:"is_default"`
 	IsActive  bool `json:"is_active"`
 	// Lines are the primary lines. Substitutes are used only when their primary is short.
-	Lines           []BomLine   `json:"lines"`
-	Substitutes     []BomLine   `json:"substitutes"`
+	Lines       []BomLine `json:"lines"`
+	Substitutes []BomLine `json:"substitutes"`
+	// Byproducts are what also comes out of a batch of a making recipe (ADR-0055). The by-products of
+	// a disassembly recipe stay in Lines: everything it lists is an output.
+	Byproducts      []BomLine   `json:"byproducts"`
 	Charges         []BomCharge `json:"charges"`
 	ValidFrom       *time.Time  `json:"valid_from"`
 	ValidTo         *time.Time  `json:"valid_to"`
@@ -138,6 +146,7 @@ type BomLine struct {
 	SubstituteOf   uuid.UUID   `json:"substitute_of"`
 	IsByproduct    bool        `json:"is_byproduct"`
 	ByproductValue dec.Decimal `json:"byproduct_value"`
+	PotencyPct     dec.Decimal `json:"potency_pct"`
 }
 
 // BomCharge is a stored recipe charge.
@@ -176,6 +185,10 @@ func (s *Service) CreateBom(ctx context.Context, in BomInput) (Bom, error) {
 		}
 		switch in.ByproductMethod {
 		case ByproductNone, ByproductNRV, ByproductManual:
+		case ByproductShare:
+			if in.Kind != "assembly" {
+				return apperr.Validation("bad_byproduct_method", "only a making recipe has co-products that share the cost")
+			}
 		default:
 			return apperr.Validation("bad_byproduct_method", "unknown by-product method %q", in.ByproductMethod)
 		}
@@ -211,14 +224,20 @@ func (s *Service) CreateBom(ctx context.Context, in BomInput) (Bom, error) {
 				}
 			}
 			if l.IsByproduct {
-				if in.Kind != "disassembly" {
-					return apperr.Validation("byproduct_not_supported", "only a disassembly recipe has by-products")
+				if in.Kind != "disassembly" && in.Kind != "assembly" {
+					return apperr.Validation("byproduct_not_supported", "a %s recipe cannot have by-products", in.Kind)
+				}
+				if l.SubstituteOfLine != 0 || l.PotencyPct.IsPositive() {
+					return apperr.Validation("bad_byproduct", "line %d: a by-product is not a substitute and has no strength", i+1)
 				}
 				if l.ByproductValue.IsNegative() {
 					return apperr.Validation("bad_amount", "a by-product value cannot be negative")
 				}
 			} else if l.SubstituteOfLine == 0 {
 				mains++
+			}
+			if l.PotencyPct.IsNegative() || l.PotencyPct.GreaterThan(dec.I(100)) {
+				return apperr.Validation("bad_potency", "line %d: a strength is between 0 and 100 percent", i+1)
 			}
 		}
 		if mains == 0 {
@@ -297,12 +316,16 @@ func (s *Service) CreateBom(ctx context.Context, in BomInput) (Bom, error) {
 				v := dec.Money(l.ByproductValue)
 				bpValue = &v
 			}
+			var potency *dec.Decimal
+			if l.PotencyPct.IsPositive() {
+				potency = &l.PotencyPct
+			}
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO mfg.bom_lines (id, tenant_id, bom_id, line_no, component_item_id, qty, uom_id, qty2, scrap_pct, is_packing, count_in_net_weight,
-					substitute_of, is_byproduct, byproduct_value)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+					substitute_of, is_byproduct, byproduct_value, potency_pct)
+				VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
 				lineIDs[i], id.TenantID, bomID, i+1, l.ItemID, l.Qty, uomID, q2, l.ScrapPct, l.IsPacking, !l.NotInNetWeight && !l.IsPacking,
-				subOf, l.IsByproduct, bpValue); err != nil {
+				subOf, l.IsByproduct, bpValue, potency); err != nil {
 				return fmt.Errorf("mfg: insert bom line: %w", err)
 			}
 		}
@@ -467,11 +490,11 @@ func fillBoms(ctx context.Context, tx pgx.Tx, boms []Bom) error {
 	at := make(map[uuid.UUID]int, len(boms))
 	for i, b := range boms {
 		ids[i], at[b.ID] = b.ID, i
-		boms[i].Lines, boms[i].Substitutes, boms[i].Charges = []BomLine{}, []BomLine{}, []BomCharge{}
+		boms[i].Lines, boms[i].Substitutes, boms[i].Byproducts, boms[i].Charges = []BomLine{}, []BomLine{}, []BomLine{}, []BomCharge{}
 	}
 	rows, err := tx.Query(ctx, `
 		SELECT l.bom_id, l.id, l.component_item_id, i.code, i.name, l.qty, l.uom_id, u.code, l.scrap_pct, l.is_packing, l.count_in_net_weight, coalesce(l.qty2, 0),
-			coalesce(l.substitute_of, '00000000-0000-0000-0000-000000000000'::uuid), l.is_byproduct, coalesce(l.byproduct_value, 0)
+			coalesce(l.substitute_of, '00000000-0000-0000-0000-000000000000'::uuid), l.is_byproduct, coalesce(l.byproduct_value, 0), coalesce(l.potency_pct, 0)
 		FROM mfg.bom_lines l JOIN inventory.uoms u ON u.id = l.uom_id JOIN inventory.items i ON i.id = l.component_item_id
 		WHERE l.bom_id = ANY($1) ORDER BY l.bom_id, l.line_no`, ids)
 	if err != nil {
@@ -481,13 +504,15 @@ func fillBoms(ctx context.Context, tx pgx.Tx, boms []Bom) error {
 		var bomID uuid.UUID
 		var l BomLine
 		if err := rows.Scan(&bomID, &l.ID, &l.ItemID, &l.ItemCode, &l.ItemName, &l.Qty, &l.UomID, &l.UomCode, &l.ScrapPct, &l.IsPacking, &l.InNetWeight, &l.StandardSecond,
-			&l.SubstituteOf, &l.IsByproduct, &l.ByproductValue); err != nil {
+			&l.SubstituteOf, &l.IsByproduct, &l.ByproductValue, &l.PotencyPct); err != nil {
 			rows.Close()
 			return err
 		}
 		b := &boms[at[bomID]]
 		if l.SubstituteOf != uuid.Nil {
 			b.Substitutes = append(b.Substitutes, l)
+		} else if l.IsByproduct && b.Kind != "disassembly" {
+			b.Byproducts = append(b.Byproducts, l)
 		} else {
 			b.Lines = append(b.Lines, l)
 		}

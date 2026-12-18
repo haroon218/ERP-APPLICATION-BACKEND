@@ -453,6 +453,19 @@ func (s *Service) mount(r chi.Router) {
 		return http.StatusNoContent, nil, s.SetLotStatus(r.Context(), in)
 	}))
 
+	r.Put("/inventory/lots/{id}/potency", h("inventory.lot.edit", func(w http.ResponseWriter, r *http.Request, _ tenancy.Identity) (int, any, error) {
+		lotID, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return 0, nil, err
+		}
+		var in LotPotencyInput
+		if err := httpx.Decode(w, r, &in); err != nil {
+			return 0, nil, err
+		}
+		in.LotID = lotID
+		return http.StatusNoContent, nil, s.SetLotPotency(r.Context(), in)
+	}))
+
 	// ---- categories, brands, units, attributes, reason codes, scale formats ----
 	r.Get("/inventory/categories", h("inventory.category.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
 		rows, err := s.ListCategories(r.Context(), id.CompanyID)

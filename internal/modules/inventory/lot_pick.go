@@ -217,6 +217,39 @@ func (s *Service) SetLotStatus(ctx context.Context, in LotStatusInput) error {
 	})
 }
 
+// LotPotencyInput records the strength of a lot (process manufacturing, ADR-0055): the share of the active
+// ingredient in it, in percent, from the supplier's certificate or the lab. Zero clears it.
+type LotPotencyInput struct {
+	LotID      uuid.UUID   `json:"-"`
+	PotencyPct dec.Decimal `json:"potency_pct"`
+}
+
+// SetLotPotency stores a lot's strength in its attributes. Batches made afterwards take the lot by it.
+func (s *Service) SetLotPotency(ctx context.Context, in LotPotencyInput) error {
+	if in.PotencyPct.IsNegative() || in.PotencyPct.GreaterThan(dec.I(100)) {
+		return apperr.Validation("bad_potency", "a strength is between 0 and 100 percent")
+	}
+	return tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		var before *string
+		err := tx.QueryRow(ctx, `SELECT attributes->>'potency_pct' FROM inventory.lots WHERE id = $1 FOR UPDATE`, in.LotID).Scan(&before)
+		if err == pgx.ErrNoRows {
+			return apperr.NotFound("lot")
+		}
+		if err != nil {
+			return err
+		}
+		q := `UPDATE inventory.lots SET attributes = attributes || jsonb_build_object('potency_pct', $2::text) WHERE id = $1`
+		if in.PotencyPct.IsZero() {
+			q = `UPDATE inventory.lots SET attributes = attributes - 'potency_pct' WHERE id = $1 AND $2::text IS NOT NULL`
+		}
+		if _, err := tx.Exec(ctx, q, in.LotID, in.PotencyPct.String()); err != nil {
+			return err
+		}
+		return trail(ctx, tx, "inventory.lot", in.LotID, audit.ActionUpdate,
+			map[string]any{"potency_pct": before}, map[string]any{"potency_pct": in.PotencyPct.String()}, "", nil)
+	})
+}
+
 // dateOnly is the calendar date of t as midnight UTC.
 func dateOnly(t time.Time) time.Time {
 	return time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, time.UTC)

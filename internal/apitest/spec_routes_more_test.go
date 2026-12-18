@@ -88,6 +88,7 @@ func moreRouteGroups() []group {
 		{tag: "inventory", prefix: "/api/v1/inventory", sec: secCompany, ops: []op{
 			{m: "GET", p: "/items/{id}/planning", sum: "Planning settings of an item (safety stock, lead time, lot sizing)", perm: "inventory.item.view", out: inventory.ItemPlanning{}},
 			{m: "PUT", p: "/items/{id}/planning", sum: "Set the planning settings of an item", perm: "inventory.item.edit", in: inventory.ItemPlanningInput{}, out: inventory.ItemPlanning{}},
+			{m: "PUT", p: "/lots/{id}/potency", sum: "Record a lot's strength in percent (0 clears it)", perm: "inventory.lot.edit", in: inventory.LotPotencyInput{}, st: 204},
 			{m: "PUT", p: "/lots/{id}/status", sum: "Set a lot's status (available, quarantine, expired, …)", perm: "inventory.lot.edit", in: inventory.LotStatusInput{}, st: 204},
 		}},
 		{tag: "sales", prefix: "/api/v1/sales", sec: secCompany, ops: []op{

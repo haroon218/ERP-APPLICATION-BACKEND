@@ -156,8 +156,8 @@ func (s *Service) createReturnTx(ctx context.Context, tx pgx.Tx, in ReturnInput)
 		amount, cost, qty2  dec.Decimal
 		lotID               uuid.UUID
 		moves               []inventory.Move
-		retID               uuid.UUID   // the return line
-		serialID            *uuid.UUID  // the unit the invoice line sold, when it sold one
+		retID               uuid.UUID  // the return line
+		serialID            *uuid.UUID // the unit the invoice line sold, when it sold one
 		serials             []string
 		tax                 dec.Decimal // given back with it
 		taxes               []tax.Entry
