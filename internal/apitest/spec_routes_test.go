@@ -701,6 +701,9 @@ func routeGroups() []group {
 		{tag: "mfg", tagDesc: "Recipes, Quick Assembly, unpack, break bulk, mix, repack, costing, lot trace and full manufacturing. Dates in bodies are RFC 3339.", prefix: "/api/v1/mfg", sec: secCompany, ops: []op{
 			{m: "POST", p: "/bake-plan", sum: "A day's bake plan", desc: "Each sold item with a recipe up to its par (reorder level) less what is still fresh that day, plus that day's pre-orders; with lines, the quantities given. The recipes' ingredients against stock (X4).", perm: "mfg.assembly.view", in: mfg.BakePlanInput{}, out: mfg.BakePlan{}, st: 200},
 			{m: "POST", p: "/bakes", sum: "Bake the plan", desc: "One assembly per item, all in one transaction; each batch's expiry comes from the item's shelf life or the company's default.", perm: "mfg.assembly.create", in: mfg.BakeInput{}, out: mfg.BakeResult{}},
+			{m: "GET", p: "/work-centers", sum: "Work centers", desc: "Machines and work stations by code; capacity_per_day is in minutes, rates are per hour (X8).", perm: "mfg.work_center.view", out: mfg.WorkCenter{}, wrap: wrapItems},
+			{m: "GET", p: "/routings", sum: "Routings with their operations", desc: "Of one product when item_id is given (X8).", perm: "mfg.routing.view", q: qs("item_id:uuid"), out: mfg.Routing{}, wrap: wrapItems},
+			{m: "GET", p: "/mrp-suggestions", sum: "Open suggestions of the latest MRP run", desc: "What the latest run suggested that is not yet made into orders (X8).", perm: "mfg.mrp.view", out: mfg.OpenSuggestions{}},
 			{m: "GET", p: "/boms", sum: "List recipes", perm: "mfg.bom.view", q: append(qs("status", "kind", "item_id:uuid"), paging...), out: httpx.Page[mfg.Bom]{}},
 			{m: "GET", p: "/transformations", sum: "List assemblies and other transformations", perm: "mfg.assembly.view",
 				q: append(qs("kind", "status", "item_id:uuid", "from:date", "to:date"), paging...), out: httpx.Page[mfg.TransformationSummary]{}},

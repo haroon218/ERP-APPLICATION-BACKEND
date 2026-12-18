@@ -378,6 +378,7 @@ func init() {
 	describe("mfg.wip", toDoc("mfg.work_order", "work_order_id"), mfg...).checked("wip_equals_gl")
 	describe("mfg.mrp_shortage", nil, "run_id@mrp_run", "kind(purchase|work_order)", "status")
 	describe("mfg.assembly_cost", toDoc("mfg.transformation", "transformation_id"), mfg...)
+	describe("mfg.machine_load", nil, with(dates, "work_center_id")...)
 
 	// HR and payroll (§3.9)
 	hr := with(dates, "employee_id", "department_id", "run_id@payroll_run")

@@ -14959,6 +14959,210 @@
         }
       }
     },
+    "/api/v1/mfg/work-centers": {
+      "get": {
+        "tags": [
+          "mfg"
+        ],
+        "summary": "Work centers",
+        "operationId": "getMfgWorkCenters",
+        "description": "Machines and work stations by code; capacity_per_day is in minutes, rates are per hour (X8).\n\nPermission: mfg.work_center.view.",
+        "x-permission": "mfg.work_center.view",
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/mfg.WorkCenter"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "mfg"
+        ],
+        "summary": "Create a work center",
+        "operationId": "postMfgWorkCenters",
+        "description": "Permission: mfg.work_center.create.",
+        "x-permission": "mfg.work_center.create",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/mfg.WorkCenterInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/common.IDResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/mfg/routings": {
+      "get": {
+        "tags": [
+          "mfg"
+        ],
+        "summary": "Routings with their operations",
+        "operationId": "getMfgRoutings",
+        "description": "Of one product when item_id is given (X8).\n\nPermission: mfg.routing.view.",
+        "x-permission": "mfg.routing.view",
+        "parameters": [
+          {
+            "name": "item_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/mfg.Routing"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "mfg"
+        ],
+        "summary": "Create a routing",
+        "operationId": "postMfgRoutings",
+        "description": "Permission: mfg.routing.create.",
+        "x-permission": "mfg.routing.create",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/mfg.RoutingInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/common.IDResult"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/mfg/mrp-suggestions": {
+      "get": {
+        "tags": [
+          "mfg"
+        ],
+        "summary": "Open suggestions of the latest MRP run",
+        "operationId": "getMfgMrpSuggestions",
+        "description": "What the latest run suggested that is not yet made into orders (X8).\n\nPermission: mfg.mrp.view.",
+        "x-permission": "mfg.mrp.view",
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/mfg.OpenSuggestions"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/api/v1/mfg/boms": {
       "get": {
         "tags": [
@@ -15971,98 +16175,6 @@
                   "items": {
                     "$ref": "#/components/schemas/mfg.TraceNode"
                   }
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Problem"
-          }
-        }
-      }
-    },
-    "/api/v1/mfg/work-centers": {
-      "post": {
-        "tags": [
-          "mfg"
-        ],
-        "summary": "Create a work center",
-        "operationId": "postMfgWorkCenters",
-        "description": "Permission: mfg.work_center.create.",
-        "x-permission": "mfg.work_center.create",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/IdempotencyKey"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/mfg.WorkCenterInput"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Created.",
-            "headers": {
-              "Idempotent-Replay": {
-                "$ref": "#/components/headers/IdempotentReplay"
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/common.IDResult"
-                }
-              }
-            }
-          },
-          "default": {
-            "$ref": "#/components/responses/Problem"
-          }
-        }
-      }
-    },
-    "/api/v1/mfg/routings": {
-      "post": {
-        "tags": [
-          "mfg"
-        ],
-        "summary": "Create a routing",
-        "operationId": "postMfgRoutings",
-        "description": "Permission: mfg.routing.create.",
-        "x-permission": "mfg.routing.create",
-        "parameters": [
-          {
-            "$ref": "#/components/parameters/IdempotencyKey"
-          }
-        ],
-        "requestBody": {
-          "required": true,
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/mfg.RoutingInput"
-              }
-            }
-          }
-        },
-        "responses": {
-          "201": {
-            "description": "Created.",
-            "headers": {
-              "Idempotent-Replay": {
-                "$ref": "#/components/headers/IdempotentReplay"
-              }
-            },
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/common.IDResult"
                 }
               }
             }
@@ -41286,6 +41398,40 @@
           }
         }
       },
+      "mfg.OpenSuggestions": {
+        "type": "object",
+        "properties": {
+          "run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run_date": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ran_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "suggestions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/mfg.Suggestion"
+            }
+          }
+        }
+      },
       "mfg.OperationInput": {
         "type": "object",
         "properties": {
@@ -41480,6 +41626,38 @@
           }
         }
       },
+      "mfg.Routing": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "item_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "item_code": {
+            "type": "string"
+          },
+          "item_name": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "is_default": {
+            "type": "boolean"
+          },
+          "operations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/mfg.RoutingOp"
+            }
+          }
+        }
+      },
       "mfg.RoutingInput": {
         "type": "object",
         "properties": {
@@ -41497,6 +41675,32 @@
             "items": {
               "$ref": "#/components/schemas/mfg.RoutingOpInput"
             }
+          }
+        }
+      },
+      "mfg.RoutingOp": {
+        "type": "object",
+        "properties": {
+          "seq": {
+            "type": "integer"
+          },
+          "work_center_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "work_center_code": {
+            "type": "string"
+          },
+          "work_center_name": {
+            "type": "string"
+          },
+          "description": {
+            "type": "string"
+          },
+          "setup_minutes": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "run_minutes_per_unit": {
+            "$ref": "#/components/schemas/Decimal"
           }
         }
       },
@@ -42117,6 +42321,35 @@
           },
           "notes": {
             "type": "string"
+          }
+        }
+      },
+      "mfg.WorkCenter": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "capacity_per_day": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "labor_rate": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "machine_rate": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "overhead_rate": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "is_active": {
+            "type": "boolean"
           }
         }
       },

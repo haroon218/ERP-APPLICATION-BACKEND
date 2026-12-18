@@ -309,6 +309,21 @@ func (s *Service) Routes() chi.Router {
 	}))
 
 	// Full manufacturing.
+	r.With(auth.Require("mfg.work_center.view")).Get("/work-centers", get(func(r *http.Request) (any, error) {
+		rows, err := s.ListWorkCenters(r.Context(), companyOf(r))
+		return httpx.Page[WorkCenter]{Items: rows}, err
+	}))
+	r.With(auth.Require("mfg.routing.view")).Get("/routings", get(func(r *http.Request) (any, error) {
+		itemID, err := httpx.QueryUUID(r, "item_id")
+		if err != nil {
+			return nil, err
+		}
+		rows, err := s.ListRoutings(r.Context(), companyOf(r), itemID)
+		return httpx.Page[Routing]{Items: rows}, err
+	}))
+	r.With(auth.Require("mfg.mrp.view")).Get("/mrp-suggestions", get(func(r *http.Request) (any, error) {
+		return s.LatestSuggestions(r.Context(), companyOf(r))
+	}))
 	r.With(auth.Require("mfg.work_center.create")).Post("/work-centers", post(http.StatusCreated, func(r *http.Request, in WorkCenterInput) (any, error) {
 		in.CompanyID = companyOf(r)
 		id, err := s.CreateWorkCenter(r.Context(), in)

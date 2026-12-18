@@ -67,7 +67,23 @@ func inspectOutputTx(ctx context.Context, tx pgx.Tx, in InspectInput) (WorkOrder
 		return w, err
 	}
 	if item.Tracking == "lot" && in.LotID == uuid.Nil {
-		return w, apperr.Validation("lot_required", "choose the lot that was inspected")
+		// One batch of the order waiting for inspection is the one inspected (X8).
+		lots, err := tx.Query(ctx, `
+			SELECT lot_id FROM inventory.stock_moves
+			WHERE company_id = $1 AND item_id = $4 AND state = $5 AND lot_id IS NOT NULL AND lot_id <> '00000000-0000-0000-0000-000000000000'
+			  AND ((source_type = $2 AND source_id = $3) OR (source_type = $6 AND source_id IN (SELECT t.id FROM mfg.transformations t WHERE t.work_order_id = $3)))
+			GROUP BY lot_id HAVING sum(qty) > 0 LIMIT 2`, w.CompanyID, WorkOrderSource, w.ID, w.ItemID, inventory.StateQC, SourceType)
+		if err != nil {
+			return w, err
+		}
+		found, err := pgx.CollectRows(lots, pgx.RowTo[uuid.UUID])
+		if err != nil {
+			return w, err
+		}
+		if len(found) != 1 {
+			return w, apperr.Validation("lot_required", "choose the lot that was inspected")
+		}
+		in.LotID = found[0]
 	}
 	date := dateOrToday(in.Date)
 	avg, err := inventory.LotAvg(ctx, tx, item, in.LotID)
