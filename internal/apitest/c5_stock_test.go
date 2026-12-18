@@ -73,3 +73,32 @@ func TestReorderSuggestionTakesLastVendor(t *testing.T) {
 		t.Fatalf("suggestions = %+v", got.Items)
 	}
 }
+
+// Phase P (apparel): scanning the style at the till offers its sizes and colours; scanning a variant offers none.
+func TestTillLookupOffersVariants(t *testing.T) {
+	a := newAPI(t)
+	owner, p := a.signUpAs("apparel")
+	tee := owner.item(map[string]any{"code": "TEE", "name": "Cotton tee", "unit": "pcs", "sale_price": "1000"}).ID
+	owner.post("/api/v1/inventory/items/"+tee+"/variants", map[string]any{"axes": []map[string]any{
+		{"attribute": "size", "values": []string{"S", "M"}}, {"attribute": "colour", "values": []string{"Black"}}}}, nil)
+	var term struct {
+		ID string `json:"id"`
+	}
+	owner.post("/api/v1/pos/terminals", map[string]any{"code": "TILL-1", "name": "Front till", "warehouse_id": p.WarehouseID}, &term)
+	var hit struct {
+		Variants []struct {
+			Code  string `json:"code"`
+			Price string `json:"sale_price"`
+		} `json:"variants"`
+	}
+	owner.get("/api/v1/pos/lookup?terminal_id="+term.ID+"&code=TEE", &hit)
+	if len(hit.Variants) != 2 || !sameNumbers(hit.Variants[0].Price, "1000") {
+		t.Fatalf("variants of the style = %+v", hit.Variants)
+	}
+	code := hit.Variants[0].Code
+	hit.Variants = nil
+	owner.get("/api/v1/pos/lookup?terminal_id="+term.ID+"&code="+code, &hit)
+	if len(hit.Variants) != 0 {
+		t.Errorf("a variant offers variants: %+v", hit.Variants)
+	}
+}

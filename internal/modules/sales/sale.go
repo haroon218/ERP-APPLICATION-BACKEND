@@ -1213,12 +1213,14 @@ type InvoiceLine struct {
 type Invoice struct {
 	// Prescription of a pharmacy sale (X5), when one was given.
 	Prescription *Prescription `json:"prescription,omitempty"`
-	ID           uuid.UUID     `json:"id"`
-	DocNo        string        `json:"doc_no"`
-	Date         time.Time     `json:"doc_date"`
-	Kind         string        `json:"kind"`
-	Status       string        `json:"status"`
-	CustomerID   uuid.UUID     `json:"customer_id"`
+	// Notes is the note typed with the sale: at the till, the job or reference number (phase P).
+	Notes      string    `json:"notes,omitempty"`
+	ID         uuid.UUID `json:"id"`
+	DocNo      string    `json:"doc_no"`
+	Date       time.Time `json:"doc_date"`
+	Kind       string    `json:"kind"`
+	Status     string    `json:"status"`
+	CustomerID uuid.UUID `json:"customer_id"`
 	// CustomerName is empty for a walk-in sale.
 	CustomerName  string      `json:"customer_name,omitempty"`
 	Warehouse     uuid.UUID   `json:"warehouse_id"`
@@ -1258,12 +1260,12 @@ func getInvoiceTx(ctx context.Context, tx pgx.Tx, invoiceID uuid.UUID) (Invoice,
 	err = tx.QueryRow(ctx, `
 		SELECT v.id, v.doc_no, v.doc_date, v.kind, v.status, coalesce(v.customer_id, `+zeroUUID+`), coalesce(p.name, ''), v.warehouse_id, w.name,
 			v.subtotal, v.discount_total, v.rounding, v.total, v.paid_amount, v.credit_amount, `+invoiceOpenSQL+`, v.cost_total, v.profit, v.due_date,
-			v.below_cost, coalesce(v.journal_id, `+zeroUUID+`), v.tax_total, v.prices_include_tax
+			v.below_cost, coalesce(v.journal_id, `+zeroUUID+`), v.tax_total, v.prices_include_tax, coalesce(v.notes, '')
 		FROM sales.invoices v JOIN core.warehouses w ON w.id = v.warehouse_id LEFT JOIN core.parties p ON p.id = v.customer_id
 		WHERE v.id = $1 AND v.doc_date = $2`, invoiceID, date).
 		Scan(&inv.ID, &inv.DocNo, &inv.Date, &inv.Kind, &inv.Status, &inv.CustomerID, &inv.CustomerName, &inv.Warehouse, &inv.WarehouseName,
 			&inv.Subtotal, &inv.Discount, &inv.Rounding, &inv.Total, &inv.Paid, &inv.Credit, &inv.Open, &inv.CostTotal, &inv.Profit, &inv.DueDate,
-			&inv.BelowCost, &inv.JournalID, &inv.Tax, &inv.PricesIncludeTax)
+			&inv.BelowCost, &inv.JournalID, &inv.Tax, &inv.PricesIncludeTax, &inv.Notes)
 	if err == pgx.ErrNoRows {
 		return inv, apperr.NotFound("invoice")
 	}

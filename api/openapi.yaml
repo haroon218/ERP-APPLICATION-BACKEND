@@ -29383,6 +29383,10 @@ components:
           type: "array"
           items:
             "$ref": "#/components/schemas/inventory.Accessory"
+        variants:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/inventory.Accessory"
     pos.LoyaltyAccount:
       type: "object"
       properties:
@@ -33366,6 +33370,8 @@ components:
           anyOf:
             - "$ref": "#/components/schemas/sales.Prescription"
             - type: "null"
+        notes:
+          type: "string"
         id:
           "$ref": "#/components/schemas/UUID"
         doc_no:

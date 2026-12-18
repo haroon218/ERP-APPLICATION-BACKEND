@@ -47085,6 +47085,12 @@
             "items": {
               "$ref": "#/components/schemas/inventory.Accessory"
             }
+          },
+          "variants": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/inventory.Accessory"
+            }
           }
         }
       },
@@ -53497,6 +53503,9 @@
                 "type": "null"
               }
             ]
+          },
+          "notes": {
+            "type": "string"
           },
           "id": {
             "$ref": "#/components/schemas/UUID"

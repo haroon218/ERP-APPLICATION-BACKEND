@@ -67,6 +67,9 @@ type LookupResult struct {
 	MRP      *dec.Decimal `json:"mrp,omitempty"`
 	// Accessories are the items the till suggests with this one (X7), in their order.
 	Accessories []inventory.Accessory `json:"accessories,omitempty"`
+	// Variants are the sizes and colours made from this item (phase P): the till asks which one instead of
+	// selling the style itself.
+	Variants []inventory.Accessory `json:"variants,omitempty"`
 }
 
 // LookupLot is one batch on hand, for the pharmacist to see or pick.
@@ -254,6 +257,18 @@ func lookupTx(ctx context.Context, tx pgx.Tx, companyID, terminalID uuid.UUID, c
 		}
 	}
 	if out.Accessories, err = inventory.AccessoriesOf(ctx, tx, companyID, out.ItemID); err != nil {
+		return out, err
+	}
+	vrows, err := tx.Query(ctx, `
+		SELECT id, code, name, coalesce(sale_price, 0) FROM inventory.items
+		WHERE company_id = $1 AND template_id = $2 AND deleted_at IS NULL AND status = 'active' ORDER BY code LIMIT 200`, companyID, out.ItemID)
+	if err != nil {
+		return out, err
+	}
+	if out.Variants, err = pgx.CollectRows(vrows, func(r pgx.CollectableRow) (inventory.Accessory, error) {
+		var v inventory.Accessory
+		return v, r.Scan(&v.ID, &v.Code, &v.Name, &v.SalePrice)
+	}); err != nil {
 		return out, err
 	}
 	return out, nil
