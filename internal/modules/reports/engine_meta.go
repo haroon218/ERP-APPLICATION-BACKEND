@@ -380,6 +380,8 @@ func init() {
 	describe("mfg.assembly_cost", toDoc("mfg.transformation", "transformation_id"), mfg...)
 	describe("mfg.machine_load", nil, with(dates, "work_center_id")...)
 	describe("mfg.batch_yield", nil, with(dates, "item_id")...)
+	describe("projects.profit", nil)
+	describe("projects.budget", nil)
 
 	// HR and payroll (§3.9)
 	hr := with(dates, "employee_id", "department_id", "run_id@payroll_run")

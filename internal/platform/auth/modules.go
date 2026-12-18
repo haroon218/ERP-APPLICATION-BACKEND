@@ -35,6 +35,7 @@ const (
 	ModulePayroll          = "payroll"
 	ModuleFixedAssets      = "fixed_assets"
 	ModuleMultiCurrency    = "multi_currency"
+	ModuleProjects         = "projects"
 )
 
 // area says who may use a permission.
@@ -164,6 +165,8 @@ var permissionAreas = map[string]area{
 	"acct.fixed_asset.":         of(ModuleFixedAssets),
 	"acct.fx.":                  of(ModuleMultiCurrency),
 
+	"projects.": of(ModuleProjects), // projects, BOQ, site costs, progress bills (X11, ADR-0056)
+
 	"hr.":      of(ModuleHR),
 	"payroll.": of(ModulePayroll),
 
@@ -183,6 +186,7 @@ var permissionAreas = map[string]area{
 	"reports.mfg.":          of(ModuleAssembly, ModuleManufacturing),
 	"reports.hr.":           of(ModuleHR, ModulePayroll),
 	"reports.credit.":       of(ModuleCredit),
+	"reports.projects.":     of(ModuleProjects),
 
 	"audit.": always,
 }

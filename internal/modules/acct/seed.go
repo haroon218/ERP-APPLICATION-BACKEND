@@ -67,6 +67,17 @@ const (
 	// RoleRiderCash is cash on delivery that riders have collected (or will collect) and not yet handed
 	// in at a till (R3, ADR-0040).
 	RoleRiderCash = "rider_cash"
+	// Projects (X11, ADR-0056): what a project earns and costs, the cut both sides hold back until the
+	// work is accepted (retention), and the contra account that takes timesheet labour out of the
+	// salary expense so it is not counted twice.
+	RoleProjectRevenue      = "project_revenue"
+	RoleProjectMaterial     = "project_material"
+	RoleProjectSubcontract  = "project_subcontract"
+	RoleProjectLabor        = "project_labor"
+	RoleProjectOther        = "project_other"
+	RoleLaborApplied        = "labor_applied"
+	RoleRetentionPayable    = "retention_payable"
+	RoleRetentionReceivable = "retention_receivable"
 )
 
 type seedAccount struct {
@@ -86,6 +97,7 @@ var defaultChart = []seedAccount{
 	{"1310", "Loans Receivable", "asset", "receivable", RoleLoansReceivable, true},
 	{"1320", "Vendor Advances", "asset", "other", RoleVendorAdvances, false},
 	{"1330", "Staff Advances", "asset", "other", RoleStaffAdvances, false},
+	{"1340", "Retention Receivable", "asset", "other", RoleRetentionReceivable, false},
 	{"1400", "Inventory", "asset", "inventory", RoleInventory, false},
 	{"1410", "Work in Progress", "asset", "inventory", RoleWIP, false},
 	{"1450", "Input Tax Receivable", "asset", "other", "tax_receivable", false},
@@ -95,6 +107,7 @@ var defaultChart = []seedAccount{
 	{"2110", "Goods Received Not Invoiced", "liability", "other", RoleGRNI, false},
 	{"2120", "Customer Advances", "liability", "other", RoleCustomerAdvances, false},
 	{"2130", "Landed Cost Clearing", "liability", "other", "landed_cost_clearing", false},
+	{"2150", "Retention Payable", "liability", "other", RoleRetentionPayable, false},
 	{"2200", "Wages Payable", "liability", "other", RoleWagesPayable, false},
 	{"2210", "Salary Payable", "liability", "other", RoleSalaryPayable, false},
 	{"2220", "Payroll Tax Payable", "liability", "other", RolePayrollTaxPayable, false},
@@ -110,6 +123,7 @@ var defaultChart = []seedAccount{
 	{"4100", "Sales", "income", "revenue", RoleSales, false},
 	{"4110", "Sales Returns", "income", "revenue_contra", RoleSalesReturns, false},
 	{"4120", "Sales Discounts", "income", "revenue_contra", RoleSalesDiscount, false},
+	{"4150", "Project Revenue", "income", "revenue", RoleProjectRevenue, false},
 	{"4200", "Late Fee Income", "income", "other_income", RoleLateFeeIncome, false},
 	{"4210", "Inventory Gain", "income", "other_income", RoleInventoryGain, false},
 	{"4300", "Exchange Gain", "income", "other_income", "fx_gain", false},
@@ -123,7 +137,12 @@ var defaultChart = []seedAccount{
 	{"5230", "Loss on Unpack", "expense", "inventory_loss", RoleLossUnpack, false},
 	{"5240", "Weight Variance", "expense", "inventory_loss", RoleWeightVariance, false},
 	{"5250", "Loss – Theft and Shrinkage", "expense", "inventory_loss", RoleLossShrinkage, false},
+	{"5300", "Project Materials", "expense", "cogs", RoleProjectMaterial, false},
+	{"5310", "Project Subcontractors", "expense", "cogs", RoleProjectSubcontract, false},
+	{"5320", "Project Labour", "expense", "cogs", RoleProjectLabor, false},
+	{"5330", "Project Other Costs", "expense", "cogs", RoleProjectOther, false},
 	{"6100", "Salaries and Wages", "expense", "operating", RoleSalaryExpense, false},
+	{"6105", "Labour Charged to Projects", "expense", "operating", RoleLaborApplied, false},
 	{"6110", "Employer Contributions", "expense", "operating", RoleEmployerContribExp, false},
 	{"6120", "Sales Commission", "expense", "operating", "commission_expense", false},
 	{"6200", "Rent", "expense", "operating", "", false},

@@ -80,6 +80,7 @@ var resources = map[string][]string{
 	"acct":      {"account", "journal", "payment", "receipt", "expense", "bank_account", "cheque", "bank_reconciliation", "tax", "cost_center", "budget", "fixed_asset", "posting_rule"},
 	"hr":        {"employee", "department", "shift", "roster", "attendance", "leave_type", "leave_request", "holiday"},
 	"payroll":   {"component", "structure", "salary", "run", "payslip", "loan", "tax_slab"},
+	"projects":  {"project", "entry"},
 }
 
 var specialPermissions = []string{
@@ -117,6 +118,8 @@ var specialPermissions = []string{
 	"pos.kitchen.view", "pos.kitchen.send", "pos.kitchen.prepare", "pos.kitchen.void", "pos.kitchen.setup",
 	// coupons (R5, ADR-0042)
 	"pos.coupon.manage",
+	// projects (X11, ADR-0056)
+	"reports.projects.view",
 }
 
 var (
@@ -216,7 +219,7 @@ func DefaultRoles() []DefaultRole {
 			[]string{
 				"core.*.view", "core.party.*", "core.customer.*", "core.vendor.*", "core.template.*", "core.number_series.*",
 				"core.custom_field.*", "core.customer.set_credit_limit",
-				"inventory.**", "wms.**", "purchase.**", "sales.**", "pos.**", "mfg.**",
+				"inventory.**", "wms.**", "purchase.**", "sales.**", "pos.**", "mfg.**", "projects.**",
 				"acct.*.view", "acct.payment.*", "acct.receipt.*", "acct.expense.*", "acct.payment.allocate",
 				"hr.**", "reports.**",
 			},
@@ -228,7 +231,7 @@ func DefaultRoles() []DefaultRole {
 				"core.fiscal_period.*", "core.currency.*",
 				"inventory.*.view", "inventory.cost.view",
 				"purchase.*.view", "purchase.bill.*", "purchase.return.*", "purchase.quick_purchase.*", "purchase.price.view",
-				"sales.**", "pos.*.view", "pos.report.x", "pos.report.z", "mfg.*.view", "mfg.costing.view",
+				"sales.**", "pos.*.view", "pos.report.x", "pos.report.z", "mfg.*.view", "mfg.costing.view", "projects.**", "reports.projects.view",
 				"acct.**", "payroll.run.post", "payroll.run.view", "payroll.run.pay", "payroll.payslip.view", "payroll.salary.view",
 				"reports.acct.view", "reports.credit.view", "reports.profit.view", "reports.purchase.view", "reports.sales.view",
 				"reports.export", "audit.log.view",

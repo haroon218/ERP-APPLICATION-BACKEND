@@ -21,10 +21,11 @@ func TestE2EIndustryTemplates(t *testing.T) {
 		"pos": "pos.sale.", "restaurant": "pos.table.", "wms": "wms.", "assembly": "mfg.assembly.",
 		"manufacturing": "mfg.work_order.", "credit": "sales.loan.", "hr": "hr.", "payroll": "payroll.",
 		"fixed_assets": "acct.fixed_asset.", "sales_advanced": "sales.order.", "purchase_advanced": "purchase.order.",
+		"projects": "projects.",
 	}
 	cases := []struct {
 		code     string
-		modules  string // the template's modules, besides quick_flows (and projects, which owns no screens yet)
+		modules  string // the template's modules, besides quick_flows
 		features string // the item features a new item starts with
 		roles    string // the job roles the template adds to the standard ones (S1, ADR-0044)
 	}{
@@ -38,8 +39,8 @@ func TestE2EIndustryTemplates(t *testing.T) {
 		{"manufacturing", "purchase_advanced sales_advanced wms assembly manufacturing hr payroll", "lot bins multi_unit", "production qc planner purchaser"},
 		{"process_manufacturing", "purchase_advanced sales_advanced wms assembly manufacturing", "lot expiry", "production qc planner"},
 		{"fmcg", "purchase_advanced sales_advanced credit wms", "multi_unit lot expiry", "sales_rep dispatcher purchaser"},
-		{"construction", "purchase_advanced hr payroll fixed_assets", "multi_unit", "site_engineer purchaser"},
-		{"services", "sales_advanced credit hr payroll", "", "sales_rep project_manager"},
+		{"construction", "purchase_advanced hr payroll fixed_assets projects", "multi_unit", "site_engineer purchaser project_manager"},
+		{"services", "sales_advanced credit hr payroll projects", "", "sales_rep project_manager"},
 	}
 	for _, c := range cases {
 		t.Run(c.code, func(t *testing.T) {

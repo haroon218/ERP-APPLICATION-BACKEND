@@ -10,6 +10,7 @@ import (
 	"github.com/erp/erp/internal/modules/mfg"
 	"github.com/erp/erp/internal/modules/notify"
 	"github.com/erp/erp/internal/modules/pos"
+	"github.com/erp/erp/internal/modules/projects"
 	"github.com/erp/erp/internal/modules/reports"
 	"github.com/erp/erp/internal/modules/sales"
 	"github.com/erp/erp/internal/modules/tax"
@@ -116,6 +117,15 @@ func moreRouteGroups() []group {
 		{tag: "hr", prefix: "/api/v1/hr", sec: secCompany, ops: []op{
 			{m: "GET", p: "/rosters", sum: "Roster entries by day and employee", perm: hr.PermRosterView + " or " + hr.PermRosterEdit,
 				q: append(qs("from:date", "to:date", "employee_id:uuid"), paging...), out: hr.RosterRow{}, wrap: wrapItems},
+		}},
+		{tag: "projects", tagDesc: "Projects with a budget and a bill of quantities, and what happens on them: materials issued to site, subcontractor bills with retention, timesheets, other costs, progress bills and retention releases (X11). Dates in bodies are RFC 3339.", prefix: "/api/v1/projects", sec: secCompany, ops: []op{
+			{m: "GET", p: "/", sum: "Projects with their totals", desc: "Newest first, at most 500.", perm: "projects.project.view", q: qs("status"), out: projects.Project{}, wrap: wrapItems},
+			{m: "POST", p: "/", sum: "Create a project", desc: "With its budget per cost type and its bill of quantities.", perm: "projects.project.create", in: projects.ProjectInput{}, out: projects.Project{}},
+			{m: "GET", p: "/{id}", sum: "A project with its bill of quantities and totals", perm: "projects.project.view", out: projects.Project{}},
+			{m: "PUT", p: "/{id}", sum: "Change a project", desc: "Details, budget and status (open or closed). With boq, the bill of quantities becomes the list given: a billed line cannot be removed or go below what is billed.", perm: "projects.project.edit", in: projects.ProjectInput{}, out: projects.Project{}},
+			{m: "POST", p: "/{id}/entries", sum: "Record something on a project", desc: "kind: material (stock leaves for the site at cost), subcontract (a subcontractor's bill; the project's retention percentage is held back), labor (a timesheet: worker, hours, rate), expense (paid from cash or bank), bill (a progress bill by BOQ quantity; the customer holds the retention), retention_release (retention now owed to the subcontractor), retention_bill (retention now due from the customer). Each posts one journal.", perm: "projects.entry.create", in: projects.EntryInput{}, out: projects.Entry{}},
+			{m: "GET", p: "/entries", sum: "Project entries, newest first", desc: "cursor is the id of the last entry of the previous page (next_cursor).", perm: "projects.entry.view", q: append(qs("project_id:uuid", "kind"), paging...), out: projects.Entry{}, wrap: wrapItems},
+			{m: "GET", p: "/entries/{id}", sum: "A project entry with its lines", perm: "projects.entry.view", out: projects.Entry{}},
 		}},
 		{tag: "reports", prefix: "/api/v1/reports", sec: secCompany, ops: []op{
 			{m: "GET", p: "/consolidated/financial", sum: "Financial statements side by side for several companies", perm: reports.PermConsolidated,

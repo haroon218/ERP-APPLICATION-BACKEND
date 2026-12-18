@@ -10,6 +10,7 @@ import (
 	"github.com/erp/erp/internal/modules/parties"
 	"github.com/erp/erp/internal/modules/payroll"
 	"github.com/erp/erp/internal/modules/pos"
+	"github.com/erp/erp/internal/modules/projects"
 	"github.com/erp/erp/internal/modules/purchase"
 	"github.com/erp/erp/internal/modules/reports"
 	"github.com/erp/erp/internal/modules/sales"
@@ -35,6 +36,7 @@ var businessModules = []httpx.Module{
 	pos.Mount,
 	mfg.Mount,
 	wms.Mount,
+	projects.Mount,
 	hr.Mount,
 	payroll.Mount,
 	templates.Mount,

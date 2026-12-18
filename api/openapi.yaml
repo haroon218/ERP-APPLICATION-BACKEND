@@ -46,6 +46,8 @@ tags:
     description: "Files attached to records. The view and upload permission depends on ?entity=."
   - name: "notifications"
     description: "The caller's notification inbox and the company's notification rules."
+  - name: "projects"
+    description: "Projects with a budget and a bill of quantities, and what happens on them: materials issued to site, subcontractor bills with retention, timesheets, other costs, progress bills and retention releases (X11). Dates in bodies are RFC 3339."
   - name: "tax"
     description: "Tax codes with dated rates, tax groups, settings, item/category/party assignments, calculation preview, the tax register and the return summary. Dates are YYYY-MM-DD."
   - name: "acct"
@@ -16268,6 +16270,211 @@ paths:
                       "$ref": "#/components/schemas/wms.Bin"
         default:
           "$ref": "#/components/responses/Problem"
+  "/api/v1/projects":
+    get:
+      tags:
+        - "projects"
+      summary: "Projects with their totals"
+      operationId: "getProjects"
+      description: "Newest first, at most 500.\n\nPermission: projects.project.view."
+      x-permission: "projects.project.view"
+      parameters:
+        - name: "status"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                required:
+                  - "items"
+                properties:
+                  items:
+                    type: "array"
+                    items:
+                      "$ref": "#/components/schemas/projects.Project"
+                  next_cursor:
+                    "$ref": "#/components/schemas/Cursor"
+        default:
+          "$ref": "#/components/responses/Problem"
+    post:
+      tags:
+        - "projects"
+      summary: "Create a project"
+      operationId: "postProjects"
+      description: "With its budget per cost type and its bill of quantities.\n\nPermission: projects.project.create."
+      x-permission: "projects.project.create"
+      parameters:
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/projects.ProjectInput"
+      responses:
+        "201":
+          description: "Created."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/projects.Project"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/projects/{id}":
+    get:
+      tags:
+        - "projects"
+      summary: "A project with its bill of quantities and totals"
+      operationId: "getProjectsById"
+      description: "Permission: projects.project.view."
+      x-permission: "projects.project.view"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/projects.Project"
+        default:
+          "$ref": "#/components/responses/Problem"
+    put:
+      tags:
+        - "projects"
+      summary: "Change a project"
+      operationId: "putProjectsById"
+      description: "Details, budget and status (open or closed). With boq, the bill of quantities becomes the list given: a billed line cannot be removed or go below what is billed.\n\nPermission: projects.project.edit."
+      x-permission: "projects.project.edit"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/projects.ProjectInput"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/projects.Project"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/projects/{id}/entries":
+    post:
+      tags:
+        - "projects"
+      summary: "Record something on a project"
+      operationId: "postProjectsByIdEntries"
+      description: "kind: material (stock leaves for the site at cost), subcontract (a subcontractor's bill; the project's retention percentage is held back), labor (a timesheet: worker, hours, rate), expense (paid from cash or bank), bill (a progress bill by BOQ quantity; the customer holds the retention), retention_release (retention now owed to the subcontractor), retention_bill (retention now due from the customer). Each posts one journal.\n\nPermission: projects.entry.create."
+      x-permission: "projects.entry.create"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/projects.EntryInput"
+      responses:
+        "201":
+          description: "Created."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/projects.Entry"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/projects/entries":
+    get:
+      tags:
+        - "projects"
+      summary: "Project entries, newest first"
+      operationId: "getProjectsEntries"
+      description: "cursor is the id of the last entry of the previous page (next_cursor).\n\nPermission: projects.entry.view."
+      x-permission: "projects.entry.view"
+      parameters:
+        - name: "project_id"
+          in: "query"
+          required: false
+          schema:
+            "$ref": "#/components/schemas/UUID"
+        - name: "kind"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - "$ref": "#/components/parameters/Limit"
+        - "$ref": "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                required:
+                  - "items"
+                properties:
+                  items:
+                    type: "array"
+                    items:
+                      "$ref": "#/components/schemas/projects.Entry"
+                  next_cursor:
+                    "$ref": "#/components/schemas/Cursor"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/projects/entries/{id}":
+    get:
+      tags:
+        - "projects"
+      summary: "A project entry with its lines"
+      operationId: "getProjectsEntriesById"
+      description: "Permission: projects.entry.view."
+      x-permission: "projects.entry.view"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/projects.Entry"
+        default:
+          "$ref": "#/components/responses/Problem"
   "/api/v1/reports/consolidated/financial":
     get:
       tags:
@@ -29862,6 +30069,235 @@ components:
           type:
             - "boolean"
             - "null"
+    projects.BoqLine:
+      type: "object"
+      properties:
+        id:
+          "$ref": "#/components/schemas/UUID"
+        line_no:
+          type: "integer"
+        description:
+          type: "string"
+        uom:
+          type: "string"
+        qty:
+          "$ref": "#/components/schemas/Decimal"
+        rate:
+          "$ref": "#/components/schemas/Decimal"
+        billed_qty:
+          "$ref": "#/components/schemas/Decimal"
+    projects.Budget:
+      type: "object"
+      properties:
+        material:
+          "$ref": "#/components/schemas/Decimal"
+        labor:
+          "$ref": "#/components/schemas/Decimal"
+        subcontract:
+          "$ref": "#/components/schemas/Decimal"
+        other:
+          "$ref": "#/components/schemas/Decimal"
+    projects.Entry:
+      type: "object"
+      properties:
+        id:
+          "$ref": "#/components/schemas/UUID"
+        project_id:
+          "$ref": "#/components/schemas/UUID"
+        project_code:
+          type: "string"
+        kind:
+          type: "string"
+        doc_no:
+          type: "string"
+        date:
+          type: "string"
+          format: "date-time"
+        party_id:
+          anyOf:
+            - "$ref": "#/components/schemas/UUID"
+            - type: "null"
+        party_name:
+          type: "string"
+        description:
+          type: "string"
+        amount:
+          "$ref": "#/components/schemas/Decimal"
+        retention:
+          "$ref": "#/components/schemas/Decimal"
+        hours:
+          "$ref": "#/components/schemas/Decimal"
+        journal_id:
+          anyOf:
+            - "$ref": "#/components/schemas/UUID"
+            - type: "null"
+        lines:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/projects.EntryLine"
+    projects.EntryInput:
+      type: "object"
+      properties:
+        kind:
+          type: "string"
+        date:
+          type: "string"
+          format: "date-time"
+        party_id:
+          "$ref": "#/components/schemas/UUID"
+        warehouse_id:
+          "$ref": "#/components/schemas/UUID"
+        description:
+          type: "string"
+        amount:
+          "$ref": "#/components/schemas/Decimal"
+        retention:
+          anyOf:
+            - "$ref": "#/components/schemas/Decimal"
+            - type: "null"
+        paid_from:
+          type: "string"
+        lines:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/projects.EntryLineInput"
+    projects.EntryLine:
+      type: "object"
+      properties:
+        item_id:
+          anyOf:
+            - "$ref": "#/components/schemas/UUID"
+            - type: "null"
+        boq_line_id:
+          anyOf:
+            - "$ref": "#/components/schemas/UUID"
+            - type: "null"
+        text:
+          type: "string"
+        qty:
+          "$ref": "#/components/schemas/Decimal"
+        rate:
+          "$ref": "#/components/schemas/Decimal"
+        amount:
+          "$ref": "#/components/schemas/Decimal"
+    projects.EntryLineInput:
+      type: "object"
+      properties:
+        item_id:
+          "$ref": "#/components/schemas/UUID"
+        lot_id:
+          "$ref": "#/components/schemas/UUID"
+        boq_line_id:
+          "$ref": "#/components/schemas/UUID"
+        worker:
+          type: "string"
+        qty:
+          "$ref": "#/components/schemas/Decimal"
+        rate:
+          "$ref": "#/components/schemas/Decimal"
+    projects.Project:
+      type: "object"
+      properties:
+        id:
+          "$ref": "#/components/schemas/UUID"
+        code:
+          type: "string"
+        name:
+          type: "string"
+        customer_id:
+          anyOf:
+            - "$ref": "#/components/schemas/UUID"
+            - type: "null"
+        customer_name:
+          type: "string"
+        warehouse_id:
+          anyOf:
+            - "$ref": "#/components/schemas/UUID"
+            - type: "null"
+        status:
+          type: "string"
+        start_date:
+          type:
+            - "string"
+            - "null"
+          format: "date-time"
+        end_date:
+          type:
+            - "string"
+            - "null"
+          format: "date-time"
+        contract_value:
+          "$ref": "#/components/schemas/Decimal"
+        retention_pct:
+          "$ref": "#/components/schemas/Decimal"
+        budget:
+          "$ref": "#/components/schemas/projects.Budget"
+        notes:
+          type: "string"
+        totals:
+          "$ref": "#/components/schemas/projects.Totals"
+        boq:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/projects.BoqLine"
+    projects.ProjectInput:
+      type: "object"
+      properties:
+        code:
+          type: "string"
+        name:
+          type: "string"
+        customer_id:
+          "$ref": "#/components/schemas/UUID"
+        warehouse_id:
+          "$ref": "#/components/schemas/UUID"
+        status:
+          type: "string"
+        start_date:
+          type:
+            - "string"
+            - "null"
+          format: "date-time"
+        end_date:
+          type:
+            - "string"
+            - "null"
+          format: "date-time"
+        contract_value:
+          "$ref": "#/components/schemas/Decimal"
+        retention_pct:
+          "$ref": "#/components/schemas/Decimal"
+        budget:
+          "$ref": "#/components/schemas/projects.Budget"
+        notes:
+          type: "string"
+        boq:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/projects.BoqLine"
+    projects.Totals:
+      type: "object"
+      properties:
+        billed:
+          "$ref": "#/components/schemas/Decimal"
+        material:
+          "$ref": "#/components/schemas/Decimal"
+        labor:
+          "$ref": "#/components/schemas/Decimal"
+        subcontract:
+          "$ref": "#/components/schemas/Decimal"
+        other:
+          "$ref": "#/components/schemas/Decimal"
+        cost:
+          "$ref": "#/components/schemas/Decimal"
+        profit:
+          "$ref": "#/components/schemas/Decimal"
+        hours:
+          "$ref": "#/components/schemas/Decimal"
+        retention_receivable:
+          "$ref": "#/components/schemas/Decimal"
+        retention_payable:
+          "$ref": "#/components/schemas/Decimal"
     purchase.ActionRequest:
       type: "object"
       properties:
