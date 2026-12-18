@@ -9,6 +9,23 @@ import (
 	"github.com/erp/erp/internal/shared/dec"
 )
 
+// UtilisationRow is one worker: the hours on timesheets and how many of them are billed on to a customer (X12, ADR-0057).
+type UtilisationRow struct {
+	Worker        string      `json:"worker"`
+	Hours         dec.Decimal `json:"hours"`
+	BillableHours dec.Decimal `json:"billable_hours"`
+	Pct           dec.Decimal `json:"utilisation_percent"`
+	Cost          dec.Decimal `json:"cost"`
+	BillableValue dec.Decimal `json:"billable_value"`
+}
+
+// utilisationSQL: $1 company, $2 from, $3 to.
+const utilisationSQL = `
+	SELECT l.worker, sum(l.qty), coalesce(sum(l.qty) FILTER (WHERE l.bill_rate > 0), 0), sum(l.amount), sum(l.qty * l.bill_rate)
+	FROM projects.entry_lines l JOIN projects.entries e ON e.id = l.entry_id
+	WHERE e.company_id = $1 AND e.kind = 'labor' AND e.doc_date BETWEEN $2 AND $3 AND l.worker IS NOT NULL
+	GROUP BY l.worker ORDER BY l.worker LIMIT 1000`
+
 // Project reports (X11, ADR-0056), read from the project entries: what each project has billed and
 // cost (profit), and each cost type against its budget.
 
@@ -30,6 +47,7 @@ type ProjectProfitRow struct {
 	Cost        dec.Decimal `json:"cost"`
 	Profit      dec.Decimal `json:"profit"`
 	MarginPct   dec.Decimal `json:"margin_percent"`
+	Unbilled    dec.Decimal `json:"unbilled"` // time and costs to bill on that no bill has taken yet
 	budget      [4]dec.Decimal
 }
 
@@ -47,9 +65,10 @@ type ProjectBudgetRow struct {
 // projectsSQL: $1 company.
 const projectsSQL = `
 	SELECT p.code, p.name, coalesce(c.name, ''), p.status, p.contract_value,
-	       coalesce(sum(e.amount) FILTER (WHERE e.kind = 'bill'), 0), coalesce(sum(e.amount) FILTER (WHERE e.kind = 'material'), 0),
+	       coalesce(sum(e.amount) FILTER (WHERE e.kind IN ('bill', 'time_bill')), 0), coalesce(sum(e.amount) FILTER (WHERE e.kind = 'material'), 0),
 	       coalesce(sum(e.amount) FILTER (WHERE e.kind = 'labor'), 0), coalesce(sum(e.amount) FILTER (WHERE e.kind = 'subcontract'), 0),
 	       coalesce(sum(e.amount) FILTER (WHERE e.kind = 'expense'), 0),
+	       coalesce(sum(e.billable_amount) FILTER (WHERE e.billed_by IS NULL), 0),
 	       p.budget_material, p.budget_labor, p.budget_subcontract, p.budget_other
 	FROM projects.projects p
 	LEFT JOIN core.parties c ON c.id = p.customer_id
@@ -70,7 +89,7 @@ func projectRows(ctx context.Context, s *Service) ([]ProjectProfitRow, error) {
 		}
 		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (ProjectProfitRow, error) {
 			var x ProjectProfitRow
-			err := r.Scan(&x.Code, &x.Name, &x.Customer, &x.Status, &x.Contract, &x.Billed, &x.Material, &x.Labor, &x.Subcontract, &x.Other,
+			err := r.Scan(&x.Code, &x.Name, &x.Customer, &x.Status, &x.Contract, &x.Billed, &x.Material, &x.Labor, &x.Subcontract, &x.Other, &x.Unbilled,
 				&x.budget[0], &x.budget[1], &x.budget[2], &x.budget[3])
 			x.Cost = x.Material.Add(x.Labor).Add(x.Subcontract).Add(x.Other)
 			x.Profit = x.Billed.Sub(x.Cost)
@@ -84,7 +103,7 @@ func projectRows(ctx context.Context, s *Service) ([]ProjectProfitRow, error) {
 
 func init() {
 	wrap(listReport{ID: "projects.profit", Title: "Project profit", Permission: PermProjects,
-		Header: []string{"Code", "Project", "Customer", "Status", "Contract", "Billed", "Materials", "Labour", "Subcontractors", "Other", "Cost", "Profit", "Margin %"}},
+		Header: []string{"Code", "Project", "Customer", "Status", "Contract", "Billed", "Materials", "Labour", "Subcontractors", "Other", "Cost", "Profit", "Margin %", "Not billed yet"}},
 		func(ctx context.Context, s *Service, p Params) ([]ProjectProfitRow, any, error) {
 			out, err := projectRows(ctx, s)
 			var billed, cost dec.Decimal
@@ -95,7 +114,7 @@ func init() {
 		},
 		func(x ProjectProfitRow) []string {
 			return []string{x.Code, x.Name, x.Customer, x.Status, ds(x.Contract), ds(x.Billed), ds(x.Material), ds(x.Labor), ds(x.Subcontract),
-				ds(x.Other), ds(x.Cost), ds(x.Profit), ds(x.MarginPct)}
+				ds(x.Other), ds(x.Cost), ds(x.Profit), ds(x.MarginPct), ds(x.Unbilled)}
 		})
 
 	wrap(listReport{ID: "projects.budget", Title: "Project budget against actual", Permission: PermProjects,
@@ -116,5 +135,45 @@ func init() {
 		},
 		func(x ProjectBudgetRow) []string {
 			return []string{x.Code, x.Name, x.CostType, ds(x.Budget), ds(x.Actual), ds(x.Left), ds(x.UsedPct)}
+		})
+}
+
+func init() {
+	wrap(listReport{ID: "projects.utilisation", Title: "Utilisation", Permission: PermProjects,
+		Header: []string{"Worker", "Hours", "Billable hours", "Utilisation %", "Cost", "Billable value"}},
+		func(ctx context.Context, s *Service, p Params) ([]UtilisationRow, any, error) {
+			rg, err := p.rangeOf()
+			if err != nil {
+				return nil, nil, err
+			}
+			co, err := company(ctx, uuid.Nil)
+			if err != nil {
+				return nil, nil, err
+			}
+			if rg, err = defaultRange(rg); err != nil {
+				return nil, nil, err
+			}
+			out := []UtilisationRow{}
+			var t UtilisationRow
+			err = s.read(ctx, interactiveTimeout, func(ctx context.Context, tx pgx.Tx) error {
+				rows, err := tx.Query(ctx, utilisationSQL, co, rg.From, rg.To)
+				if err != nil {
+					return err
+				}
+				out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (UtilisationRow, error) {
+					var x UtilisationRow
+					err := r.Scan(&x.Worker, &x.Hours, &x.BillableHours, &x.Cost, &x.BillableValue)
+					x.Pct, x.Cost, x.BillableValue = sharePct(x.BillableHours, x.Hours), dec.Money(x.Cost), dec.Money(x.BillableValue)
+					t.Hours, t.BillableHours = t.Hours.Add(x.Hours), t.BillableHours.Add(x.BillableHours)
+					t.Cost, t.BillableValue = t.Cost.Add(x.Cost), t.BillableValue.Add(x.BillableValue)
+					return x, err
+				})
+				return err
+			})
+			return out, map[string]any{"hours": t.Hours, "billable_hours": t.BillableHours, "utilisation_percent": sharePct(t.BillableHours, t.Hours),
+				"cost": t.Cost, "billable_value": t.BillableValue}, err
+		},
+		func(x UtilisationRow) []string {
+			return []string{x.Worker, ds(x.Hours), ds(x.BillableHours), ds(x.Pct), ds(x.Cost), ds(x.BillableValue)}
 		})
 }

@@ -25,6 +25,7 @@ const (
 	ReorderSuggestions  = "inventory.reorder_suggestions"
 	StockSnapshot       = "inventory.daily_stock_snapshot"
 	LateFees            = "sales.late_fees"
+	RecurringInvoices   = "sales.recurring_invoices"
 	ScheduledReports    = "reports.scheduled_runs"
 	ExpireLots          = "inventory.expire_lots"
 	FuturePartitions    = "platform.future_partitions"
@@ -87,6 +88,13 @@ func Standard(pool *pgxpool.Pool) []jobs.Job {
 			Tx: func(ctx context.Context, _ pgx.Tx, r jobs.Run) (int64, error) {
 				fees, err := sal.ChargeLateFees(ctx, r.CompanyID, r.Date()) // joins the job's transaction
 				return int64(len(fees)), err
+			},
+		},
+		{
+			Name: RecurringInvoices, Scope: jobs.PerCompany, DailyAt: "01:30",
+			Tx: func(ctx context.Context, _ pgx.Tx, r jobs.Run) (int64, error) {
+				made, err := sal.RunRecurring(ctx, r.CompanyID, r.Date()) // joins the job's transaction
+				return int64(len(made)), err
 			},
 		},
 		{

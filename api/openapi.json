@@ -11233,6 +11233,206 @@
         }
       }
     },
+    "/api/v1/sales/recurring-invoices": {
+      "get": {
+        "tags": [
+          "sales"
+        ],
+        "summary": "Recurring invoices",
+        "operationId": "getSalesRecurringInvoices",
+        "description": "Active first, then by the next date; at most 500.\n\nPermission: sales.invoice.view.",
+        "x-permission": "sales.invoice.view",
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/sales.Recurring"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "sales"
+        ],
+        "summary": "Set an invoice to repeat",
+        "operationId": "postSalesRecurringInvoices",
+        "description": "frequency: weekly, monthly, quarterly or yearly. The first invoice is made on start_date (today when empty). A line without unit_price takes the price list on the day.\n\nPermission: sales.invoice.create.",
+        "x-permission": "sales.invoice.create",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/sales.RecurringInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/sales.Recurring"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/sales/recurring-invoices/{id}/active": {
+      "put": {
+        "tags": [
+          "sales"
+        ],
+        "summary": "Pause or resume a recurring invoice",
+        "operationId": "putSalesRecurringInvoicesByIdActive",
+        "description": "Permission: sales.invoice.create.",
+        "x-permission": "sales.invoice.create",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "active": {
+                    "type": "boolean"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/sales.Recurring"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/sales/recurring-invoices/run": {
+      "post": {
+        "tags": [
+          "sales"
+        ],
+        "summary": "Make every recurring invoice due as of a date",
+        "operationId": "postSalesRecurringInvoicesRun",
+        "description": "Also run daily by the worker. An invoice that cannot be made comes back with its error and is kept on the recurring invoice (last_error).\n\nPermission: sales.invoice.create.",
+        "x-permission": "sales.invoice.create",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "date": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/sales.RecurringRun"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/api/v1/sales/loans": {
       "post": {
         "tags": [
@@ -26369,7 +26569,7 @@
         ],
         "summary": "Record something on a project",
         "operationId": "postProjectsByIdEntries",
-        "description": "kind: material (stock leaves for the site at cost), subcontract (a subcontractor's bill; the project's retention percentage is held back), labor (a timesheet: worker, hours, rate), expense (paid from cash or bank), bill (a progress bill by BOQ quantity; the customer holds the retention), retention_release (retention now owed to the subcontractor), retention_bill (retention now due from the customer). Each posts one journal.\n\nPermission: projects.entry.create.",
+        "description": "kind: material (stock leaves for the site at cost), subcontract (a subcontractor's bill; the project's retention percentage is held back), labor (a timesheet: worker, hours, rate), expense (paid from cash or bank), bill (a progress bill by BOQ quantity; the customer holds the retention), retention_release (retention now owed to the subcontractor), retention_bill (retention now due from the customer), time_bill (everything billable not billed yet: timesheet hours at their bill rate and costs marked billable; customer advances are applied). Each posts one journal.\n\nPermission: projects.entry.create.",
         "x-permission": "projects.entry.create",
         "parameters": [
           {
@@ -48307,6 +48507,12 @@
           "hours": {
             "$ref": "#/components/schemas/Decimal"
           },
+          "billable_amount": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "billed": {
+            "type": "boolean"
+          },
           "journal_id": {
             "anyOf": [
               {
@@ -48360,6 +48566,12 @@
           "paid_from": {
             "type": "string"
           },
+          "billable": {
+            "type": "boolean"
+          },
+          "bill_amount": {
+            "$ref": "#/components/schemas/Decimal"
+          },
           "lines": {
             "type": "array",
             "items": {
@@ -48400,6 +48612,9 @@
           "rate": {
             "$ref": "#/components/schemas/Decimal"
           },
+          "bill_rate": {
+            "$ref": "#/components/schemas/Decimal"
+          },
           "amount": {
             "$ref": "#/components/schemas/Decimal"
           }
@@ -48424,6 +48639,9 @@
             "$ref": "#/components/schemas/Decimal"
           },
           "rate": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "bill_rate": {
             "$ref": "#/components/schemas/Decimal"
           }
         }
@@ -48494,6 +48712,9 @@
           },
           "totals": {
             "$ref": "#/components/schemas/projects.Totals"
+          },
+          "customer_advance": {
+            "$ref": "#/components/schemas/Decimal"
           },
           "boq": {
             "type": "array",
@@ -48580,6 +48801,9 @@
             "$ref": "#/components/schemas/Decimal"
           },
           "hours": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "unbilled": {
             "$ref": "#/components/schemas/Decimal"
           },
           "retention_receivable": {
@@ -54681,6 +54905,146 @@
             "items": {
               "$ref": "#/components/schemas/acct.Allocation"
             }
+          }
+        }
+      },
+      "sales.Recurring": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "name": {
+            "type": "string"
+          },
+          "customer_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "customer_name": {
+            "type": "string"
+          },
+          "warehouse_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "frequency": {
+            "type": "string"
+          },
+          "next_date": {
+            "type": "string"
+          },
+          "end_date": {
+            "type": "string"
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/sales.RecurringLine"
+            }
+          },
+          "invoices": {
+            "type": "integer"
+          },
+          "last_invoice_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last_error": {
+            "type": "string"
+          }
+        }
+      },
+      "sales.RecurringInput": {
+        "type": "object",
+        "properties": {
+          "company_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "name": {
+            "type": "string"
+          },
+          "customer_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "warehouse_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "frequency": {
+            "type": "string"
+          },
+          "start_date": {
+            "type": "string"
+          },
+          "end_date": {
+            "type": "string"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/sales.RecurringLine"
+            }
+          }
+        }
+      },
+      "sales.RecurringLine": {
+        "type": "object",
+        "properties": {
+          "item_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "qty": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "unit_price": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Decimal"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "sales.RecurringRun": {
+        "type": "object",
+        "properties": {
+          "recurring_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "name": {
+            "type": "string"
+          },
+          "invoice_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "doc_no": {
+            "type": "string"
+          },
+          "doc_date": {
+            "type": "string"
+          },
+          "total": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "error": {
+            "type": "string"
           }
         }
       },

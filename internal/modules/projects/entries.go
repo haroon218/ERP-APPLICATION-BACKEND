@@ -26,12 +26,15 @@ const (
 	KindBill             = "bill"              // a progress bill by BOQ quantity: Dr Receivable + Dr Retention Receivable / Cr Project Revenue
 	KindRetentionRelease = "retention_release" // retention now due to a subcontractor: Dr Retention Payable / Cr Payable
 	KindRetentionBill    = "retention_bill"    // retention now due from the customer: Dr Receivable / Cr Retention Receivable
+	// KindTimeBill bills the customer everything billable on the project that is not billed yet
+	// (timesheet hours at their bill rate, costs billed on): Dr Receivable / Cr Project Revenue.
+	KindTimeBill = "time_bill"
 )
 
 // prefixes of the document numbers, and the journal source type, per kind.
 var prefixes = map[string]string{
 	KindMaterial: "PMI", KindSubcontract: "PSB", KindLabor: "PTS", KindExpense: "PEX",
-	KindBill: "PPB", KindRetentionRelease: "PRR", KindRetentionBill: "PRB",
+	KindBill: "PPB", KindRetentionRelease: "PRR", KindRetentionBill: "PRB", KindTimeBill: "PTB",
 }
 
 // EntryLineInput is one line: an item and quantity (material), a BOQ line and the quantity done
@@ -43,21 +46,26 @@ type EntryLineInput struct {
 	Worker    string      `json:"worker"`
 	Qty       dec.Decimal `json:"qty"`
 	Rate      dec.Decimal `json:"rate"`
+	// BillRate (labor) is what the customer pays for an hour; zero = not billable.
+	BillRate dec.Decimal `json:"bill_rate"`
 }
 
 // EntryInput records something that happened on a project.
 type EntryInput struct {
-	CompanyID   uuid.UUID        `json:"-"`
-	ProjectID   uuid.UUID        `json:"-"`
-	Kind        string           `json:"kind"`
-	Date        time.Time        `json:"date"`
-	PartyID     uuid.UUID        `json:"party_id"`     // subcontractor (subcontract, retention_release)
-	WarehouseID uuid.UUID        `json:"warehouse_id"` // material: default the project's warehouse
-	Description string           `json:"description"`
-	Amount      dec.Decimal      `json:"amount"`    // subcontract, expense, retention_release, retention_bill
-	Retention   *dec.Decimal     `json:"retention"` // subcontract, bill: default the project's percentage
-	PaidFrom    string           `json:"paid_from"` // expense: cash (default) or bank
-	Lines       []EntryLineInput `json:"lines"`
+	CompanyID   uuid.UUID    `json:"-"`
+	ProjectID   uuid.UUID    `json:"-"`
+	Kind        string       `json:"kind"`
+	Date        time.Time    `json:"date"`
+	PartyID     uuid.UUID    `json:"party_id"`     // subcontractor (subcontract, retention_release)
+	WarehouseID uuid.UUID    `json:"warehouse_id"` // material: default the project's warehouse
+	Description string       `json:"description"`
+	Amount      dec.Decimal  `json:"amount"`    // subcontract, expense, retention_release, retention_bill
+	Retention   *dec.Decimal `json:"retention"` // subcontract, bill: default the project's percentage
+	PaidFrom    string       `json:"paid_from"` // expense: cash (default) or bank
+	// Billable (expense) bills the cost on to the customer, at BillAmount when given.
+	Billable   bool             `json:"billable"`
+	BillAmount dec.Decimal      `json:"bill_amount"`
+	Lines      []EntryLineInput `json:"lines"`
 }
 
 // EntryLine is a stored line.
@@ -67,6 +75,7 @@ type EntryLine struct {
 	Text      string      `json:"text"` // item, BOQ description or worker
 	Qty       dec.Decimal `json:"qty"`
 	Rate      dec.Decimal `json:"rate"`
+	BillRate  dec.Decimal `json:"bill_rate"`
 	Amount    dec.Decimal `json:"amount"`
 }
 
@@ -84,14 +93,18 @@ type Entry struct {
 	Amount      dec.Decimal `json:"amount"`
 	Retention   dec.Decimal `json:"retention"`
 	Hours       dec.Decimal `json:"hours"`
-	JournalID   *uuid.UUID  `json:"journal_id"`
-	Lines       []EntryLine `json:"lines,omitempty"`
+	// BillableAmount is what the customer will be billed for this entry; Billed says a bill took it.
+	BillableAmount dec.Decimal `json:"billable_amount"`
+	Billed         bool        `json:"billed"`
+	JournalID      *uuid.UUID  `json:"journal_id"`
+	Lines          []EntryLine `json:"lines,omitempty"`
 }
 
 type storedLine struct {
 	item, lot, boq uuid.UUID
 	worker         string
 	qty, rate, amt dec.Decimal
+	billRate       dec.Decimal
 }
 
 // AddEntry posts an entry on an open project: stock, journal, party ledger and the entry itself
@@ -146,7 +159,7 @@ func addEntryTx(ctx context.Context, tx pgx.Tx, in EntryInput) (uuid.UUID, error
 		lines             []storedLine
 		jl                []acct.Line
 		amount, retention = dec.Money(in.Amount), dec.Zero
-		hours             = dec.Zero
+		hours, billable   = dec.Zero, dec.Zero
 		party             = in.PartyID
 		side              string      // party ledger side, when the entry changes what a party owes or is owed
 		owed              dec.Decimal // by how much
@@ -165,12 +178,12 @@ func addEntryTx(ctx context.Context, tx pgx.Tx, in EntryInput) (uuid.UUID, error
 		return err
 	}
 	// held is the retention still held on this project for the party (subcontractor) or by the customer.
-	held := func(billKind, releaseKind string) (dec.Decimal, error) {
+	held := func(releaseKind string, billKinds ...string) (dec.Decimal, error) {
 		var h dec.Decimal
 		err := tx.QueryRow(ctx, `
-			SELECT coalesce(sum(retention) FILTER (WHERE kind = $2), 0) - coalesce(sum(amount) FILTER (WHERE kind = $3), 0)
+			SELECT coalesce(sum(retention) FILTER (WHERE kind = ANY($2)), 0) - coalesce(sum(amount) FILTER (WHERE kind = $3), 0)
 			FROM projects.entries WHERE project_id = $1 AND ($4::uuid IS NULL OR party_id = $4)`,
-			in.ProjectID, billKind, releaseKind, nullUUID(party)).Scan(&h)
+			in.ProjectID, billKinds, releaseKind, nullUUID(party)).Scan(&h)
 		return h, err
 	}
 	withheld := func() error {
@@ -255,7 +268,7 @@ func addEntryTx(ctx context.Context, tx pgx.Tx, in EntryInput) (uuid.UUID, error
 		if err := needAmount(); err != nil {
 			return uuid.Nil, err
 		}
-		h, err := held(KindSubcontract, KindRetentionRelease)
+		h, err := held(KindRetentionRelease, KindSubcontract)
 		if err != nil {
 			return uuid.Nil, err
 		}
@@ -271,12 +284,13 @@ func addEntryTx(ctx context.Context, tx pgx.Tx, in EntryInput) (uuid.UUID, error
 		}
 		amount = dec.Zero
 		for _, l := range in.Lines {
-			if l.Worker == "" || !l.Qty.IsPositive() || l.Rate.IsNegative() {
+			if l.Worker == "" || !l.Qty.IsPositive() || l.Rate.IsNegative() || l.BillRate.IsNegative() {
 				return uuid.Nil, apperr.Validation("bad_timesheet_line", "every line needs who worked, the hours and the rate per hour")
 			}
 			a := dec.Money(l.Qty.Mul(l.Rate))
-			lines = append(lines, storedLine{worker: l.Worker, qty: l.Qty, rate: l.Rate, amt: a})
+			lines = append(lines, storedLine{worker: l.Worker, qty: l.Qty, rate: l.Rate, amt: a, billRate: dec.Money(l.BillRate)})
 			amount, hours = amount.Add(a), hours.Add(l.Qty)
+			billable = billable.Add(dec.Money(l.Qty.Mul(l.BillRate)))
 		}
 		party = uuid.Nil
 		jl = []acct.Line{acct.Dr(acct.RoleProjectLabor, amount), acct.Cr(acct.RoleLaborApplied, amount)}
@@ -303,7 +317,33 @@ func addEntryTx(ctx context.Context, tx pgx.Tx, in EntryInput) (uuid.UUID, error
 				return uuid.Nil, err
 			}
 		}
+		if in.Billable {
+			if billable = dec.Money(in.BillAmount); !billable.IsPositive() {
+				billable = amount
+			}
+		}
 		jl = []acct.Line{acct.Dr(acct.RoleProjectOther, amount), acct.Cr(role, amount)}
+
+	case KindTimeBill:
+		if customer == nil {
+			return uuid.Nil, apperr.Validation("customer_required", "the project has no customer to bill")
+		}
+		party = *customer
+		// The project row is locked, so nothing billable can be added or billed twice meanwhile.
+		if err := tx.QueryRow(ctx, `
+			SELECT coalesce(sum(billable_amount), 0) FROM projects.entries
+			WHERE project_id = $1 AND billable_amount > 0 AND billed_by IS NULL AND doc_date <= $2`, in.ProjectID, in.Date).Scan(&amount); err != nil {
+			return uuid.Nil, err
+		}
+		if !amount.IsPositive() {
+			return uuid.Nil, apperr.Conflict("nothing_to_bill", "there is no time or cost to bill on this project up to that date")
+		}
+		if err := withheld(); err != nil {
+			return uuid.Nil, err
+		}
+		side, owed = acct.SideAR, amount.Sub(retention)
+		jl = []acct.Line{acct.Dr(acct.RoleAR, owed).WithParty(party), acct.Dr(acct.RoleRetentionReceivable, retention).WithParty(party),
+			acct.Cr(acct.RoleProjectRevenue, amount)}
 
 	case KindBill:
 		if customer == nil {
@@ -352,7 +392,7 @@ func addEntryTx(ctx context.Context, tx pgx.Tx, in EntryInput) (uuid.UUID, error
 			return uuid.Nil, err
 		}
 		party = uuid.Nil
-		h, err := held(KindBill, KindRetentionBill)
+		h, err := held(KindRetentionBill, KindBill, KindTimeBill)
 		if err != nil {
 			return uuid.Nil, err
 		}
@@ -373,8 +413,9 @@ func addEntryTx(ctx context.Context, tx pgx.Tx, in EntryInput) (uuid.UUID, error
 		return uuid.Nil, err
 	}
 	if side != "" && owed.IsPositive() {
-		if _, err := acct.AddOpenItem(ctx, tx, acct.OpenItem{CompanyID: in.CompanyID, PartyID: party, Side: side, SourceType: src, SourceID: eid,
-			DocNo: docNo, Date: in.Date, DueDate: in.Date, Amount: owed}); err != nil {
+		openID, err := acct.AddOpenItem(ctx, tx, acct.OpenItem{CompanyID: in.CompanyID, PartyID: party, Side: side, SourceType: src, SourceID: eid,
+			DocNo: docNo, Date: in.Date, DueDate: in.Date, Amount: owed})
+		if err != nil {
 			return uuid.Nil, err
 		}
 		pe := acct.PartyEntry{CompanyID: in.CompanyID, PartyID: party, Side: side, Date: in.Date, DueDate: &in.Date, SourceType: src, SourceID: eid,
@@ -387,20 +428,33 @@ func addEntryTx(ctx context.Context, tx pgx.Tx, in EntryInput) (uuid.UUID, error
 		if err := acct.AddPartyEntry(ctx, tx, pe); err != nil {
 			return uuid.Nil, err
 		}
+		// Money the customer paid ahead (a retainer, a mobilisation advance) pays the bill first.
+		if side == acct.SideAR {
+			if _, err := acct.ApplyAdvances(ctx, tx, in.CompanyID, party, side, openID, owed, in.Date, src, eid); err != nil {
+				return uuid.Nil, err
+			}
+		}
 	}
 
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO projects.entries (id, tenant_id, company_id, project_id, kind, doc_no, doc_date, party_id, description, amount, retention, hours, journal_id, created_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+		INSERT INTO projects.entries (id, tenant_id, company_id, project_id, kind, doc_no, doc_date, party_id, description, amount, retention, hours, journal_id, created_by, billable_amount)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
 		eid, id.TenantID, in.CompanyID, in.ProjectID, in.Kind, docNo, in.Date, nullUUID(party), nullStr(in.Description), amount, retention, hours,
-		nullUUID(journalID), nullUUID(id.UserID)); err != nil {
+		nullUUID(journalID), nullUUID(id.UserID), billable); err != nil {
 		return uuid.Nil, err
+	}
+	if in.Kind == KindTimeBill {
+		if _, err := tx.Exec(ctx, `
+			UPDATE projects.entries SET billed_by = $2
+			WHERE project_id = $1 AND billable_amount > 0 AND billed_by IS NULL AND doc_date <= $3 AND id <> $2`, in.ProjectID, eid, in.Date); err != nil {
+			return uuid.Nil, err
+		}
 	}
 	for i, l := range lines {
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO projects.entry_lines (id, tenant_id, entry_id, line_no, item_id, lot_id, boq_line_id, worker, qty, rate, amount)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-			ids.New(), id.TenantID, eid, i+1, nullUUID(l.item), nullUUID(l.lot), nullUUID(l.boq), nullStr(l.worker), dec.Qty(l.qty), dec.Cost(l.rate), l.amt); err != nil {
+			INSERT INTO projects.entry_lines (id, tenant_id, entry_id, line_no, item_id, lot_id, boq_line_id, worker, qty, rate, amount, bill_rate)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+			ids.New(), id.TenantID, eid, i+1, nullUUID(l.item), nullUUID(l.lot), nullUUID(l.boq), nullStr(l.worker), dec.Qty(l.qty), dec.Cost(l.rate), l.amt, l.billRate); err != nil {
 			return uuid.Nil, err
 		}
 	}
@@ -410,7 +464,7 @@ func addEntryTx(ctx context.Context, tx pgx.Tx, in EntryInput) (uuid.UUID, error
 
 const entrySQL = `
 	SELECT e.id, e.project_id, p.code, e.kind, e.doc_no, e.doc_date, e.party_id, coalesce(c.name, ''), coalesce(e.description, ''),
-	       e.amount, e.retention, e.hours, e.journal_id
+	       e.amount, e.retention, e.hours, e.journal_id, e.billable_amount, e.billed_by IS NOT NULL
 	FROM projects.entries e
 	JOIN projects.projects p ON p.id = e.project_id
 	LEFT JOIN core.parties c ON c.id = e.party_id`
@@ -418,7 +472,7 @@ const entrySQL = `
 func scanEntry(r pgx.Row) (Entry, error) {
 	var e Entry
 	err := r.Scan(&e.ID, &e.ProjectID, &e.ProjectCode, &e.Kind, &e.DocNo, &e.Date, &e.PartyID, &e.PartyName, &e.Description,
-		&e.Amount, &e.Retention, &e.Hours, &e.JournalID)
+		&e.Amount, &e.Retention, &e.Hours, &e.JournalID, &e.BillableAmount, &e.Billed)
 	return e, err
 }
 
@@ -431,7 +485,7 @@ func getEntryTx(ctx context.Context, tx pgx.Tx, companyID, entryID uuid.UUID) (E
 		return e, err
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT l.item_id, l.boq_line_id, coalesce(i.name, b.description, l.worker, ''), l.qty, l.rate, l.amount
+		SELECT l.item_id, l.boq_line_id, coalesce(i.name, b.description, l.worker, ''), l.qty, l.rate, l.amount, l.bill_rate
 		FROM projects.entry_lines l
 		LEFT JOIN inventory.items i ON i.id = l.item_id
 		LEFT JOIN projects.boq_lines b ON b.id = l.boq_line_id
@@ -441,7 +495,7 @@ func getEntryTx(ctx context.Context, tx pgx.Tx, companyID, entryID uuid.UUID) (E
 	}
 	e.Lines, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (EntryLine, error) {
 		var l EntryLine
-		err := r.Scan(&l.ItemID, &l.BoqLineID, &l.Text, &l.Qty, &l.Rate, &l.Amount)
+		err := r.Scan(&l.ItemID, &l.BoqLineID, &l.Text, &l.Qty, &l.Rate, &l.Amount, &l.BillRate)
 		return l, err
 	})
 	return e, err

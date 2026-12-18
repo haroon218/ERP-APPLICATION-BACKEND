@@ -382,6 +382,7 @@ func init() {
 	describe("mfg.batch_yield", nil, with(dates, "item_id")...)
 	describe("projects.profit", nil)
 	describe("projects.budget", nil)
+	describe("projects.utilisation", nil, dates...)
 
 	// HR and payroll (§3.9)
 	hr := with(dates, "employee_id", "department_id", "run_id@payroll_run")

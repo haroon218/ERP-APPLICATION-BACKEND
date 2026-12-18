@@ -340,6 +340,33 @@ func (s *Service) Routes() chi.Router {
 		}
 		return s.ChargeLateFee(r.Context(), id, d)
 	}))
+	// Recurring invoices ride on the invoice permissions: who may make an invoice may set one to repeat.
+	r.With(auth.Require("sales.invoice.view")).Get("/recurring-invoices", get(func(r *http.Request) (any, error) {
+		rows, err := s.ListRecurring(r.Context(), companyOf(r))
+		return httpx.Page[Recurring]{Items: rows}, err
+	}))
+	r.With(auth.Require("sales.invoice.create")).Post("/recurring-invoices", post(http.StatusCreated, func(r *http.Request, in RecurringInput) (any, error) {
+		return s.CreateRecurring(r.Context(), in)
+	}))
+	r.With(auth.Require("sales.invoice.create")).Put("/recurring-invoices/{id}/active", post(http.StatusOK, func(r *http.Request, in struct {
+		Active bool `json:"active"`
+	}) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.SetRecurringActive(r.Context(), id, in.Active)
+	}))
+	r.With(auth.Require("sales.invoice.create")).Post("/recurring-invoices/run", post(http.StatusOK, func(r *http.Request, in struct {
+		Date string `json:"date"`
+	}) (any, error) {
+		d, err := parseDate(in.Date)
+		if err != nil {
+			return nil, err
+		}
+		rows, err := s.RunRecurring(r.Context(), companyOf(r), d)
+		return httpx.Page[RecurringRun]{Items: rows}, err
+	}))
 	r.With(auth.Require("sales.installment_plan.post")).Post("/late-fees/run", post(http.StatusOK, func(r *http.Request, in struct {
 		AsOf string `json:"as_of"`
 	}) (any, error) {

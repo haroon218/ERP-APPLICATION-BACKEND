@@ -72,6 +72,7 @@ type Totals struct {
 	Cost                dec.Decimal `json:"cost"`
 	Profit              dec.Decimal `json:"profit"`
 	Hours               dec.Decimal `json:"hours"`
+	Unbilled            dec.Decimal `json:"unbilled"`             // billable time and costs no bill has taken yet
 	RetentionReceivable dec.Decimal `json:"retention_receivable"` // held by the customer
 	RetentionPayable    dec.Decimal `json:"retention_payable"`    // held from subcontractors
 }
@@ -92,24 +93,29 @@ type Project struct {
 	Budget        Budget      `json:"budget"`
 	Notes         string      `json:"notes"`
 	Totals        Totals      `json:"totals"`
-	Boq           []BoqLine   `json:"boq,omitempty"`
+	// CustomerAdvance is money the customer has paid ahead (a retainer) that the next bill will use.
+	CustomerAdvance dec.Decimal `json:"customer_advance"`
+	Boq             []BoqLine   `json:"boq,omitempty"`
 }
 
 const projectSQL = `
 	SELECT p.id, p.code, p.name, p.customer_id, coalesce(c.name, ''), p.warehouse_id, p.status, p.start_date, p.end_date,
 	       p.contract_value, p.retention_pct, p.budget_material, p.budget_labor, p.budget_subcontract, p.budget_other, coalesce(p.notes, ''),
 	       coalesce(t.billed, 0), coalesce(t.material, 0), coalesce(t.labor, 0), coalesce(t.subcontract, 0), coalesce(t.other, 0),
-	       coalesce(t.hours, 0), coalesce(t.ret_in, 0), coalesce(t.ret_out, 0)
+	       coalesce(t.hours, 0), coalesce(t.ret_in, 0), coalesce(t.ret_out, 0), coalesce(t.unbilled, 0),
+	       coalesce((SELECT -sum(o.open_amount) FROM acct.open_items o
+	                 WHERE o.company_id = p.company_id AND o.party_id = p.customer_id AND o.side = 'ar' AND o.open_amount < 0), 0)
 	FROM projects.projects p
 	LEFT JOIN core.parties c ON c.id = p.customer_id
 	LEFT JOIN LATERAL (
-	  SELECT sum(amount) FILTER (WHERE kind = 'bill') AS billed,
+	  SELECT sum(amount) FILTER (WHERE kind IN ('bill', 'time_bill')) AS billed,
+	         sum(billable_amount) FILTER (WHERE billed_by IS NULL) AS unbilled,
 	         sum(amount) FILTER (WHERE kind = 'material') AS material,
 	         sum(amount) FILTER (WHERE kind = 'labor') AS labor,
 	         sum(amount) FILTER (WHERE kind = 'subcontract') AS subcontract,
 	         sum(amount) FILTER (WHERE kind = 'expense') AS other,
 	         sum(hours) AS hours,
-	         sum(retention) FILTER (WHERE kind = 'bill') - coalesce(sum(amount) FILTER (WHERE kind = 'retention_bill'), 0) AS ret_in,
+	         sum(retention) FILTER (WHERE kind IN ('bill', 'time_bill')) - coalesce(sum(amount) FILTER (WHERE kind = 'retention_bill'), 0) AS ret_in,
 	         sum(retention) FILTER (WHERE kind = 'subcontract') - coalesce(sum(amount) FILTER (WHERE kind = 'retention_release'), 0) AS ret_out
 	  FROM projects.entries e WHERE e.project_id = p.id) t ON true`
 
@@ -118,7 +124,7 @@ func scanProject(r pgx.Row) (Project, error) {
 	t := &p.Totals
 	err := r.Scan(&p.ID, &p.Code, &p.Name, &p.CustomerID, &p.CustomerName, &p.WarehouseID, &p.Status, &p.StartDate, &p.EndDate,
 		&p.ContractValue, &p.RetentionPct, &p.Budget.Material, &p.Budget.Labor, &p.Budget.Subcontract, &p.Budget.Other, &p.Notes,
-		&t.Billed, &t.Material, &t.Labor, &t.Subcontract, &t.Other, &t.Hours, &t.RetentionReceivable, &t.RetentionPayable)
+		&t.Billed, &t.Material, &t.Labor, &t.Subcontract, &t.Other, &t.Hours, &t.RetentionReceivable, &t.RetentionPayable, &t.Unbilled, &p.CustomerAdvance)
 	t.Cost = t.Material.Add(t.Labor).Add(t.Subcontract).Add(t.Other)
 	t.Profit = t.Billed.Sub(t.Cost)
 	return p, err

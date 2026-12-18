@@ -612,6 +612,14 @@ func routeGroups() []group {
 			{m: "POST", p: "/late-fees/run", sum: "Charge every late fee due as of a date", perm: "sales.installment_plan.post", in: struct {
 				AsOf string `json:"as_of"`
 			}{}, out: sales.LateFeeResult{}, wrap: wrapItems, st: 200},
+			{m: "GET", p: "/recurring-invoices", sum: "Recurring invoices", desc: "Active first, then by the next date; at most 500.", perm: "sales.invoice.view", out: sales.Recurring{}, wrap: wrapItems},
+			{m: "POST", p: "/recurring-invoices", sum: "Set an invoice to repeat", desc: "frequency: weekly, monthly, quarterly or yearly. The first invoice is made on start_date (today when empty). A line without unit_price takes the price list on the day.", perm: "sales.invoice.create", in: sales.RecurringInput{}, out: sales.Recurring{}},
+			{m: "PUT", p: "/recurring-invoices/{id}/active", sum: "Pause or resume a recurring invoice", perm: "sales.invoice.create", in: struct {
+				Active bool `json:"active"`
+			}{}, out: sales.Recurring{}, st: 200},
+			{m: "POST", p: "/recurring-invoices/run", sum: "Make every recurring invoice due as of a date", desc: "Also run daily by the worker. An invoice that cannot be made comes back with its error and is kept on the recurring invoice (last_error).", perm: "sales.invoice.create", in: struct {
+				Date string `json:"date"`
+			}{}, out: sales.RecurringRun{}, wrap: wrapItems, st: 200},
 			{m: "POST", p: "/loans", sum: "Lend cash to a customer", perm: "sales.loan.post", in: sales.LoanInput{}, out: sales.LoanResult{}},
 			{m: "GET", p: "/loans/summary", sum: "Cash lent, recovered and outstanding", perm: "reports.credit.view", q: qs("from:date", "to:date", "as_of:date"), out: sales.LoanSummary{}},
 			{m: "GET", p: "/loans/{id}", sum: "Get a cash loan with its schedule", perm: "sales.loan.view", out: sales.LoanResult{}},
