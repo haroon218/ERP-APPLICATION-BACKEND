@@ -1,8 +1,10 @@
 package wms
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -186,6 +188,24 @@ func CreatePicksTx(ctx context.Context, tx pgx.Tx, in PickRequest) (PickPlan, er
 		}
 		if b.WarehouseID != in.WarehouseID {
 			return plan, apperr.Validation("wrong_bin", "the staging bin is in another warehouse")
+		}
+	}
+
+	// A sales order is never planned to be picked beyond what it has left (order_picks.go). Orders
+	// are locked in id order, so two requests for the same orders cannot wait on each other.
+	in.Orders = append([]PickOrder(nil), in.Orders...)
+	byID := make([]int, len(in.Orders))
+	for i := range byID {
+		byID[i] = i
+	}
+	slices.SortStableFunc(byID, func(a, b int) int { return bytes.Compare(in.Orders[a].SourceID[:], in.Orders[b].SourceID[:]) })
+	for i, oi := range byID {
+		if i > 0 && in.Orders[oi].SourceID != uuid.Nil && in.Orders[oi].SourceID == in.Orders[byID[i-1]].SourceID {
+			return plan, apperr.Validation("duplicate_order", "order %d is in the request twice", oi+1)
+		}
+		var err error
+		if in.Orders[oi], err = planOrderPicks(ctx, tx, in.CompanyID, in.WarehouseID, in.Orders[oi]); err != nil {
+			return plan, err
 		}
 	}
 

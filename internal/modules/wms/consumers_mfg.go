@@ -67,8 +67,8 @@ func (s *Service) OnWorkOrderReleased(ctx context.Context, e events.Event) error
 			var picked dec.Decimal
 			err := tx.QueryRow(ctx, `
 				SELECT m.id, coalesce((SELECT sum(CASE WHEN t.status IN ('done','short') THEN t.qty_done ELSE t.qty END) FROM wms.tasks t
-				                      WHERE t.task_type = 'pick' AND t.source_type = $3 AND t.source_id = $1 AND t.source_line_id = m.id
-				                        AND t.status <> 'cancelled'), 0)
+				                      WHERE t.task_type = 'pick' AND t.source_type = $3 AND t.source_id = $1
+				                        AND (t.source_line_id = m.id OR (t.source_line_id IS NULL AND t.item_id = m.item_id)) AND t.status <> 'cancelled'), 0)
 				FROM mfg.work_order_materials m WHERE m.work_order_id = $1 AND m.item_id = $2`, wo, p.ItemID, SourceWorkOrder).Scan(&lineID, &picked)
 			if err == pgx.ErrNoRows {
 				continue

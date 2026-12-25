@@ -170,6 +170,14 @@ func (s *Service) CrossDock(ctx context.Context, in CrossDockInput) (Task, error
 		if to.BinType != BinStaging || to.WarehouseID != from.WarehouseID {
 			return apperr.Validation("not_a_staging_bin", "%s is not a staging bin of the same warehouse", to.Code)
 		}
+		// The order may not get more than it has left to pick; the lines this serves are found when
+		// the request names none.
+		parts, err := planOrderPicks(ctx, tx, in.CompanyID, in.WarehouseID, PickOrder{SourceType: in.SourceType, SourceID: in.SourceID,
+			Lines: []PickLine{{LineID: in.SourceLineID, ItemID: in.ItemID, LotID: in.LotID, Qty: in.Qty}}})
+		if err != nil {
+			return err
+		}
+		in.SourceType, in.SourceLineID = parts.SourceType, parts.Lines[0].LineID
 		have, err := binQty(ctx, tx, in.FromBinID, in.ItemID, in.LotID, "available")
 		if err != nil {
 			return err

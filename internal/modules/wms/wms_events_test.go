@@ -511,13 +511,18 @@ func TestShipmentPostsTheSalesDelivery(t *testing.T) {
 	testkit.Eq(t, "COGS", e.f.AccountBalance("5100"), "120")
 	testkit.Eq(t, "delivered", e.scalar(`SELECT qty_delivered FROM sales.sales_order_lines WHERE id = $1`, so.Lines[0].ID), "12")
 
-	// One more unit picked for the order cannot ship: the order has nothing left to deliver.
-	plan, err := e.s.CreatePicks(e.f.Ctx, PickRequest{CompanyID: e.f.CompanyID, WarehouseID: e.f.WarehouseID, StagingBinID: stg.ID,
+	// The order has nothing left: no more can be picked for it. A pick task that exists all the same
+	// (made before the order was delivered some other way) cannot ship.
+	_, err = e.s.CreatePicks(e.f.Ctx, PickRequest{CompanyID: e.f.CompanyID, WarehouseID: e.f.WarehouseID, StagingBinID: stg.ID,
 		Orders: []PickOrder{{SourceType: SourceSalesOrder, SourceID: so.ID, Lines: []PickLine{{ItemID: it.ID, LotID: lot, Qty: d("1")}}}}})
-	if err != nil || len(plan.Tasks) != 1 {
-		t.Fatalf("plan = %+v, err %v", plan, err)
-	}
-	e.confirm(plan.Tasks[0].ID, "1")
+	wantCode(t, err, "pick_exceeds_order")
+	extra := Task{CompanyID: e.f.CompanyID, WarehouseID: e.f.WarehouseID, Type: TaskPick, ItemID: it.ID, LotID: lot, FromBinID: p1.ID, ToBinID: stg.ID,
+		Qty: d("1"), SourceType: SourceSalesOrder, SourceID: so.ID}
+	e.f.Tx(func(ctx context.Context, tx pgx.Tx) error {
+		_, err := insertTask(ctx, tx, &extra)
+		return err
+	})
+	e.confirm(extra.ID, "1")
 	_, err = ship(pack("1"))
 	wantCode(t, err, "ship_exceeds_order")
 	testkit.Eq(t, "staging after refusal", e.inBin(stg.ID, it.ID, "available"), "1")

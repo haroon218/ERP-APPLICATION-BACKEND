@@ -430,14 +430,14 @@ func orderID(e events.Event) uuid.UUID {
 }
 
 // OnSalesOrderConfirmed creates pick tasks for what is still to deliver on a confirmed order, to
-// the warehouse's first staging bin. Lines already covered by pick tasks (for example picks made by
-// hand) are not picked again; what no bin holds is noted as short.
+// the warehouse's first staging bin. What pick tasks already cover, whoever made them, is not picked
+// again (orderLeft); what no bin holds is noted as short.
 func (s *Service) OnSalesOrderConfirmed(ctx context.Context, e events.Event) error {
 	order := orderID(e)
 	return s.consume(ctx, e, ConsumerOrderPicks, companyOfRow("sales.sales_orders", order), func(ctx context.Context, tx pgx.Tx, c *consumption) error {
 		var status string
 		var warehouseID uuid.UUID
-		if err := tx.QueryRow(ctx, `SELECT status, warehouse_id FROM sales.sales_orders WHERE id = $1`, order).Scan(&status, &warehouseID); err != nil {
+		if err := tx.QueryRow(ctx, `SELECT status, warehouse_id FROM sales.sales_orders WHERE id = $1 FOR UPDATE`, order).Scan(&status, &warehouseID); err != nil {
 			return err
 		}
 		if status != "confirmed" && status != "picking" && status != "partially_delivered" {
@@ -447,30 +447,19 @@ func (s *Service) OnSalesOrderConfirmed(ctx context.Context, e events.Event) err
 		if ok, err := c.usesBins(ctx, tx, warehouseID); err != nil || !ok {
 			return err
 		}
-		rows, err := tx.Query(ctx, `
-			SELECT l.id, l.item_id, l.qty - l.qty_delivered
-			       - coalesce((SELECT sum(CASE WHEN t.status IN ('done','short') THEN t.qty_done ELSE t.qty END) FROM wms.tasks t
-			                   WHERE t.task_type = 'pick' AND t.source_line_id = l.id AND t.status <> 'cancelled'), 0)
-			FROM sales.sales_order_lines l JOIN inventory.items i ON i.id = l.item_id
-			WHERE l.sales_order_id = $1 AND i.item_type NOT IN ('service', 'combo', 'digital', 'non_inventory')
-			ORDER BY l.line_no`, order)
+		left, err := orderLeft(ctx, tx, order)
 		if err != nil {
 			return err
 		}
 		var lines []PickLine
-		for rows.Next() {
-			var l PickLine
-			if err := rows.Scan(&l.LineID, &l.ItemID, &l.Qty); err != nil {
-				rows.Close()
-				return err
+		for _, l := range left {
+			switch l.itemType {
+			case "service", "combo", "digital", "non_inventory":
+				continue
 			}
-			if l.Qty.IsPositive() {
-				lines = append(lines, l)
+			if l.left.IsPositive() {
+				lines = append(lines, PickLine{LineID: l.id, ItemID: l.item, Qty: l.left})
 			}
-		}
-		rows.Close()
-		if err := rows.Err(); err != nil {
-			return err
 		}
 		if len(lines) == 0 {
 			return nil
