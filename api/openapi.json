@@ -29923,6 +29923,798 @@
         }
       }
     },
+    "/api/v1/acct/fixed-assets/categories": {
+      "get": {
+        "tags": [
+          "acct"
+        ],
+        "summary": "Asset categories with their depreciation method",
+        "operationId": "getAcctFixedAssetsCategories",
+        "description": "A company without categories gets the starter ones on the first call.\n\nPermission: acct.fixed_asset.view.",
+        "x-permission": "acct.fixed_asset.view",
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/acct.AssetCategory"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "acct"
+        ],
+        "summary": "Create an asset category",
+        "operationId": "postAcctFixedAssetsCategories",
+        "description": "method: none, straight_line (life_months) or reducing_balance (yearly_rate, percent). An empty account means the posting account of the company.\n\nPermission: acct.fixed_asset.create.",
+        "x-permission": "acct.fixed_asset.create",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/acct.AssetCategoryInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/acct.AssetCategory"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/acct/fixed-assets/categories/{id}": {
+      "put": {
+        "tags": [
+          "acct"
+        ],
+        "summary": "Change an asset category",
+        "operationId": "putAcctFixedAssetsCategoriesById",
+        "description": "Assets already in the register keep the method and the accounts they have.\n\nPermission: acct.fixed_asset.edit.",
+        "x-permission": "acct.fixed_asset.edit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/acct.AssetCategoryInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/acct.AssetCategory"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/acct/fixed-assets/register": {
+      "get": {
+        "tags": [
+          "acct"
+        ],
+        "summary": "Asset register as at a day, next to the ledger",
+        "operationId": "getAcctFixedAssetsRegister",
+        "description": "Cost, depreciation so far and book value by category, compared with the balances of the ledger accounts.\n\nPermission: acct.fixed_asset.view.",
+        "x-permission": "acct.fixed_asset.view",
+        "parameters": [
+          {
+            "name": "as_of",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/acct.AssetRegister"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/acct/fixed-assets/depreciation/preview": {
+      "get": {
+        "tags": [
+          "acct"
+        ],
+        "summary": "What a depreciation run of a month would charge",
+        "operationId": "getAcctFixedAssetsDepreciationPreview",
+        "description": "month is YYYY-MM.\n\nPermission: acct.fixed_asset.view.",
+        "x-permission": "acct.fixed_asset.view",
+        "parameters": [
+          {
+            "name": "month!",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/acct.DepreciationPreview"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/acct/fixed-assets/depreciation/runs": {
+      "get": {
+        "tags": [
+          "acct"
+        ],
+        "summary": "Depreciation runs, newest first",
+        "operationId": "getAcctFixedAssetsDepreciationRuns",
+        "description": "Permission: acct.fixed_asset.view.",
+        "x-permission": "acct.fixed_asset.view",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/acct.DepreciationRun"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "acct"
+        ],
+        "summary": "Post the depreciation of a month",
+        "operationId": "postAcctFixedAssetsDepreciationRuns",
+        "description": "One journal on the last day of the month for every active asset not charged up to that month yet; an asset is charged once for a month. A closed period is refused.\n\nPermission: acct.fixed_asset.post.",
+        "x-permission": "acct.fixed_asset.post",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/acct.DepreciationInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/acct.DepreciationRun"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/acct/fixed-assets/depreciation/runs/{id}": {
+      "get": {
+        "tags": [
+          "acct"
+        ],
+        "summary": "A depreciation run with what it charged to each asset",
+        "operationId": "getAcctFixedAssetsDepreciationRunsById",
+        "description": "Permission: acct.fixed_asset.view.",
+        "x-permission": "acct.fixed_asset.view",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/acct.DepreciationRun"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/acct/fixed-assets/depreciation/runs/{id}/undo": {
+      "post": {
+        "tags": [
+          "acct"
+        ],
+        "summary": "Undo the latest depreciation run",
+        "operationId": "postAcctFixedAssetsDepreciationRunsByIdUndo",
+        "description": "Posts a reversal journal on the run's own date.\n\nPermission: acct.fixed_asset.cancel.",
+        "x-permission": "acct.fixed_asset.cancel",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/acct.ReasonInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/acct.DepreciationRun"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/acct/fixed-assets": {
+      "get": {
+        "tags": [
+          "acct"
+        ],
+        "summary": "Assets, newest first",
+        "operationId": "getAcctFixedAssets",
+        "description": "q searches the number, name, serial, tag and custodian.\n\nPermission: acct.fixed_asset.view.",
+        "x-permission": "acct.fixed_asset.view",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "draft",
+                "active",
+                "disposed",
+                "cancelled"
+              ]
+            }
+          },
+          {
+            "name": "category_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          },
+          {
+            "$ref": "#/components/parameters/Cursor"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/acct.Asset"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "acct"
+        ],
+        "summary": "Add an asset",
+        "operationId": "postAcctFixedAssets",
+        "description": "acquisition: paid (paid_from_account_id), credit (vendor_id: a payable) or opening (opening_date, opening_accumulated: against opening balance equity). Posts a journal unless draft is true; without draft it also needs acct.fixed_asset.post. The method, life and rate default to those of the category.\n\nPermission: acct.fixed_asset.create.",
+        "x-permission": "acct.fixed_asset.create",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/acct.AssetInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/acct.Asset"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/acct/fixed-assets/{id}": {
+      "get": {
+        "tags": [
+          "acct"
+        ],
+        "summary": "An asset with its history and journals",
+        "operationId": "getAcctFixedAssetsById",
+        "description": "Permission: acct.fixed_asset.view.",
+        "x-permission": "acct.fixed_asset.view",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/acct.Asset"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "acct"
+        ],
+        "summary": "Change an asset",
+        "operationId": "putAcctFixedAssetsById",
+        "description": "Everything while it is a draft; the name, serial, tag, place, custodian, project and notes after it is posted.\n\nPermission: acct.fixed_asset.edit.",
+        "x-permission": "acct.fixed_asset.edit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/acct.AssetInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/acct.Asset"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/acct/fixed-assets/{id}/post": {
+      "post": {
+        "tags": [
+          "acct"
+        ],
+        "summary": "Post a draft asset",
+        "operationId": "postAcctFixedAssetsByIdPost",
+        "description": "Permission: acct.fixed_asset.post.",
+        "x-permission": "acct.fixed_asset.post",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/acct.Asset"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/acct/fixed-assets/{id}/cancel": {
+      "post": {
+        "tags": [
+          "acct"
+        ],
+        "summary": "Cancel an asset added by mistake",
+        "operationId": "postAcctFixedAssetsByIdCancel",
+        "description": "Reverses the acquisition. Refused once it was depreciated, disposed of, or the vendor was paid.\n\nPermission: acct.fixed_asset.cancel.",
+        "x-permission": "acct.fixed_asset.cancel",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/acct.ReasonInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/acct.Asset"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/acct/fixed-assets/{id}/disposal": {
+      "get": {
+        "tags": [
+          "acct"
+        ],
+        "summary": "What selling or scrapping an asset on a date works out to",
+        "operationId": "getAcctFixedAssetsByIdDisposal",
+        "description": "Permission: acct.fixed_asset.view.",
+        "x-permission": "acct.fixed_asset.view",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          },
+          {
+            "name": "date",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          {
+            "name": "proceeds",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/acct.DisposalFigures"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/acct/fixed-assets/{id}/dispose": {
+      "post": {
+        "tags": [
+          "acct"
+        ],
+        "summary": "Sell or scrap an asset",
+        "operationId": "postAcctFixedAssetsByIdDispose",
+        "description": "kind: sale (proceeds into account_id) or scrap. One journal: depreciation up to and including the date, the asset taken out, the money, and the gain or loss.\n\nPermission: acct.fixed_asset.post.",
+        "x-permission": "acct.fixed_asset.post",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/acct.DisposalInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/acct.Asset"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/api/v1/acct/expenses": {
       "post": {
         "tags": [
@@ -34186,6 +34978,513 @@
           }
         }
       },
+      "acct.Asset": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "category_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "category_name": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "serial_no": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          },
+          "branch_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "branch_name": {
+            "type": "string"
+          },
+          "warehouse_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "warehouse_name": {
+            "type": "string"
+          },
+          "custodian": {
+            "type": "string"
+          },
+          "project_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "project_name": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "purchase_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "in_service_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "salvage": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "method": {
+            "type": "string"
+          },
+          "life_months": {
+            "type": "integer"
+          },
+          "yearly_rate": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "accumulated": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "book_value": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "depreciated_to": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "acquisition": {
+            "type": "string"
+          },
+          "paid_from_account_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "paid_from": {
+            "type": "string"
+          },
+          "vendor_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "vendor_name": {
+            "type": "string"
+          },
+          "due_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "opening_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "opening_accumulated": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "posted_on": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "journal_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "disposal_kind": {
+            "type": "string"
+          },
+          "disposed_on": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "proceeds": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "gain": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "disposal_note": {
+            "type": "string"
+          },
+          "disposal_journal_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cancel_reason": {
+            "type": "string"
+          },
+          "reversal_journal_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "version": {
+            "type": "integer"
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/acct.AssetEvent"
+            }
+          }
+        }
+      },
+      "acct.AssetCategory": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "name": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "life_months": {
+            "type": "integer"
+          },
+          "yearly_rate": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "asset_account_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "accumulated_account_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expense_account_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "is_active": {
+            "type": "boolean"
+          },
+          "assets": {
+            "type": "integer"
+          },
+          "version": {
+            "type": "integer"
+          }
+        }
+      },
+      "acct.AssetCategoryInput": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "life_months": {
+            "type": "integer"
+          },
+          "yearly_rate": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "asset_account_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "accumulated_account_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "expense_account_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "is_active": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "version": {
+            "type": "integer"
+          }
+        }
+      },
+      "acct.AssetEvent": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "month": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "amount": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "book_value": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "journal_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "journal_no": {
+            "type": "string"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "run_no": {
+            "type": "string"
+          }
+        }
+      },
+      "acct.AssetInput": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "category_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "serial_no": {
+            "type": "string"
+          },
+          "tag": {
+            "type": "string"
+          },
+          "branch_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "warehouse_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "custodian": {
+            "type": "string"
+          },
+          "project_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "purchase_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "in_service_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "salvage": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "method": {
+            "type": "string"
+          },
+          "life_months": {
+            "type": "integer"
+          },
+          "yearly_rate": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "acquisition": {
+            "type": "string"
+          },
+          "paid_from_account_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "vendor_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "due_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "opening_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "opening_accumulated": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "draft": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "integer"
+          }
+        }
+      },
+      "acct.AssetRegister": {
+        "type": "object",
+        "properties": {
+          "as_of": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "accumulated": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "book_value": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "categories": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/acct.RegisterCategory"
+            }
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/acct.RegisterAccount"
+            }
+          },
+          "agrees": {
+            "type": "boolean"
+          }
+        }
+      },
       "acct.AutoMatchResult": {
         "type": "object",
         "properties": {
@@ -34900,6 +36199,215 @@
             "format": "date"
           },
           "memo": {
+            "type": "string"
+          }
+        }
+      },
+      "acct.DepreciationInput": {
+        "type": "object",
+        "properties": {
+          "month": {
+            "type": "string"
+          }
+        }
+      },
+      "acct.DepreciationLine": {
+        "type": "object",
+        "properties": {
+          "asset_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "category_name": {
+            "type": "string"
+          },
+          "from_month": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "to_month": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "months": {
+            "type": "integer"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "accumulated_before": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "amount": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "book_value": {
+            "$ref": "#/components/schemas/Decimal"
+          }
+        }
+      },
+      "acct.DepreciationPreview": {
+        "type": "object",
+        "properties": {
+          "month": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "post_on": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "total": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/acct.DepreciationLine"
+            }
+          },
+          "last_month": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "locked": {
+            "type": "boolean"
+          }
+        }
+      },
+      "acct.DepreciationRun": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "doc_no": {
+            "type": "string"
+          },
+          "month": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "posted_on": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "amount": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "asset_count": {
+            "type": "integer"
+          },
+          "journal_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "status": {
+            "type": "string"
+          },
+          "can_undo": {
+            "type": "boolean"
+          },
+          "undo_reason": {
+            "type": "string"
+          },
+          "reversal_journal_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/acct.DepreciationLine"
+            }
+          }
+        }
+      },
+      "acct.DisposalFigures": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "depreciation": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "accumulated": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "book_value": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "proceeds": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "gain": {
+            "$ref": "#/components/schemas/Decimal"
+          }
+        }
+      },
+      "acct.DisposalInput": {
+        "type": "object",
+        "properties": {
+          "kind": {
+            "type": "string"
+          },
+          "date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "proceeds": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "account_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "note": {
             "type": "string"
           }
         }
@@ -35835,6 +37343,14 @@
           }
         }
       },
+      "acct.ReasonInput": {
+        "type": "object",
+        "properties": {
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
       "acct.RecBookLine": {
         "type": "object",
         "properties": {
@@ -35949,6 +37465,85 @@
           },
           "truncated": {
             "type": "boolean"
+          }
+        }
+      },
+      "acct.RegisterAccount": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "register": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "ledger": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "difference": {
+            "$ref": "#/components/schemas/Decimal"
+          }
+        }
+      },
+      "acct.RegisterAsset": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "code": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "in_service_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "accumulated": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "book_value": {
+            "$ref": "#/components/schemas/Decimal"
+          }
+        }
+      },
+      "acct.RegisterCategory": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "name": {
+            "type": "string"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "accumulated": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "book_value": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "assets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/acct.RegisterAsset"
+            }
           }
         }
       },

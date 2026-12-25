@@ -451,5 +451,6 @@ func (s *Service) Routes() chi.Router {
 	r.With(reports).Get("/reports/ap-aging", aging(SideAP))
 
 	s.mountBanking(r)
+	r.Route("/fixed-assets", s.assetRoutes)
 	return r
 }

@@ -78,6 +78,13 @@ const (
 	RoleLaborApplied        = "labor_applied"
 	RoleRetentionPayable    = "retention_payable"
 	RoleRetentionReceivable = "retention_receivable"
+	// Fixed assets: what they cost, the value they have lost so far, the depreciation of the month and
+	// the difference between the book value and the money received when one is sold or scrapped.
+	RoleFixedAssets         = "fixed_assets"
+	RoleAccumDepreciation   = "accum_depreciation"
+	RoleDepreciationExpense = "depreciation_expense"
+	RoleAssetGain           = "asset_disposal_gain"
+	RoleAssetLoss           = "asset_disposal_loss"
 )
 
 type seedAccount struct {
@@ -101,8 +108,8 @@ var defaultChart = []seedAccount{
 	{"1400", "Inventory", "asset", "inventory", RoleInventory, false},
 	{"1410", "Work in Progress", "asset", "inventory", RoleWIP, false},
 	{"1450", "Input Tax Receivable", "asset", "other", "tax_receivable", false},
-	{"1500", "Fixed Assets", "asset", "fixed", "fixed_assets", false},
-	{"1510", "Accumulated Depreciation", "asset", "fixed", "accum_depreciation", false},
+	{"1500", "Fixed Assets", "asset", "fixed", RoleFixedAssets, false},
+	{"1510", "Accumulated Depreciation", "asset", "fixed", RoleAccumDepreciation, false},
 	{"2100", "Accounts Payable", "liability", "payable", RoleAP, true},
 	{"2110", "Goods Received Not Invoiced", "liability", "other", RoleGRNI, false},
 	{"2120", "Customer Advances", "liability", "other", RoleCustomerAdvances, false},
@@ -127,6 +134,7 @@ var defaultChart = []seedAccount{
 	{"4200", "Late Fee Income", "income", "other_income", RoleLateFeeIncome, false},
 	{"4210", "Inventory Gain", "income", "other_income", RoleInventoryGain, false},
 	{"4300", "Exchange Gain", "income", "other_income", "fx_gain", false},
+	{"4310", "Gain on Asset Disposal", "income", "other_income", RoleAssetGain, false},
 	{"5100", "Cost of Goods Sold", "expense", "cogs", RoleCOGS, false},
 	{"5110", "Purchase Price Variance", "expense", "cogs", RolePurchaseVariance, false},
 	{"5120", "Production Variance", "expense", "cogs", RoleProductionVariance, false},
@@ -151,7 +159,8 @@ var defaultChart = []seedAccount{
 	{"6300", "Bad Debts", "expense", "operating", RoleBadDebt, false},
 	{"6310", "Cash Over/Short", "expense", "operating", RoleCashOverShort, false},
 	{"6320", "Rounding", "expense", "operating", RoleRounding, false},
-	{"6330", "Depreciation", "expense", "operating", "depreciation_expense", false},
+	{"6330", "Depreciation", "expense", "operating", RoleDepreciationExpense, false},
+	{"6335", "Loss on Asset Disposal", "expense", "operating", RoleAssetLoss, false},
 	{"6340", "Exchange Loss", "expense", "operating", "fx_loss", false},
 	{"6350", "Bank Charges", "expense", "operating", "bank_charges", false},
 	{"6390", "Loyalty Points Expense", "expense", "operating", RoleLoyaltyExpense, false},

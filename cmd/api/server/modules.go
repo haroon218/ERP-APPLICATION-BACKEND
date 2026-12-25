@@ -60,6 +60,8 @@ func init() {
 	core.RegisterTemplateSection("categories", inventory.ApplyCategoryTemplate)
 	core.RegisterAdditiveTemplateSection("reason_codes", inventory.ApplyReasonCodeTemplate)
 
+	core.RegisterStarter("asset_categories", "fixed_assets", "SELECT EXISTS (SELECT 1 FROM acct.asset_categories WHERE company_id = $1)", acct.StartAssetCategories)
+
 	// The first steps Home shows a new company, in the order it takes them.
 	exists := func(from string) string { return "SELECT EXISTS (SELECT 1 FROM " + from + " WHERE company_id = $1)" }
 	core.RegisterSetupStep(
