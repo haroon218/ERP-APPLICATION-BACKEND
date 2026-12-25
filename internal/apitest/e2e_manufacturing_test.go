@@ -71,7 +71,7 @@ func manufacturingDay(t *testing.T, owner session, p provisioned) {
 		Code string `json:"code"`
 	}]
 	owner.get("/api/v1/mfg/work-centers", &centers)
-	if len(centers.Items) != 2 || centers.Items[0].Code != "ASSY" {
+	if len(centers.Items) != 3 || centers.Items[0].Code != "ASSY" {
 		t.Fatalf("work centers = %+v", centers.Items)
 	}
 	table := owner.item(map[string]any{"code": "TABLE", "name": "Dining table", "unit": "pcs", "sale_price": "3000"}).ID

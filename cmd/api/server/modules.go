@@ -61,4 +61,20 @@ func init() {
 	core.RegisterAdditiveTemplateSection("uoms", inventory.ApplyUomTemplate)
 	core.RegisterTemplateSection("categories", inventory.ApplyCategoryTemplate)
 	core.RegisterAdditiveTemplateSection("reason_codes", inventory.ApplyReasonCodeTemplate)
+
+	// The first steps Home shows a new company, in the order it takes them.
+	exists := func(from string) string { return "SELECT EXISTS (SELECT 1 FROM " + from + " WHERE company_id = $1)" }
+	core.RegisterSetupStep(
+		core.SetupStep{Key: "company", Done: `SELECT coalesce(legal_name, '') <> '' OR coalesce(tax_id, '') <> '' FROM core.companies WHERE id = $1`},
+		core.SetupStep{Key: "items", Done: exists("inventory.items")},
+		core.SetupStep{Key: "recipes", Module: "assembly", Done: exists("mfg.boms")},
+		core.SetupStep{Key: "stock", Done: exists("inventory.stock_balances")},
+		core.SetupStep{Key: "till", Module: "pos", Done: exists("pos.shifts")},
+		core.SetupStep{Key: "bins", Module: "wms", Done: `SELECT count(*) > 1 FROM wms.bins WHERE company_id = $1 AND deleted_at IS NULL AND NOT is_system`},
+		core.SetupStep{Key: "work_order", Module: "manufacturing", Done: exists("mfg.work_orders")},
+		core.SetupStep{Key: "project", Module: "projects", Done: exists("projects.projects")},
+		core.SetupStep{Key: "employees", Module: "hr", Done: exists("hr.employees")},
+		core.SetupStep{Key: "payroll", Module: "payroll", Done: exists("payroll.runs")},
+		core.SetupStep{Key: "sale", Done: exists("sales.invoices")},
+	)
 }

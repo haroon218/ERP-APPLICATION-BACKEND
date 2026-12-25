@@ -147,7 +147,13 @@ func (s *Service) Dashboard(ctx context.Context, companyID uuid.UUID, r Range) (
 			d.OverdueAmount = d.OverdueAmount.Add(o.Amount)
 		}
 
-		// Tile 5: alerts (low stock, lots expiring soon).
+		// Tile 5: alerts (low stock, lots expiring soon). The company says how early it wants to know: medicines months
+		// ahead, meat a day or two (settings.expiry_alert_days; the first, nearest, warning).
+		alertDays := expiryAlertDays
+		if err := tx.QueryRow(ctx, `SELECT coalesce((SELECT min(d::int) FROM jsonb_array_elements_text(CASE WHEN jsonb_typeof(settings->'expiry_alert_days') = 'array'
+			THEN settings->'expiry_alert_days' ELSE '[]'::jsonb END) d WHERE d ~ '^[0-9]{1,4}$'), $2) FROM core.companies WHERE id = $1`, co, expiryAlertDays).Scan(&alertDays); err != nil {
+			return err
+		}
 		var low []lowStock
 		if low, d.LowStockCount, err = lowStockItems(ctx, tx, co, dashboardAlertItems); err != nil {
 			return err
@@ -160,7 +166,7 @@ func (s *Service) Dashboard(ctx context.Context, companyID uuid.UUID, r Range) (
 			d.Alerts = append(d.Alerts, Alert{Kind: "low_stock", Route: "/inventory/stock",
 				Message: fmt.Sprintf("%d more items are at or below their reorder level", d.LowStockCount-len(low))})
 		}
-		exp, err := expiringLots(ctx, tx, co, r.To, expiryAlertDays, dashboardAlertItems)
+		exp, err := expiringLots(ctx, tx, co, r.To, alertDays, dashboardAlertItems)
 		if err != nil {
 			return err
 		}

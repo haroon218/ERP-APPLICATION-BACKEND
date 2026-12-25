@@ -326,15 +326,15 @@ type payrollRunBody struct {
 func (s session) payrollRun(t *testing.T, p provisioned, basic string) payrollRunBody {
 	t.Helper()
 	co := p.CompanyID.String()
-	s.post("/api/v1/payroll/components", map[string]any{"company_id": co, "code": "BASIC", "name": "Basic", "kind": "earning", "calc": "fixed", "sort_order": 10}, nil)
+	s.post("/api/v1/payroll/components", map[string]any{"company_id": co, "code": "WAGE", "name": "Basic", "kind": "earning", "calc": "fixed", "sort_order": 10}, nil)
 	var st, group idBody
-	s.post("/api/v1/payroll/structures", map[string]any{"company_id": co, "code": "SHOP", "name": "Shop staff", "lines": []map[string]any{{"component": "BASIC"}}}, &st)
-	s.post("/api/v1/payroll/pay-groups", map[string]any{"company_id": co, "code": "MONTHLY", "name": "Monthly", "frequency": "monthly", "country": "PK",
+	s.post("/api/v1/payroll/structures", map[string]any{"company_id": co, "code": "SHOP", "name": "Shop staff", "lines": []map[string]any{{"component": "WAGE"}}}, &st)
+	s.post("/api/v1/payroll/pay-groups", map[string]any{"company_id": co, "code": "SHOP-MONTHLY", "name": "Monthly", "frequency": "monthly", "country": "PK",
 		"tax_year_start_month": 7, "pay_without_attendance": true}, &group)
 	var emp idBody
 	s.post("/api/v1/hr/employees", map[string]any{"company_id": co, "name": "Sana", "join_date": "2026-12-01T00:00:00Z", "pay_group_id": group.ID, "pay_type": "monthly"}, &emp)
 	s.call(http.MethodPost, "/api/v1/payroll/salaries", map[string]any{"company_id": co, "employee_id": emp.ID, "structure_id": st.ID, "effective_from": "2026-12-01T00:00:00Z",
-		"values": map[string]string{"BASIC": basic}}, http.StatusOK, nil)
+		"values": map[string]string{"WAGE": basic}}, http.StatusOK, nil)
 	var run payrollRunBody
 	s.post("/api/v1/payroll/runs", map[string]any{"company_id": co, "pay_group_id": group.ID, "period_start": at(1), "period_end": at(31)}, &run)
 	s.call(http.MethodPost, "/api/v1/payroll/runs/"+run.ID+"/compute", nil, http.StatusOK, &run)

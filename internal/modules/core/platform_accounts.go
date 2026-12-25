@@ -176,7 +176,21 @@ func moduleSwitches(on []string) (map[string]bool, error) {
 		mods[strings.TrimSpace(k)] = true
 	}
 	mods["quick_flows"] = true
+	for _, n := range moduleNeeds {
+		if mods[n.module] && !mods[n.needs] {
+			e := apperr.Validation("module_needs", "%s", n.why)
+			e.Fields = map[string]string{"modules": n.why}
+			return nil, e
+		}
+	}
 	return mods, nil
+}
+
+// moduleNeeds lists the modules that do nothing without another one: table orders are taken on the till, and
+// salaries are paid to employees.
+var moduleNeeds = []struct{ module, needs, why string }{
+	{"restaurant", "pos", "Restaurant needs Point of Sale: orders are taken on the till."},
+	{"payroll", "hr", "Payroll needs HR: salaries are paid to its employees."},
 }
 
 // moduleSettings is the company settings object that carries the chosen modules ({"modules": …}).
@@ -362,8 +376,13 @@ func (s *Service) AddTenantCompany(ctx context.Context, tenantID uuid.UUID, in P
 	return out, nil
 }
 
-// SetCompanyModules sets the areas a company of an account may use.
+// SetCompanyModules sets the areas a company of an account may use (super admin). The company's own admin can switch
+// them off and on again afterwards, but never add another.
 func (s *Service) SetCompanyModules(ctx context.Context, tenantID, companyID uuid.UUID, in ModulesInput) (PlatformCompany, error) {
+	return s.setCompanyModules(ctx, tenantID, companyID, in, true)
+}
+
+func (s *Service) setCompanyModules(ctx context.Context, tenantID, companyID uuid.UUID, in ModulesInput, operator bool) (PlatformCompany, error) {
 	if in.Modules == nil {
 		e := apperr.Validation("invalid_input", "Send the modules to switch on (an empty list leaves only the quick flows).")
 		e.Fields = map[string]string{"modules": "required"}
@@ -393,6 +412,13 @@ func (s *Service) SetCompanyModules(ctx context.Context, tenantID, companyID uui
 			return errVersion("The company")
 		}
 		if err := plans.CheckModules(ctx, tx, tenantID, in.Modules); err != nil {
+			return err
+		}
+		if operator {
+			if _, err := tx.Exec(ctx, `UPDATE core.companies SET allowed_modules = $2 WHERE id = $1`, companyID, append([]string{"quick_flows"}, in.Modules...)); err != nil {
+				return err
+			}
+		} else if err := checkAllowed(ctx, tx, tenantID, companyID, in.Modules); err != nil {
 			return err
 		}
 		before := modulesOn(settings)

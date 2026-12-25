@@ -210,7 +210,7 @@ func TestProvisioningLoadsIndustryTemplate(t *testing.T) {
 		Items []core.IndustryTemplate `json:"items"`
 	}
 	r.json(t, &tpls)
-	if len(tpls.Items) != 12 || tpls.Items[0].Code != "retail" {
+	if len(tpls.Items) != 25 || tpls.Items[0].Code != "retail" {
 		t.Fatalf("templates: %s", r.body)
 	}
 

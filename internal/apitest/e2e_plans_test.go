@@ -88,9 +88,7 @@ func TestE2EPlans(t *testing.T) {
 	expectProblem(t, manage.do(http.MethodPost, "/api/v1/users", map[string]any{"email": "u5@" + slug + ".test", "full_name": "User 5", "password": password}),
 		http.StatusUnprocessableEntity, "plan_limit")
 	expectProblem(t, owner.do(http.MethodPost, "/api/v1/branches", map[string]any{"code": "B2", "name": "Second"}), http.StatusUnprocessableEntity, "plan_limit")
-	for i := 1; i <= 2; i++ {
-		owner.post("/api/v1/pos/terminals", map[string]any{"code": fmt.Sprintf("T%d", i), "name": fmt.Sprintf("Till %d", i), "warehouse_id": p.WarehouseID}, nil)
-	}
+	owner.post("/api/v1/pos/terminals", map[string]any{"code": "T2", "name": "Till 2", "warehouse_id": p.WarehouseID}, nil) // the first came with the company
 	expectProblem(t, owner.do(http.MethodPost, "/api/v1/pos/terminals", map[string]any{"code": "T3", "name": "Till 3", "warehouse_id": p.WarehouseID}),
 		http.StatusUnprocessableEntity, "plan_limit")
 	owner.post("/api/v1/pos/terminals", map[string]any{"code": "T3", "name": "Spare till", "warehouse_id": p.WarehouseID, "is_active": false}, nil)

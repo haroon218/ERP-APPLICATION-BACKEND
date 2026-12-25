@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/google/uuid"
@@ -223,10 +224,8 @@ func (s *Service) GetCompanyModules(ctx context.Context) (CompanyModules, error)
 			return err
 		}
 		out.Modules, out.All = modulesOn(settings), append([]string(nil), ModuleKeys...)
-		for _, k := range ModuleKeys {
-			if p.Allows(k) {
-				out.Allowed = append(out.Allowed, k)
-			}
+		if out.Allowed, err = allowedModules(ctx, tx, id.CompanyID, p); err != nil {
+			return err
 		}
 		if p != nil {
 			out.Plan = p.Name
@@ -236,10 +235,46 @@ func (s *Service) GetCompanyModules(ctx context.Context) (CompanyModules, error)
 	return out, err
 }
 
-// SetOwnCompanyModules switches the current company's modules within the account's plan (company admin).
+// allowedModules lists what a company's own admin may switch: what the super admin gave the company, within the
+// account's plan (ADR-0057).
+func allowedModules(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, p *plans.Plan) ([]string, error) {
+	var given []string
+	if err := tx.QueryRow(ctx, `SELECT allowed_modules FROM core.companies WHERE id = $1`, companyID).Scan(&given); err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, k := range ModuleKeys {
+		if p.Allows(k) && (given == nil || k == "quick_flows" || slices.Contains(given, k)) {
+			out = append(out, k)
+		}
+	}
+	return out, nil
+}
+
+// checkAllowed refuses modules the super admin has not given the company.
+func checkAllowed(ctx context.Context, tx pgx.Tx, tenantID, companyID uuid.UUID, modules []string) error {
+	p, err := plans.Of(ctx, tx, tenantID)
+	if err != nil {
+		return err
+	}
+	allowed, err := allowedModules(ctx, tx, companyID, p)
+	if err != nil {
+		return err
+	}
+	for _, k := range modules {
+		if !slices.Contains(allowed, strings.TrimSpace(k)) {
+			e := apperr.Validation("module_not_allowed", "Your provider has not opened the module %q for this company. Ask them to switch it on.", k)
+			e.Fields = map[string]string{"modules": "not open for this company"}
+			return e
+		}
+	}
+	return nil
+}
+
+// SetOwnCompanyModules switches the current company's modules within what the super admin and the plan allow.
 func (s *Service) SetOwnCompanyModules(ctx context.Context, in ModulesInput) (CompanyModules, error) {
 	id, _ := tenancy.From(ctx)
-	c, err := s.SetCompanyModules(ctx, id.TenantID, id.CompanyID, in)
+	c, err := s.setCompanyModules(ctx, id.TenantID, id.CompanyID, in, false)
 	if err != nil {
 		return CompanyModules{}, err
 	}

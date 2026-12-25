@@ -91,9 +91,13 @@ var (
 
 // IndustryTemplate describes a template for pickers.
 type IndustryTemplate struct {
-	Code         string   `json:"code"`
-	Name         string   `json:"name"`
-	Description  string   `json:"description"`
+	Code        string `json:"code"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	// Group is the heading the operator finds the type under: shops, food, trade, making or services.
+	Group string `json:"group"`
+	// Family is the template whose trade-specific screens and reports this one shares.
+	Family       string   `json:"family"`
 	Modules      []string `json:"modules"`
 	ItemFeatures []string `json:"item_features"`
 }
@@ -239,7 +243,7 @@ func applyIndustryTemplate(ctx context.Context, tx pgx.Tx, tenantID, companyID u
 }
 
 const industryTemplateList = `
-	SELECT code, name, description,
+	SELECT code, name, description, group_code, family,
 	       coalesce(payload->'modules', '[]'::jsonb), coalesce(payload->'item_defaults'->'features', '[]'::jsonb)
 	FROM platform.industry_templates WHERE active ORDER BY sort_order, code`
 
@@ -249,7 +253,7 @@ func scanIndustryTemplates(rows pgx.Rows) ([]IndustryTemplate, error) {
 	for rows.Next() {
 		var t IndustryTemplate
 		var mods, feats []byte
-		if err := rows.Scan(&t.Code, &t.Name, &t.Description, &mods, &feats); err != nil {
+		if err := rows.Scan(&t.Code, &t.Name, &t.Description, &t.Group, &t.Family, &mods, &feats); err != nil {
 			return nil, err
 		}
 		_ = json.Unmarshal(mods, &t.Modules)
