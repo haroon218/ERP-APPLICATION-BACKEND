@@ -386,6 +386,31 @@ paths:
           description: "Done; no body."
         default:
           "$ref": "#/components/responses/Problem"
+  "/api/v1/auth/password":
+    post:
+      tags:
+        - "auth"
+      summary: "Change one's own password (needs the current password)"
+      operationId: "postAuthPassword"
+      description: "Ends every other session of the user. A wrong current password counts as a failed sign-in."
+      security:
+        - bearerAuth: []
+      parameters:
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/auth.ChangePasswordRequest"
+      responses:
+        "204":
+          description: "Done; no body."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+        default:
+          "$ref": "#/components/responses/Problem"
   "/api/v1/auth/overrides":
     post:
       tags:
@@ -10272,6 +10297,64 @@ paths:
                   "$ref": "#/components/schemas/mfg.TraceNode"
         default:
           "$ref": "#/components/responses/Problem"
+  "/api/v1/mfg/work-centers/{id}":
+    put:
+      tags:
+        - "mfg"
+      summary: "Change a work center"
+      operationId: "putMfgWorkCentersById"
+      description: "Needs the version read; 409 version_conflict when it changed.\n\nPermission: mfg.work_center.edit."
+      x-permission: "mfg.work_center.edit"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/mfg.WorkCenterInput"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/mfg.WorkCenter"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/mfg/routings/{id}":
+    put:
+      tags:
+        - "mfg"
+      summary: "Change a routing"
+      operationId: "putMfgRoutingsById"
+      description: "Replaces the operations; the product is fixed. Work orders already made keep their steps. Needs the version read.\n\nPermission: mfg.routing.edit."
+      x-permission: "mfg.routing.edit"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/mfg.RoutingInput"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/mfg.Routing"
+        default:
+          "$ref": "#/components/responses/Problem"
   "/api/v1/mfg/work-orders/{id}":
     get:
       tags:
@@ -10895,6 +10978,128 @@ paths:
                 "$ref": "#/components/schemas/wms.Transfer"
         default:
           "$ref": "#/components/responses/Problem"
+  "/api/v1/wms/gate-entries":
+    get:
+      tags:
+        - "wms"
+      summary: "Vehicles in the gate register"
+      operationId: "getWmsGateEntries"
+      description: "status=in: inside now; out: left; empty: both.\n\nPermission: wms.gate_entry.view."
+      x-permission: "wms.gate_entry.view"
+      parameters:
+        - name: "warehouse_id"
+          in: "query"
+          required: false
+          schema:
+            "$ref": "#/components/schemas/UUID"
+        - name: "status"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "type"
+          in: "query"
+          required: false
+          schema:
+            type: "string"
+        - name: "assigned_to"
+          in: "query"
+          required: false
+          schema:
+            "$ref": "#/components/schemas/UUID"
+        - "$ref": "#/components/parameters/Limit"
+        - "$ref": "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                required:
+                  - "items"
+                properties:
+                  items:
+                    type: "array"
+                    items:
+                      "$ref": "#/components/schemas/wms.GateRow"
+                  next_cursor:
+                    "$ref": "#/components/schemas/Cursor"
+        default:
+          "$ref": "#/components/responses/Problem"
+    post:
+      tags:
+        - "wms"
+      summary: "Gate in"
+      operationId: "postWmsGateEntries"
+      description: "Permission: wms.gate_entry.create."
+      x-permission: "wms.gate_entry.create"
+      parameters:
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/wms.GateInput"
+      responses:
+        "201":
+          description: "Created."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/wms.GateEntry"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/wms/counts/{id}":
+    get:
+      tags:
+        - "wms"
+      summary: "Get a count with its lines"
+      operationId: "getWmsCountsById"
+      description: "Permission: wms.count.view."
+      x-permission: "wms.count.view"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/wms.CountDetail"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/wms/transfers/{id}":
+    get:
+      tags:
+        - "wms"
+      summary: "Get a transfer with its lines"
+      operationId: "getWmsTransfersById"
+      description: "Permission: inventory.transfer.view."
+      x-permission: "inventory.transfer.view"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/wms.TransferDetail"
+        default:
+          "$ref": "#/components/responses/Problem"
   "/api/v1/wms/tasks/mine":
     get:
       tags:
@@ -11153,6 +11358,53 @@ paths:
                 "$ref": "#/components/schemas/wms.Bin"
         default:
           "$ref": "#/components/responses/Problem"
+  "/api/v1/wms/bins/{id}":
+    put:
+      tags:
+        - "wms"
+      summary: "Change a location"
+      operationId: "putWmsBinsById"
+      description: "Code, kind, capacity and pick order; level and place are fixed. Needs the version read.\n\nPermission: wms.bin.edit."
+      x-permission: "wms.bin.edit"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/wms.BinInput"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/wms.Bin"
+        default:
+          "$ref": "#/components/responses/Problem"
+    delete:
+      tags:
+        - "wms"
+      summary: "Delete an empty location"
+      operationId: "deleteWmsBinsById"
+      description: "Soft; 409 while it holds stock, has tasks, rules or locations inside, or is a system bin.\n\nPermission: wms.bin.delete."
+      x-permission: "wms.bin.delete"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      responses:
+        "204":
+          description: "Done; no body."
+        default:
+          "$ref": "#/components/responses/Problem"
   "/api/v1/wms/bins/freeze":
     post:
       tags:
@@ -11243,6 +11495,49 @@ paths:
                 "$ref": "#/components/schemas/common.IDResult"
         default:
           "$ref": "#/components/responses/Problem"
+  "/api/v1/wms/putaway-rules/{id}":
+    put:
+      tags:
+        - "wms"
+      summary: "Change a putaway rule"
+      operationId: "putWmsPutawayRulesById"
+      description: "Needs the version read.\n\nPermission: wms.putaway_rule.edit."
+      x-permission: "wms.putaway_rule.edit"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/wms.PutawayRuleInput"
+      responses:
+        "204":
+          description: "Done; no body."
+        default:
+          "$ref": "#/components/responses/Problem"
+    delete:
+      tags:
+        - "wms"
+      summary: "Delete a putaway rule"
+      operationId: "deleteWmsPutawayRulesById"
+      description: "Permission: wms.putaway_rule.delete."
+      x-permission: "wms.putaway_rule.delete"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      responses:
+        "204":
+          description: "Done; no body."
+        default:
+          "$ref": "#/components/responses/Problem"
   "/api/v1/wms/asns/{id}/receiving-list":
     get:
       tags:
@@ -11304,34 +11599,6 @@ paths:
             "application/json":
               schema:
                 "$ref": "#/components/schemas/common.Status"
-        default:
-          "$ref": "#/components/responses/Problem"
-  "/api/v1/wms/gate-entries":
-    post:
-      tags:
-        - "wms"
-      summary: "Gate in"
-      operationId: "postWmsGateEntries"
-      description: "Permission: wms.gate_entry.create."
-      x-permission: "wms.gate_entry.create"
-      parameters:
-        - "$ref": "#/components/parameters/IdempotencyKey"
-      requestBody:
-        required: true
-        content:
-          "application/json":
-            schema:
-              "$ref": "#/components/schemas/wms.GateInput"
-      responses:
-        "201":
-          description: "Created."
-          headers:
-            Idempotent-Replay:
-              "$ref": "#/components/headers/IdempotentReplay"
-          content:
-            "application/json":
-              schema:
-                "$ref": "#/components/schemas/wms.GateEntry"
         default:
           "$ref": "#/components/responses/Problem"
   "/api/v1/wms/gate-entries/{id}/out":
@@ -11773,6 +12040,49 @@ paths:
               "$ref": "#/components/headers/IdempotentReplay"
         default:
           "$ref": "#/components/responses/Problem"
+  "/api/v1/wms/replenishment-rules/{id}":
+    put:
+      tags:
+        - "wms"
+      summary: "Change a replenishment rule"
+      operationId: "putWmsReplenishmentRulesById"
+      description: "Needs the version read.\n\nPermission: wms.bin.edit."
+      x-permission: "wms.bin.edit"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/wms.ReplenishRuleUpdate"
+      responses:
+        "204":
+          description: "Done; no body."
+        default:
+          "$ref": "#/components/responses/Problem"
+    delete:
+      tags:
+        - "wms"
+      summary: "Delete a replenishment rule"
+      operationId: "deleteWmsReplenishmentRulesById"
+      description: "Permission: wms.bin.edit."
+      x-permission: "wms.bin.edit"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      responses:
+        "204":
+          description: "Done; no body."
+        default:
+          "$ref": "#/components/responses/Problem"
   "/api/v1/wms/replenishment/run":
     post:
       tags:
@@ -12129,6 +12439,53 @@ paths:
                     "$ref": "#/components/schemas/Cursor"
         default:
           "$ref": "#/components/responses/Problem"
+  "/api/v1/hr/departments/{id}":
+    put:
+      tags:
+        - "hr"
+      summary: "Change a department"
+      operationId: "putHrDepartmentsById"
+      description: "Needs the version read; 409 version_conflict when it changed.\n\nPermission: hr.department.edit."
+      x-permission: "hr.department.edit"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/hr.OrgUnitInput"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/hr.OrgUnit"
+        default:
+          "$ref": "#/components/responses/Problem"
+    delete:
+      tags:
+        - "hr"
+      summary: "Delete a department"
+      operationId: "deleteHrDepartmentsById"
+      description: "Soft; 409 while it is in use.\n\nPermission: hr.department.delete."
+      x-permission: "hr.department.delete"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      responses:
+        "204":
+          description: "Done; no body."
+        default:
+          "$ref": "#/components/responses/Problem"
   "/api/v1/hr/designations":
     post:
       tags:
@@ -12185,6 +12542,53 @@ paths:
                     "$ref": "#/components/schemas/Cursor"
         default:
           "$ref": "#/components/responses/Problem"
+  "/api/v1/hr/designations/{id}":
+    put:
+      tags:
+        - "hr"
+      summary: "Change a designation"
+      operationId: "putHrDesignationsById"
+      description: "Needs the version read; 409 version_conflict when it changed.\n\nPermission: hr.department.edit."
+      x-permission: "hr.department.edit"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/hr.OrgUnitInput"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/hr.OrgUnit"
+        default:
+          "$ref": "#/components/responses/Problem"
+    delete:
+      tags:
+        - "hr"
+      summary: "Delete a designation"
+      operationId: "deleteHrDesignationsById"
+      description: "Soft; 409 while it is in use.\n\nPermission: hr.department.delete."
+      x-permission: "hr.department.delete"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      responses:
+        "204":
+          description: "Done; no body."
+        default:
+          "$ref": "#/components/responses/Problem"
   "/api/v1/hr/grades":
     post:
       tags:
@@ -12239,6 +12643,53 @@ paths:
                       "$ref": "#/components/schemas/hr.OrgUnit"
                   next_cursor:
                     "$ref": "#/components/schemas/Cursor"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/hr/grades/{id}":
+    put:
+      tags:
+        - "hr"
+      summary: "Change a grade"
+      operationId: "putHrGradesById"
+      description: "Needs the version read; 409 version_conflict when it changed.\n\nPermission: hr.department.edit."
+      x-permission: "hr.department.edit"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/hr.OrgUnitInput"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/hr.OrgUnit"
+        default:
+          "$ref": "#/components/responses/Problem"
+    delete:
+      tags:
+        - "hr"
+      summary: "Delete a grade"
+      operationId: "deleteHrGradesById"
+      description: "Soft; 409 while it is in use.\n\nPermission: hr.department.delete."
+      x-permission: "hr.department.delete"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      responses:
+        "204":
+          description: "Done; no body."
         default:
           "$ref": "#/components/responses/Problem"
   "/api/v1/hr/shifts":
@@ -12363,6 +12814,53 @@ paths:
                 "$ref": "#/components/schemas/common.IDResult"
         default:
           "$ref": "#/components/responses/Problem"
+  "/api/v1/hr/shifts/{id}":
+    put:
+      tags:
+        - "hr"
+      summary: "Change a shift"
+      operationId: "putHrShiftsById"
+      description: "Needs the version read; 409 version_conflict when it changed.\n\nPermission: hr.shift.edit."
+      x-permission: "hr.shift.edit"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/hr.ShiftInput"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/hr.ShiftRow"
+        default:
+          "$ref": "#/components/responses/Problem"
+    delete:
+      tags:
+        - "hr"
+      summary: "Delete a shift"
+      operationId: "deleteHrShiftsById"
+      description: "Soft; 409 while it is in use.\n\nPermission: hr.shift.delete."
+      x-permission: "hr.shift.delete"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      responses:
+        "204":
+          description: "Done; no body."
+        default:
+          "$ref": "#/components/responses/Problem"
   "/api/v1/hr/rosters":
     post:
       tags:
@@ -12466,6 +12964,53 @@ paths:
                 properties:
                   written:
                     type: "integer"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/hr/holidays/{id}":
+    put:
+      tags:
+        - "hr"
+      summary: "Change a holiday"
+      operationId: "putHrHolidaysById"
+      description: "Needs the version read; 409 version_conflict when it changed.\n\nPermission: hr.holiday.edit."
+      x-permission: "hr.holiday.edit"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/hr.HolidayInput"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/hr.Holiday"
+        default:
+          "$ref": "#/components/responses/Problem"
+    delete:
+      tags:
+        - "hr"
+      summary: "Delete a holiday"
+      operationId: "deleteHrHolidaysById"
+      description: "Soft; 409 while it is in use.\n\nPermission: hr.holiday.delete."
+      x-permission: "hr.holiday.delete"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      responses:
+        "204":
+          description: "Done; no body."
         default:
           "$ref": "#/components/responses/Problem"
   "/api/v1/hr/devices":
@@ -13030,6 +13575,53 @@ paths:
                 "$ref": "#/components/schemas/hr.LeaveRequest"
         default:
           "$ref": "#/components/responses/Problem"
+  "/api/v1/hr/leave/types/{id}":
+    put:
+      tags:
+        - "hr"
+      summary: "Change a leave type"
+      operationId: "putHrLeaveTypesById"
+      description: "Needs the version read; 409 version_conflict when it changed.\n\nPermission: hr.leave_type.edit."
+      x-permission: "hr.leave_type.edit"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/hr.LeaveTypeInput"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/hr.LeaveType"
+        default:
+          "$ref": "#/components/responses/Problem"
+    delete:
+      tags:
+        - "hr"
+      summary: "Delete a leave type"
+      operationId: "deleteHrLeaveTypesById"
+      description: "Soft; 409 while it is in use.\n\nPermission: hr.leave_type.delete."
+      x-permission: "hr.leave_type.delete"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      responses:
+        "204":
+          description: "Done; no body."
+        default:
+          "$ref": "#/components/responses/Problem"
   "/api/v1/hr/leave/accrue":
     post:
       tags:
@@ -13250,6 +13842,35 @@ paths:
                     "$ref": "#/components/schemas/Cursor"
         default:
           "$ref": "#/components/responses/Problem"
+  "/api/v1/payroll/components/{id}":
+    put:
+      tags:
+        - "payroll"
+      summary: "Change a salary component"
+      operationId: "putPayrollComponentsById"
+      description: "Code, kind and calculation are fixed. Needs the version read.\n\nPermission: payroll.component.edit."
+      x-permission: "payroll.component.edit"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/payroll.ComponentUpdate"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/payroll.ComponentInfo"
+        default:
+          "$ref": "#/components/responses/Problem"
   "/api/v1/payroll/formulas/check":
     post:
       tags:
@@ -13400,6 +14021,35 @@ paths:
                       "$ref": "#/components/schemas/payroll.PayGroup"
                   next_cursor:
                     "$ref": "#/components/schemas/Cursor"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/payroll/pay-groups/{id}":
+    put:
+      tags:
+        - "payroll"
+      summary: "Change a pay group"
+      operationId: "putPayrollPayGroupsById"
+      description: "Needs the version read; 409 version_conflict when it changed.\n\nPermission: payroll.structure.edit."
+      x-permission: "payroll.structure.edit"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/payroll.PayGroupInput"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/payroll.PayGroup"
         default:
           "$ref": "#/components/responses/Problem"
   "/api/v1/payroll/salary-revisions":
@@ -22062,6 +22712,13 @@ components:
           type: "string"
         pin:
           type: "string"
+    auth.ChangePasswordRequest:
+      type: "object"
+      properties:
+        current_password:
+          type: "string"
+        password:
+          type: "string"
     auth.CodeRequest:
       type: "object"
       properties:
@@ -23525,6 +24182,8 @@ components:
           type: "string"
         pay_multiplier:
           "$ref": "#/components/schemas/Decimal"
+        version:
+          type: "integer"
     hr.HolidayInput:
       type: "object"
       properties:
@@ -23539,6 +24198,8 @@ components:
           type: "string"
         pay_multiplier:
           type: "string"
+        version:
+          type: "integer"
     hr.ImportResult:
       type: "object"
       properties:
@@ -23696,6 +24357,12 @@ components:
           type: "boolean"
         policy:
           "$ref": "#/components/schemas/hr.LeavePolicy"
+        is_active:
+          type:
+            - "boolean"
+            - "null"
+        version:
+          type: "integer"
     hr.OTRules:
       type: "object"
       properties:
@@ -23732,6 +24399,8 @@ components:
           anyOf:
             - "$ref": "#/components/schemas/UUID"
             - type: "null"
+        version:
+          type: "integer"
     hr.OrgUnitInput:
       type: "object"
       properties:
@@ -23743,6 +24412,8 @@ components:
           type: "string"
         parent_id:
           "$ref": "#/components/schemas/UUID"
+        version:
+          type: "integer"
     hr.PendingPunch:
       type: "object"
       properties:
@@ -23882,6 +24553,8 @@ components:
           type: "integer"
         ot_rules:
           "$ref": "#/components/schemas/hr.OTRules"
+        version:
+          type: "integer"
     hr.ShiftRow:
       type: "object"
       properties:
@@ -26597,6 +27270,8 @@ components:
           type: "string"
         is_default:
           type: "boolean"
+        version:
+          type: "integer"
         operations:
           type: "array"
           items:
@@ -26614,6 +27289,8 @@ components:
           type: "array"
           items:
             "$ref": "#/components/schemas/mfg.RoutingOpInput"
+        version:
+          type: "integer"
     mfg.RoutingOp:
       type: "object"
       properties:
@@ -27061,6 +27738,8 @@ components:
           "$ref": "#/components/schemas/Decimal"
         is_active:
           type: "boolean"
+        version:
+          type: "integer"
     mfg.WorkCenterInput:
       type: "object"
       properties:
@@ -27076,6 +27755,12 @@ components:
           "$ref": "#/components/schemas/Decimal"
         overhead_rate:
           "$ref": "#/components/schemas/Decimal"
+        is_active:
+          type:
+            - "boolean"
+            - "null"
+        version:
+          type: "integer"
     mfg.WorkOrder:
       type: "object"
       properties:
@@ -27758,6 +28443,23 @@ components:
           type: "integer"
         amount:
           "$ref": "#/components/schemas/Decimal"
+    payroll.ComponentUpdate:
+      type: "object"
+      properties:
+        name:
+          type: "string"
+        formula:
+          type: "string"
+        taxable:
+          type: "boolean"
+        account_role:
+          type: "string"
+        sort_order:
+          type: "integer"
+        is_active:
+          type: "boolean"
+        version:
+          type: "integer"
     payroll.DepartmentTotals:
       type: "object"
       properties:
@@ -27920,6 +28622,8 @@ components:
           "$ref": "#/components/schemas/payroll.Calendar"
         pay_without_attendance:
           type: "boolean"
+        is_active:
+          type: "boolean"
         version:
           type: "integer"
     payroll.PayGroupInput:
@@ -27943,6 +28647,12 @@ components:
           "$ref": "#/components/schemas/payroll.Calendar"
         pay_without_attendance:
           type: "boolean"
+        is_active:
+          type:
+            - "boolean"
+            - "null"
+        version:
+          type: "integer"
     payroll.PayPeriod:
       type: "object"
       properties:
@@ -30933,6 +31643,10 @@ components:
           "$ref": "#/components/schemas/Decimal"
         tax_group_id:
           "$ref": "#/components/schemas/UUID"
+        serials:
+          type: "array"
+          items:
+            type: "string"
     purchase.LandedCost:
       type: "object"
       properties:
@@ -31376,6 +32090,10 @@ components:
           "$ref": "#/components/schemas/Decimal"
         rejected:
           "$ref": "#/components/schemas/Decimal"
+        rejected_serials:
+          type: "array"
+          items:
+            type: "string"
     purchase.QCRequest:
       type: "object"
       properties:
@@ -31579,6 +32297,10 @@ components:
           anyOf:
             - "$ref": "#/components/schemas/UUID"
             - type: "null"
+        serials:
+          type: "array"
+          items:
+            type: "string"
         count_method:
           type: "string"
         qty2:
@@ -36037,6 +36759,10 @@ components:
           type: "integer"
         frozen:
           type: "boolean"
+        is_system:
+          type: "boolean"
+        version:
+          type: "integer"
     wms.BinInput:
       type: "object"
       properties:
@@ -36059,6 +36785,8 @@ components:
             - "$ref": "#/components/schemas/Decimal"
             - type: "null"
         pick_sequence:
+          type: "integer"
+        version:
           type: "integer"
     wms.BinQty:
       type: "object"
@@ -36114,6 +36842,39 @@ components:
           type: "string"
         lines:
           type: "integer"
+    wms.CountDetail:
+      type: "object"
+      properties:
+        id:
+          "$ref": "#/components/schemas/UUID"
+        doc_no:
+          type: "string"
+        doc_date:
+          type: "string"
+          format: "date-time"
+        warehouse_id:
+          "$ref": "#/components/schemas/UUID"
+        kind:
+          type: "string"
+        status:
+          type: "string"
+        frozen:
+          type: "boolean"
+        scheduled_date:
+          type:
+            - "string"
+            - "null"
+          format: "date-time"
+        lines:
+          type: "integer"
+        blind:
+          type: "boolean"
+        notes:
+          type: "string"
+        entries:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/wms.CountSheetLine"
     wms.CountEntry:
       type: "object"
       properties:
@@ -36337,6 +37098,37 @@ components:
           type: "string"
         notes:
           type: "string"
+    wms.GateRow:
+      type: "object"
+      properties:
+        id:
+          "$ref": "#/components/schemas/UUID"
+        doc_no:
+          type: "string"
+        warehouse_id:
+          "$ref": "#/components/schemas/UUID"
+        vehicle_no:
+          type: "string"
+        driver_name:
+          type: "string"
+        driver_phone:
+          type: "string"
+        notes:
+          type: "string"
+        asn_id:
+          anyOf:
+            - "$ref": "#/components/schemas/UUID"
+            - type: "null"
+        asn_no:
+          type: "string"
+        time_in:
+          type: "string"
+          format: "date-time"
+        time_out:
+          type:
+            - "string"
+            - "null"
+          format: "date-time"
     wms.ItemScan:
       type: "object"
       properties:
@@ -36617,6 +37409,8 @@ components:
           type: "string"
         bin_id:
           "$ref": "#/components/schemas/UUID"
+        version:
+          type: "integer"
     wms.PutawayRuleRow:
       type: "object"
       properties:
@@ -36632,6 +37426,14 @@ components:
           type: "string"
         bin_code:
           type: "string"
+        item_id:
+          "$ref": "#/components/schemas/UUID"
+        category_id:
+          "$ref": "#/components/schemas/UUID"
+        bin_id:
+          "$ref": "#/components/schemas/UUID"
+        version:
+          type: "integer"
     wms.QCInput:
       type: "object"
       properties:
@@ -36671,6 +37473,10 @@ components:
           "$ref": "#/components/schemas/Decimal"
         reject_bin_id:
           "$ref": "#/components/schemas/UUID"
+        rejected_serials:
+          type: "array"
+          items:
+            type: "string"
         reason:
           type: "string"
     wms.QCResult:
@@ -36751,6 +37557,8 @@ components:
     wms.ReplenishRuleRow:
       type: "object"
       properties:
+        id:
+          "$ref": "#/components/schemas/UUID"
         item_id:
           "$ref": "#/components/schemas/UUID"
         item_code:
@@ -36767,6 +37575,17 @@ components:
           "$ref": "#/components/schemas/Decimal"
         qty:
           "$ref": "#/components/schemas/Decimal"
+        version:
+          type: "integer"
+    wms.ReplenishRuleUpdate:
+      type: "object"
+      properties:
+        min_qty:
+          "$ref": "#/components/schemas/Decimal"
+        max_qty:
+          "$ref": "#/components/schemas/Decimal"
+        version:
+          type: "integer"
     wms.ShipInput:
       type: "object"
       properties:
@@ -37016,6 +37835,38 @@ components:
           type: "array"
           items:
             "$ref": "#/components/schemas/UUID"
+    wms.TransferDetail:
+      type: "object"
+      properties:
+        id:
+          "$ref": "#/components/schemas/UUID"
+        doc_no:
+          type: "string"
+        doc_date:
+          type: "string"
+          format: "date-time"
+        from_warehouse_id:
+          "$ref": "#/components/schemas/UUID"
+        to_warehouse_id:
+          "$ref": "#/components/schemas/UUID"
+        status:
+          type: "string"
+        shipped_at:
+          type:
+            - "string"
+            - "null"
+          format: "date-time"
+        received_at:
+          type:
+            - "string"
+            - "null"
+          format: "date-time"
+        notes:
+          type: "string"
+        lines:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/wms.TransferLine"
     wms.TransferInput:
       type: "object"
       properties:
@@ -37032,6 +37883,29 @@ components:
           type: "array"
           items:
             "$ref": "#/components/schemas/wms.TransferLineInput"
+    wms.TransferLine:
+      type: "object"
+      properties:
+        line_id:
+          "$ref": "#/components/schemas/UUID"
+        item_id:
+          "$ref": "#/components/schemas/UUID"
+        item_code:
+          type: "string"
+        item_name:
+          type: "string"
+        lot_id:
+          "$ref": "#/components/schemas/UUID"
+        lot_no:
+          type: "string"
+        qty:
+          "$ref": "#/components/schemas/Decimal"
+        qty2:
+          "$ref": "#/components/schemas/Decimal"
+        qty_received:
+          "$ref": "#/components/schemas/Decimal"
+        qty_remaining:
+          "$ref": "#/components/schemas/Decimal"
     wms.TransferLineInput:
       type: "object"
       properties:
