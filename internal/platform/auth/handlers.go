@@ -147,6 +147,10 @@ type MeCompany struct {
 	// IndustryTemplate is the template the company was made from (pharmacy, restaurant...), for screens that
 	// show industry details (X5: medicine details). Empty when none.
 	IndustryTemplate string `json:"industry_template,omitempty"`
+	// IndustryFamily is the template whose trade-specific screens this company shares (a hardware shop: retail).
+	IndustryFamily string `json:"industry_family,omitempty"`
+	// DefaultItemType is what a new item starts as (service for a salon). Empty: a stock item.
+	DefaultItemType string `json:"default_item_type,omitempty"`
 }
 
 func (h *Handlers) me(w http.ResponseWriter, r *http.Request) {
@@ -169,7 +173,10 @@ func (h *Handlers) me(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		rows, err := tx.Query(ctx, `
-			SELECT id, code, name, base_currency::text, coalesce(industry_template, '') FROM core.companies
+			SELECT id, code, name, base_currency::text, coalesce(industry_template, ''),
+			       coalesce((SELECT t.family FROM platform.industry_templates t WHERE t.code = industry_template), ''),
+			       coalesce(settings->>'default_item_type', '')
+			FROM core.companies
 			WHERE deleted_at IS NULL AND ($1 OR id = ANY($2))
 			ORDER BY name`, az.AllCompany, az.CompanyIDs)
 		if err != nil {
@@ -179,7 +186,7 @@ func (h *Handlers) me(w http.ResponseWriter, r *http.Request) {
 		out.Companies = []MeCompany{}
 		for rows.Next() {
 			var c MeCompany
-			if err := rows.Scan(&c.ID, &c.Code, &c.Name, &c.BaseCurrency, &c.IndustryTemplate); err != nil {
+			if err := rows.Scan(&c.ID, &c.Code, &c.Name, &c.BaseCurrency, &c.IndustryTemplate, &c.IndustryFamily, &c.DefaultItemType); err != nil {
 				return err
 			}
 			out.Companies = append(out.Companies, c)

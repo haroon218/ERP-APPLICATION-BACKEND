@@ -63,10 +63,10 @@ func TestE2ERestaurantDay(t *testing.T) {
 	owner.post("/api/v1/inventory/modifier-groups", map[string]any{"name": "Toppings", "max_choices": 2,
 		"options": []map[string]any{{"name": "Extra cheese", "price": "150", "item_id": cheese}}}, &tops)
 	owner.call(http.MethodPut, "/api/v1/inventory/modifier-groups/"+tops.ID+"/items", map[string]any{"item_ids": []string{pizza}}, http.StatusOK, nil)
-	id("/api/v1/pos/kitchen-stations", map[string]any{"name": "Kitchen", "sort": 1, "is_active": true})
+	// The kitchen came with the company (ADR-0057).
 	id("/api/v1/pos/kitchen-stations", map[string]any{"name": "Bar", "sort": 2, "is_active": true, "category_ids": []string{drinks}})
-	t1 := id("/api/v1/pos/tables", map[string]any{"code": "T1", "area": "Hall", "seats": 4, "is_active": true})
-	t2 := id("/api/v1/pos/tables", map[string]any{"code": "T2", "area": "Roof", "seats": 4, "is_active": true})
+	t1 := id("/api/v1/pos/tables", map[string]any{"code": "H1", "area": "Hall", "seats": 4, "is_active": true})
+	t2 := id("/api/v1/pos/tables", map[string]any{"code": "H2", "area": "Roof", "seats": 4, "is_active": true})
 	var zone struct {
 		ID     string `json:"id"`
 		ItemID string `json:"item_id"`

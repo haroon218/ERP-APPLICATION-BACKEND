@@ -1,6 +1,7 @@
 package apitest
 
 import (
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -57,7 +58,8 @@ func TestE2EAttachAnything(t *testing.T) {
 			t.Errorf("role %s missing after restaurant on; roles %v", code, have)
 		}
 	}
-	shop.call(http.MethodPost, "/api/v1/pos/tables", map[string]any{"code": "T1", "seats": 4}, http.StatusCreated, nil)
+	// It starts with tables and HR masters (ADR-0057); the company adds its own.
+	shop.call(http.MethodPost, "/api/v1/pos/tables", map[string]any{"code": "ROOF-1", "seats": 4}, http.StatusCreated, nil)
 	shop.call(http.MethodPost, "/api/v1/hr/departments", map[string]any{"company_id": p.CompanyID, "code": "FLOOR", "name": "Shop floor"}, http.StatusCreated, nil)
 
 	// The company admin switches the restaurant off: refused, not removed; on again: the table is back.
@@ -78,14 +80,14 @@ func TestE2EAttachAnything(t *testing.T) {
 		Code string `json:"code"`
 	}]
 	shop.get("/api/v1/pos/tables", &tables)
-	if len(tables.Items) != 1 || tables.Items[0].Code != "T1" {
+	if len(tables.Items) != 9 || tables.Items[0].Code != "ROOF-1" {
 		t.Fatalf("tables after off/on = %+v", tables.Items)
 	}
 	var depts page[struct {
 		Code string `json:"code"`
 	}]
 	shop.get("/api/v1/hr/departments", &depts)
-	if len(depts.Items) != 1 || depts.Items[0].Code != "FLOOR" {
+	if len(depts.Items) != 4 || !strings.Contains(fmt.Sprint(depts.Items), "FLOOR") {
 		t.Fatalf("departments = %+v", depts.Items)
 	}
 
@@ -96,7 +98,8 @@ func TestE2EAttachAnything(t *testing.T) {
 	qty, value := firm.stock(t, it.ID)
 	eq(t, "services stock", qty, "10")
 	eq(t, "services stock value", value, "1000")
-	firm.call(http.MethodPut, "/api/v1/company/modules", map[string]any{"modules": []string{"sales_advanced", "credit", "projects", "hr", "payroll", "manufacturing"}}, http.StatusOK, &mods)
+	added := platformModules(fp, "sales_advanced", "credit", "projects", "hr", "payroll", "manufacturing")
+	mods.AddedRoles = added.AddedRoles
 	if strings.Join(mods.AddedRoles, ",") != "Production planner,Production,Quality control" {
 		t.Fatalf("manufacturing added roles = %v", mods.AddedRoles)
 	}

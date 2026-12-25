@@ -115,7 +115,7 @@ func TestE2EIndustryTemplates(t *testing.T) {
 				itemID = vs.Items[1].ID
 			}
 			if c.code == "restaurant" {
-				s.post("/api/v1/pos/tables", map[string]any{"code": "T1", "seats": 4}, nil)
+				s.post("/api/v1/pos/tables", map[string]any{"code": "T21", "seats": 4}, nil)
 			}
 
 			// Buy 10 @ 100 in cash, sell 2 @ 150 to a walk-in customer in cash.
