@@ -52,6 +52,8 @@ func init() {
 
 	core.RegisterCompanySeeder("acct", acct.SeedCompany)
 	core.RegisterCompanySeeder("inventory", inventory.SeedCompany)
+	// Fixed assets switched on: the starter asset categories.
+	core.RegisterModuleHook("acct.assets", acct.SeedAssetCategories)
 
 	// Industry template sections (docs/03 §5.1), applied after the seeders. The chart comes first so
 	// reason codes can rely on its account roles.

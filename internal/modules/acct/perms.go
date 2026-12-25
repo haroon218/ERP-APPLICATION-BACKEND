@@ -43,6 +43,15 @@ const (
 	// PermYearClose closes a fiscal year into Retained Earnings and reopens it.
 	PermYearClose = "acct.year.close"
 
+	// Fixed assets (module fixed_assets): create saves a draft and adds a category, post posts what an
+	// asset cost, the monthly depreciation and its disposal, cancel takes an acquisition or the latest
+	// depreciation run back.
+	PermAssetView   = "acct.fixed_asset.view"
+	PermAssetCreate = "acct.fixed_asset.create"
+	PermAssetEdit   = "acct.fixed_asset.edit"
+	PermAssetPost   = "acct.fixed_asset.post"
+	PermAssetCancel = "acct.fixed_asset.cancel"
+
 	// PermReportsView opens the financial statements (trial balance, P&L, balance sheet, GL,
 	// cash book, aging).
 	PermReportsView = "reports.acct.view"
@@ -64,4 +73,11 @@ const (
 	EventChequeChanged      = "acct.cheque.changed"
 	EventStatementImported  = "acct.bank_statement.imported"
 	EventStatementMatched   = "acct.bank_statement.matched"
+
+	EventAssetAdded          = "acct.fixed_asset.added"
+	EventAssetCancelled      = "acct.fixed_asset.cancelled"
+	EventAssetDisposed       = "acct.fixed_asset.disposed"
+	EventDepreciationPosted  = "acct.depreciation.posted"
+	EventDepreciationUndone  = "acct.depreciation.undone"
+	EventAssetCategoryChange = "acct.asset_category.changed"
 )
