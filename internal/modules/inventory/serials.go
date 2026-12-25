@@ -22,6 +22,7 @@ import (
 const (
 	SerialInStock = "in_stock"
 	SerialSold    = "sold"
+	SerialQC      = "qc" // received, waiting for the quality check
 )
 
 // cleanSerials trims the serials, drops blanks and refuses a serial given twice.
@@ -60,21 +61,36 @@ func serialsFor(item Item, qty dec.Decimal, serials []string, verb string) ([]st
 	return list, nil
 }
 
+// SerialReceipt says where bought units came in.
+type SerialReceipt struct {
+	Date       time.Time
+	SourceType string    // vendor_bill or goods_receipt
+	SourceID   uuid.UUID // the bill or the goods receipt
+	SourceNo   string    // its number (a bill's is looked up)
+	PartyID    uuid.UUID // the vendor (a bill's is looked up)
+	LineID     uuid.UUID // the line of a goods receipt
+	QC         bool      // the units wait for a quality check and cannot be sold yet
+}
+
 // ReceiveSerials records the units bought (qty in the base unit).
 func ReceiveSerials(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, item Item, warehouseID uuid.UUID, qty dec.Decimal, serials []string,
-	unitCost dec.Decimal, date time.Time, sourceID uuid.UUID) error {
+	unitCost dec.Decimal, src SerialReceipt) error {
 	list, err := serialsFor(item, qty, serials, "bought")
 	if err != nil || len(list) == 0 {
 		return err
+	}
+	status := SerialInStock
+	if src.QC {
+		status = SerialQC
 	}
 	got := make([]uuid.UUID, 0, len(list))
 	for _, s := range list {
 		sid := ids.New()
 		got = append(got, sid)
 		_, err := tx.Exec(ctx, `
-			INSERT INTO inventory.serials (id, tenant_id, company_id, item_id, serial_no, status, warehouse_id, cost, purchased_at, source_id)
-			SELECT $1, c.tenant_id, c.id, $3, $4, 'in_stock', $5, $6, $7, $8 FROM core.companies c WHERE c.id = $2`,
-			sid, companyID, item.ID, s, warehouseID, dec.Money(unitCost), date, sourceID)
+			INSERT INTO inventory.serials (id, tenant_id, company_id, item_id, serial_no, status, warehouse_id, cost, purchased_at, source_id, source_line_id)
+			SELECT $1, c.tenant_id, c.id, $3, $4, $9, $5, $6, $7, $8, $10 FROM core.companies c WHERE c.id = $2`,
+			sid, companyID, item.ID, s, warehouseID, dec.Money(unitCost), src.Date, src.SourceID, status, nullUUID(src.LineID))
 		var pe *pgconn.PgError
 		if errors.As(err, &pe) && pe.Code == "23505" {
 			return apperr.Conflict("serial_exists", "serial / IMEI %s of %s is already recorded", s, item.Name)
@@ -83,7 +99,51 @@ func ReceiveSerials(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, item It
 			return err
 		}
 	}
-	return serialEvents(ctx, tx, got, SerialEvPurchased, SerialDoc{Type: "vendor_bill", ID: sourceID}, date)
+	return serialEvents(ctx, tx, got, SerialEvPurchased, SerialDoc{Type: src.SourceType, ID: src.SourceID, No: src.SourceNo, PartyID: src.PartyID}, src.Date)
+}
+
+// DecideSerials applies a quality decision to the units of a goods receipt line. The rejected units go
+// back to the vendor and must be named, one for each; when the decision completes the line, the others can be
+// sold. A line received before its serials were recorded has none to decide.
+func DecideSerials(ctx context.Context, tx pgx.Tx, item Item, lineID uuid.UUID, rejected dec.Decimal, rejectedSerials []string, last bool, doc SerialDoc, date time.Time) error {
+	list, err := cleanSerials(rejectedSerials)
+	if err != nil {
+		return err
+	}
+	var waiting int
+	if err := tx.QueryRow(ctx, `SELECT count(*) FROM inventory.serials WHERE source_line_id = $1 AND status = 'qc'`, lineID).Scan(&waiting); err != nil {
+		return err
+	}
+	if waiting == 0 {
+		if len(list) > 0 {
+			return apperr.Validation("no_serials_waiting", "%s: no serial numbers are waiting for the quality check on this line", item.Name)
+		}
+		return nil
+	}
+	if !last {
+		return apperr.Validation("serials_decide_all", "%s: decide all %d units of this line together, so each serial is accepted or rejected", item.Name, waiting)
+	}
+	if !rejected.Equal(dec.I(int64(len(list)))) {
+		return apperr.Validation("rejected_serials_count", "%s: give the serial / IMEI of each rejected unit (%s units, %d serials)", item.Name, rejected.String(), len(list))
+	}
+	if len(list) > 0 {
+		rows, err := tx.Query(ctx, `UPDATE inventory.serials SET status = 'returned' WHERE source_line_id = $1 AND status = 'qc' AND serial_no = ANY($2) RETURNING id`, lineID, list)
+		if err != nil {
+			return err
+		}
+		gone, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
+		if err != nil {
+			return err
+		}
+		if len(gone) != len(list) {
+			return apperr.Validation("serial_not_on_line", "%s: a rejected serial is not one of the units waiting on this line", item.Name)
+		}
+		if err := serialEvents(ctx, tx, gone, SerialEvSentToVendor, doc, date); err != nil {
+			return err
+		}
+	}
+	_, err = tx.Exec(ctx, `UPDATE inventory.serials SET status = 'in_stock' WHERE source_line_id = $1 AND status = 'qc'`, lineID)
+	return err
 }
 
 // IssueSerials marks the units sold on an invoice; each must be in stock. The warranty runs from the
@@ -151,10 +211,18 @@ func ReleaseSerials(ctx context.Context, tx pgx.Tx, invoiceID uuid.UUID) error {
 	return serialEvents(ctx, tx, back, SerialEvSaleCancelled, SerialDoc{Type: "invoice", ID: invoiceID}, time.Time{})
 }
 
-// DropSerials removes the units recorded by a cancelled purchase (none of them may have been sold:
-// the stock reversal refuses that first).
-func DropSerials(ctx context.Context, tx pgx.Tx, sourceID uuid.UUID) error {
-	rows, err := tx.Query(ctx, `SELECT id FROM inventory.serials WHERE source_id = $1 AND status = 'in_stock'`, sourceID)
+// DropSerials removes the units recorded by a cancelled purchase: the bill or goods receipt src. None of
+// them may have been sold, also when other units of the item are in stock.
+func DropSerials(ctx context.Context, tx pgx.Tx, sourceType string, sourceID uuid.UUID) error {
+	var sold string
+	err := tx.QueryRow(ctx, `SELECT serial_no FROM inventory.serials WHERE source_id = $1 AND status = 'sold' ORDER BY serial_no LIMIT 1`, sourceID).Scan(&sold)
+	if err == nil {
+		return apperr.Conflict("serial_sold", "serial / IMEI %s of this purchase was already sold", sold)
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return err
+	}
+	rows, err := tx.Query(ctx, `SELECT id FROM inventory.serials WHERE source_id = $1 AND status IN ('in_stock', 'qc')`, sourceID)
 	if err != nil {
 		return err
 	}
@@ -162,10 +230,10 @@ func DropSerials(ctx context.Context, tx pgx.Tx, sourceID uuid.UUID) error {
 	if err != nil {
 		return err
 	}
-	if err := serialEvents(ctx, tx, gone, SerialEvPurchaseCancelled, SerialDoc{Type: "vendor_bill", ID: sourceID}, time.Time{}); err != nil {
+	if err := serialEvents(ctx, tx, gone, SerialEvPurchaseCancelled, SerialDoc{Type: sourceType, ID: sourceID}, time.Time{}); err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `DELETE FROM inventory.serials WHERE source_id = $1 AND status = 'in_stock'`, sourceID)
+	_, err = tx.Exec(ctx, `DELETE FROM inventory.serials WHERE source_id = $1 AND status IN ('in_stock', 'qc')`, sourceID)
 	return err
 }
 
@@ -179,7 +247,7 @@ type SerialRow struct {
 	Status        string      `json:"status"`
 	Cost          dec.Decimal `json:"cost"`
 	PurchasedAt   *time.Time  `json:"purchased_at"`
-	BillNo        string      `json:"bill_no"`
+	BillNo        string      `json:"bill_no"` // the bill, or the goods receipt, it came in on
 	SoldAt        *time.Time  `json:"sold_at"`
 	InvoiceID     *uuid.UUID  `json:"invoice_id"`
 	InvoiceNo     string      `json:"invoice_no"`
@@ -193,11 +261,12 @@ func FindSerials(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, q string, 
 		limit = 50
 	}
 	rows, err := tx.Query(ctx, `
-		SELECT s.id, s.serial_no, s.item_id, i.code, i.name, s.status, s.cost, s.purchased_at, coalesce(b.doc_no, ''),
+		SELECT s.id, s.serial_no, s.item_id, i.code, i.name, s.status, s.cost, s.purchased_at, coalesce(b.doc_no, g.doc_no, ''),
 		       s.sold_at, s.sold_invoice_id, coalesce(v.doc_no, ''), coalesce(p.name, ''), s.warranty_until
 		FROM inventory.serials s
 		JOIN inventory.items i ON i.id = s.item_id
 		LEFT JOIN purchase.vendor_bills b ON b.id = s.source_id
+		LEFT JOIN purchase.grns g ON g.id = s.source_id
 		LEFT JOIN sales.invoices v ON v.id = s.sold_invoice_id
 		LEFT JOIN core.parties p ON p.id = v.customer_id
 		WHERE s.company_id = $1 AND ($2 = '' OR s.serial_no ILIKE '%' || $2 || '%') AND ($3::uuid IS NULL OR s.item_id = $3)

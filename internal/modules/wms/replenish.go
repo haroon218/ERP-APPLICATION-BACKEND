@@ -24,24 +24,39 @@ type ReplenishRuleInput struct {
 	Max         dec.Decimal `json:"max_qty"`
 }
 
+// check validates a refill rule: a pick bin of the warehouse that can hold the most.
+func (in ReplenishRuleInput) check(ctx context.Context, tx pgx.Tx) error {
+	if in.Min.IsNegative() || !in.Max.GreaterThan(in.Min) {
+		return apperr.Validation("bad_min_max", "max must be greater than min, and min cannot be negative")
+	}
+	b, err := GetBin(ctx, tx, in.PickBinID)
+	if err != nil {
+		return err
+	}
+	if b.Level != "bin" || b.BinType != BinPick || b.WarehouseID != in.WarehouseID {
+		return apperr.Validation("not_a_pick_bin", "%s is not a pick bin of this warehouse", b.Code)
+	}
+	if b.CapacityQty != nil && in.Max.GreaterThan(*b.CapacityQty) {
+		return apperr.Validation("max_over_capacity", "max %s is more than bin %s can hold (%s)", in.Max.String(), b.Code, b.CapacityQty.String())
+	}
+	return nil
+}
+
 // SetReplenishmentRule creates or updates the min/max of an item in a pick bin.
 func (s *Service) SetReplenishmentRule(ctx context.Context, in ReplenishRuleInput) error {
 	return s.tx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		id, _ := tenancy.From(ctx)
-		if in.Min.IsNegative() || !in.Max.GreaterThan(in.Min) {
-			return apperr.Validation("bad_min_max", "max must be greater than min, and min cannot be negative")
-		}
-		b, err := GetBin(ctx, tx, in.PickBinID)
-		if err != nil {
+		if err := in.check(ctx, tx); err != nil {
 			return err
 		}
-		if b.Level != "bin" || b.BinType != BinPick || b.WarehouseID != in.WarehouseID {
-			return apperr.Validation("not_a_pick_bin", "%s is not a pick bin of this warehouse", b.Code)
+		var own bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM inventory.items WHERE id = $1 AND company_id = $2)`, in.ItemID, in.CompanyID).Scan(&own); err != nil {
+			return err
 		}
-		if b.CapacityQty != nil && in.Max.GreaterThan(*b.CapacityQty) {
-			return apperr.Validation("max_over_capacity", "max %s is more than bin %s can hold (%s)", in.Max.String(), b.Code, b.CapacityQty.String())
+		if !own {
+			return apperr.NotFound("item")
 		}
-		_, err = tx.Exec(ctx, `
+		_, err := tx.Exec(ctx, `
 			INSERT INTO wms.replenishment_rules (id, tenant_id, company_id, warehouse_id, item_id, pick_bin_id, min_qty, max_qty)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 			ON CONFLICT (tenant_id, item_id, pick_bin_id)

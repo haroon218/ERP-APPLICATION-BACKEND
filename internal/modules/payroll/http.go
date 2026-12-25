@@ -119,6 +119,14 @@ func (s *Service) Routes() chi.Router {
 		id, err := s.CreateComponent(r.Context(), in)
 		return idOut{id}, err
 	}))
+	need(PermComponentEdit).Put("/components/{id}", post(http.StatusOK, func(r *http.Request, in ComponentUpdate) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		in.CompanyID = companyOf(r)
+		return s.UpdateComponent(r.Context(), id, in)
+	}))
 	need(PermComponentCreate).Post("/formulas/check", post(http.StatusOK, func(r *http.Request, in struct {
 		Formula string `json:"formula"`
 	}) (any, error) {
@@ -143,6 +151,14 @@ func (s *Service) Routes() chi.Router {
 		in.CompanyID = companyOf(r)
 		id, err := s.CreatePayGroup(r.Context(), in)
 		return idOut{id}, err
+	}))
+	need(PermStructureEdit).Put("/pay-groups/{id}", post(http.StatusOK, func(r *http.Request, in PayGroupInput) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		in.CompanyID = companyOf(r)
+		return s.UpdatePayGroup(r.Context(), id, in)
 	}))
 	// The pay group's calendar: ?from=2027-01-01 (default today) and ?count= periods (default 12, max 60).
 	need(PermStructureView).Get("/pay-groups/{id}/periods", act(func(r *http.Request, id uuid.UUID) (any, error) {

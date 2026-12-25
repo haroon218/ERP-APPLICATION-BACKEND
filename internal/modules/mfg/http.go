@@ -339,6 +339,22 @@ func (s *Service) Routes() chi.Router {
 		id, err := s.CreateRouting(r.Context(), in)
 		return map[string]uuid.UUID{"id": id}, err
 	}))
+	r.With(auth.Require("mfg.work_center.edit")).Put("/work-centers/{id}", post(http.StatusOK, func(r *http.Request, in WorkCenterInput) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		in.CompanyID = companyOf(r)
+		return s.UpdateWorkCenter(r.Context(), id, in)
+	}))
+	r.With(auth.Require("mfg.routing.edit")).Put("/routings/{id}", post(http.StatusOK, func(r *http.Request, in RoutingInput) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		in.CompanyID = companyOf(r)
+		return s.UpdateRouting(r.Context(), id, in)
+	}))
 	r.With(auth.Require("mfg.work_order.create")).Post("/work-orders", post(http.StatusCreated, func(r *http.Request, in WorkOrderInput) (any, error) {
 		in.CompanyID = companyOf(r)
 		return s.CreateWorkOrder(r.Context(), in)

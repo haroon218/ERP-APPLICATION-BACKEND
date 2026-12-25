@@ -51,6 +51,7 @@ type OrgUnit struct {
 	Code     string     `json:"code"`
 	Name     string     `json:"name"`
 	ParentID *uuid.UUID `json:"parent_id,omitempty"` // departments only
+	Version  int        `json:"version"`
 }
 
 // ListOrgUnits lists departments, designations or grades by code. kind is "departments",
@@ -59,9 +60,9 @@ func (s *Service) ListOrgUnits(ctx context.Context, companyID uuid.UUID, kind, a
 	var q string
 	switch kind {
 	case "departments":
-		q = `SELECT id, code, name, parent_id FROM hr.departments WHERE company_id = $1 AND deleted_at IS NULL AND code > $2 ORDER BY code LIMIT $3`
+		q = `SELECT id, code, name, parent_id, version FROM hr.departments WHERE company_id = $1 AND deleted_at IS NULL AND code > $2 ORDER BY code LIMIT $3`
 	case "designations", "grades":
-		q = `SELECT id, code, name, NULL::uuid FROM hr.` + kind + ` WHERE company_id = $1 AND code > $2 ORDER BY code LIMIT $3`
+		q = `SELECT id, code, name, NULL::uuid, version FROM hr.` + kind + ` WHERE company_id = $1 AND deleted_at IS NULL AND code > $2 ORDER BY code LIMIT $3`
 	default:
 		return nil, apperr.Validation("bad_kind", "unknown organisation list %q", kind)
 	}
@@ -73,7 +74,7 @@ func (s *Service) ListOrgUnits(ctx context.Context, companyID uuid.UUID, kind, a
 		}
 		out, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (OrgUnit, error) {
 			var u OrgUnit
-			err := row.Scan(&u.ID, &u.Code, &u.Name, &u.ParentID)
+			err := row.Scan(&u.ID, &u.Code, &u.Name, &u.ParentID, &u.Version)
 			return u, err
 		})
 		return err
@@ -104,7 +105,7 @@ func (s *Service) ListShifts(ctx context.Context, companyID uuid.UUID, after str
 	err := s.listTx(ctx, companyID, PermShiftView, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			SELECT id, code, name, to_char(start_time, 'HH24:MI'), to_char(end_time, 'HH24:MI'), grace_minutes, break_minutes, half_day_minutes, is_night, ot_rules, version
-			FROM hr.shifts WHERE company_id = $1 AND code > $2 ORDER BY code LIMIT $3`, companyID, after, clampLimit(limit, 100, 500))
+			FROM hr.shifts WHERE company_id = $1 AND deleted_at IS NULL AND code > $2 ORDER BY code LIMIT $3`, companyID, after, clampLimit(limit, 100, 500))
 		if err != nil {
 			return err
 		}
@@ -127,6 +128,7 @@ type Holiday struct {
 	Date          time.Time       `json:"holiday_date"`
 	Name          string          `json:"name"`
 	PayMultiplier decimal.Decimal `json:"pay_multiplier"`
+	Version       int             `json:"version"`
 }
 
 // HolidayQuery filters holidays by date (inclusive; zero = open) and pages on (date, id).
@@ -144,8 +146,8 @@ func (s *Service) ListHolidays(ctx context.Context, q HolidayQuery) ([]Holiday, 
 	out := []Holiday{}
 	err := s.listTx(ctx, q.CompanyID, "", func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			SELECT id, branch_id, holiday_date, name, pay_multiplier FROM hr.holidays
-			WHERE company_id = $1 AND ($2::date IS NULL OR holiday_date >= $2) AND ($3::date IS NULL OR holiday_date <= $3)
+			SELECT id, branch_id, holiday_date, name, pay_multiplier, version FROM hr.holidays
+			WHERE company_id = $1 AND deleted_at IS NULL AND ($2::date IS NULL OR holiday_date >= $2) AND ($3::date IS NULL OR holiday_date <= $3)
 			  AND ($4::date IS NULL OR (holiday_date, id) > ($4::date, $5::uuid))
 			ORDER BY holiday_date, id LIMIT $6`,
 			q.CompanyID, nullDate(q.From), nullDate(q.To), nullDate(q.AfterDate), q.AfterID, clampLimit(q.Limit, 100, 500))
@@ -154,7 +156,7 @@ func (s *Service) ListHolidays(ctx context.Context, q HolidayQuery) ([]Holiday, 
 		}
 		out, err = pgx.CollectRows(rows, func(row pgx.CollectableRow) (Holiday, error) {
 			var h Holiday
-			err := row.Scan(&h.ID, &h.BranchID, &h.Date, &h.Name, &h.PayMultiplier)
+			err := row.Scan(&h.ID, &h.BranchID, &h.Date, &h.Name, &h.PayMultiplier, &h.Version)
 			return h, err
 		})
 		return err
@@ -190,7 +192,7 @@ func (s *Service) ListLeaveTypes(ctx context.Context, companyID uuid.UUID, after
 	err := s.listTx(ctx, companyID, "", func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
 			SELECT id, code, name, is_paid, is_active, policy, version FROM hr.leave_types
-			WHERE company_id = $1 AND code > $2 AND (is_active OR $3) ORDER BY code LIMIT $4`, companyID, after, includeInactive, clampLimit(limit, 100, 500))
+			WHERE company_id = $1 AND deleted_at IS NULL AND code > $2 AND (is_active OR $3) ORDER BY code LIMIT $4`, companyID, after, includeInactive, clampLimit(limit, 100, 500))
 		if err != nil {
 			return err
 		}

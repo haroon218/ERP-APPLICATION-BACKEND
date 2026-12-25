@@ -441,7 +441,8 @@ func QuickPurchaseTx(ctx context.Context, tx pgx.Tx, in QuickPurchaseInput) (Pur
 			Date: date, ItemID: r.Item.ID, LotID: r.LotID, WarehouseID: warehouseID, Qty: r.Qty, Qty2: r.Qty2, Value: &value,
 			MoveType: "purchase", SourceType: SrcVendorBill, SourceID: billID, SourceLineID: lineIDs[i], PartyID: v.ID,
 		}
-		if err := inventory.ReceiveSerials(ctx, tx, companyID, r.Item, warehouseID, r.Qty, l.Serials, dec.Div(value, r.Qty), date, billID); err != nil {
+		if err := inventory.ReceiveSerials(ctx, tx, companyID, r.Item, warehouseID, r.Qty, l.Serials, dec.Div(value, r.Qty),
+			inventory.SerialReceipt{Date: date, SourceType: "vendor_bill", SourceID: billID}); err != nil {
 			return out, err
 		}
 		jl = append(jl, acct.Dr(acct.RoleInventory, value).WithItem(r.Item.ID, r.Item.CategoryID))

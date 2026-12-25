@@ -450,6 +450,57 @@ func RevokeUserSessions(ctx context.Context, tx pgx.Tx, userID uuid.UUID) error 
 	return err
 }
 
+// ChangePassword replaces the signed-in user's password; it needs the current one. Wrong passwords
+// count as failed sign-ins (the account locks after too many). Every other session of the user ends;
+// the one that made the change goes on.
+func (s *Service) ChangePassword(ctx context.Context, current, password string) error {
+	if err := ValidatePassword(password); err != nil {
+		return err
+	}
+	if current == password {
+		e := apperr.Validation("same_password", "The new password must be different from the current one.")
+		e.Fields = map[string]string{"password": "same as the current password"}
+		return e
+	}
+	hash, err := HashPassword(password)
+	if err != nil {
+		return err
+	}
+	return s.withUser(ctx, func(ctx context.Context, tx pgx.Tx, id tenancy.Identity, u userSecrets) (error, error) {
+		if id.Operator {
+			return nil, apperr.Forbidden("operator_account", "This is the platform operator's access to the account; it has no password of its own.")
+		}
+		if u.locked(s.Now()) {
+			return errLocked(), nil
+		}
+		var pwHash string
+		if err := tx.QueryRow(ctx, `SELECT password_hash FROM core.users WHERE id = $1`, id.UserID).Scan(&pwHash); err != nil {
+			return nil, err
+		}
+		ok, err := VerifyPassword(pwHash, current)
+		if err != nil {
+			return nil, err
+		}
+		if !ok {
+			e := apperr.Validation("invalid_password", "The current password is not correct.")
+			e.Fields = map[string]string{"current_password": "not correct"}
+			return e, s.recordLoginFailure(ctx, tx, id.TenantID, id.UserID)
+		}
+		if _, err := tx.Exec(ctx, `UPDATE core.users SET password_hash = $2, updated_at = now(), updated_by = $1, version = version + 1 WHERE id = $1`,
+			id.UserID, hash); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE core.user_mfa SET login_failed_count = 0, login_locked_until = NULL WHERE user_id = $1`, id.UserID); err != nil {
+			return nil, err
+		}
+		if _, err := tx.Exec(ctx, `UPDATE core.refresh_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL AND family_id <> $2`,
+			id.UserID, SessionFrom(ctx).ID); err != nil {
+			return nil, err
+		}
+		return nil, audit.Write(ctx, tx, "core.user", id.UserID, audit.ActionUpdate, nil, map[string]any{"event": "password_changed"})
+	})
+}
+
 // Scope is the set of branches and warehouses a user may act on in the active company (doc 15 §4).
 type Scope struct {
 	AllBranches   bool        `json:"all_branches"`

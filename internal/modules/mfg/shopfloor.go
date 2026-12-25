@@ -24,6 +24,7 @@ type WorkCenter struct {
 	MachineRate    dec.Decimal `json:"machine_rate"`
 	OverheadRate   dec.Decimal `json:"overhead_rate"`
 	IsActive       bool        `json:"is_active"`
+	Version        int         `json:"version"`
 }
 
 // ListWorkCenters lists the company's work centers by code.
@@ -31,14 +32,14 @@ func (s *Service) ListWorkCenters(ctx context.Context, companyID uuid.UUID) ([]W
 	out := []WorkCenter{}
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			SELECT id, code, name, capacity_per_day, labor_rate, machine_rate, overhead_rate, is_active
+			SELECT id, code, name, capacity_per_day, labor_rate, machine_rate, overhead_rate, is_active, version
 			FROM mfg.work_centers WHERE company_id = $1 ORDER BY code, id LIMIT 500`, companyID)
 		if err != nil {
 			return err
 		}
 		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (WorkCenter, error) {
 			var w WorkCenter
-			err := r.Scan(&w.ID, &w.Code, &w.Name, &w.CapacityPerDay, &w.LaborRate, &w.MachineRate, &w.OverheadRate, &w.IsActive)
+			err := r.Scan(&w.ID, &w.Code, &w.Name, &w.CapacityPerDay, &w.LaborRate, &w.MachineRate, &w.OverheadRate, &w.IsActive, &w.Version)
 			return w, err
 		})
 		return err
@@ -66,6 +67,7 @@ type Routing struct {
 	Code       string      `json:"code"`
 	Name       string      `json:"name"`
 	IsDefault  bool        `json:"is_default"`
+	Version    int         `json:"version"`
 	Operations []RoutingOp `json:"operations"`
 }
 
@@ -73,47 +75,54 @@ type Routing struct {
 func (s *Service) ListRoutings(ctx context.Context, companyID, itemID uuid.UUID) ([]Routing, error) {
 	out := []Routing{}
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := tx.Query(ctx, `
-			SELECT r.id, r.item_id, i.code, i.name, r.code, r.name, r.is_default
-			FROM mfg.routings r JOIN inventory.items i ON i.id = r.item_id
-			WHERE r.company_id = $1 AND ($2::uuid IS NULL OR r.item_id = $2)
-			ORDER BY i.code, r.code, r.id LIMIT 500`, companyID, nullUUID(itemID))
-		if err != nil {
-			return err
-		}
-		out, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (Routing, error) {
-			var x Routing
-			err := r.Scan(&x.ID, &x.ItemID, &x.ItemCode, &x.ItemName, &x.Code, &x.Name, &x.IsDefault)
-			x.Operations = []RoutingOp{}
-			return x, err
-		})
-		if err != nil || len(out) == 0 {
-			return err
-		}
-		byID := map[uuid.UUID]int{}
-		ids := make([]uuid.UUID, len(out))
-		for i, r := range out {
-			byID[r.ID], ids[i] = i, r.ID
-		}
-		ops, err := tx.Query(ctx, `
-			SELECT o.routing_id, o.seq, o.work_center_id, w.code, w.name, coalesce(o.description, ''), o.setup_minutes, o.run_minutes_per_unit
-			FROM mfg.routing_operations o JOIN mfg.work_centers w ON w.id = o.work_center_id
-			WHERE o.routing_id = ANY($1) ORDER BY o.routing_id, o.seq`, ids)
-		if err != nil {
-			return err
-		}
-		defer ops.Close()
-		for ops.Next() {
-			var rid uuid.UUID
-			var op RoutingOp
-			if err := ops.Scan(&rid, &op.Seq, &op.WorkCenterID, &op.WorkCenterCode, &op.WorkCenterName, &op.Description, &op.SetupMinutes, &op.RunMinutesPerUnit); err != nil {
-				return err
-			}
-			out[byID[rid]].Operations = append(out[byID[rid]].Operations, op)
-		}
-		return ops.Err()
+		var err error
+		out, err = routingsTx(ctx, tx, companyID, itemID, uuid.Nil)
+		return err
 	})
 	return out, err
+}
+
+// routingsTx reads routings with their operations: all of the company, of one product, or one of them.
+func routingsTx(ctx context.Context, tx pgx.Tx, companyID, itemID, routingID uuid.UUID) ([]Routing, error) {
+	rows, err := tx.Query(ctx, `
+		SELECT r.id, r.item_id, i.code, i.name, r.code, r.name, r.is_default, r.version
+		FROM mfg.routings r JOIN inventory.items i ON i.id = r.item_id
+		WHERE r.company_id = $1 AND ($2::uuid IS NULL OR r.item_id = $2) AND ($3::uuid IS NULL OR r.id = $3)
+		ORDER BY i.code, r.code, r.id LIMIT 500`, companyID, nullUUID(itemID), nullUUID(routingID))
+	if err != nil {
+		return nil, err
+	}
+	out, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Routing, error) {
+		var x Routing
+		err := r.Scan(&x.ID, &x.ItemID, &x.ItemCode, &x.ItemName, &x.Code, &x.Name, &x.IsDefault, &x.Version)
+		x.Operations = []RoutingOp{}
+		return x, err
+	})
+	if err != nil || len(out) == 0 {
+		return out, err
+	}
+	byID := map[uuid.UUID]int{}
+	ids := make([]uuid.UUID, len(out))
+	for i, r := range out {
+		byID[r.ID], ids[i] = i, r.ID
+	}
+	ops, err := tx.Query(ctx, `
+		SELECT o.routing_id, o.seq, o.work_center_id, w.code, w.name, coalesce(o.description, ''), o.setup_minutes, o.run_minutes_per_unit
+		FROM mfg.routing_operations o JOIN mfg.work_centers w ON w.id = o.work_center_id
+		WHERE o.routing_id = ANY($1) ORDER BY o.routing_id, o.seq`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer ops.Close()
+	for ops.Next() {
+		var rid uuid.UUID
+		var op RoutingOp
+		if err := ops.Scan(&rid, &op.Seq, &op.WorkCenterID, &op.WorkCenterCode, &op.WorkCenterName, &op.Description, &op.SetupMinutes, &op.RunMinutesPerUnit); err != nil {
+			return nil, err
+		}
+		out[byID[rid]].Operations = append(out[byID[rid]].Operations, op)
+	}
+	return out, ops.Err()
 }
 
 // OpenSuggestions is the latest MRP run and its suggestions still open (not yet made into orders).

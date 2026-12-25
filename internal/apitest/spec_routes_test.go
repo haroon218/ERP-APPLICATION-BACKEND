@@ -334,6 +334,8 @@ func routeGroups() []group {
 			{m: "POST", p: "/auth/mfa/recovery-codes", sec: secBearer, sum: "Replace the recovery codes (shown once)", in: auth.CodeRequest{}, out: auth.RecoveryCodes{}, st: 200},
 			{m: "POST", p: "/auth/pin", sec: secBearer, sum: "Set the first PIN (needs the password)", in: auth.SetPINRequest{}},
 			{m: "PUT", p: "/auth/pin", sec: secBearer, sum: "Change the PIN (needs the current PIN)", in: auth.ChangePINRequest{}},
+			{m: "POST", p: "/auth/password", sec: secBearer, sum: "Change one's own password (needs the current password)",
+				desc: "Ends every other session of the user. A wrong current password counts as a failed sign-in.", in: auth.ChangePasswordRequest{}},
 			{m: "POST", p: "/auth/overrides", sec: secCompany, sum: "Supervisor override: a supervisor's PIN approves one action the caller lacks",
 				desc: "Returns a short-lived override_token for that action, document and amount.", in: auth.OverrideRequest{}, out: auth.OverrideGrant{}},
 		}},
@@ -734,7 +736,9 @@ func routeGroups() []group {
 			{m: "GET", p: "/trace/backward", sum: "Lot trace: what went into a lot", perm: "mfg.assembly.view", q: qs("item_id:uuid!", "lot_id:uuid"), out: []mfg.TraceNode{}},
 			{m: "GET", p: "/trace/forward", sum: "Lot trace: what a lot went into (recall)", perm: "mfg.assembly.view", q: qs("item_id:uuid!", "lot_id:uuid"), out: []mfg.TraceNode{}},
 			{m: "POST", p: "/work-centers", sum: "Create a work center", perm: "mfg.work_center.create", in: mfg.WorkCenterInput{}, out: common_IDResult{}},
+			{m: "PUT", p: "/work-centers/{id}", sum: "Change a work center", desc: "Needs the version read; 409 version_conflict when it changed.", perm: "mfg.work_center.edit", in: mfg.WorkCenterInput{}, out: mfg.WorkCenter{}},
 			{m: "POST", p: "/routings", sum: "Create a routing", perm: "mfg.routing.create", in: mfg.RoutingInput{}, out: common_IDResult{}},
+			{m: "PUT", p: "/routings/{id}", sum: "Change a routing", desc: "Replaces the operations; the product is fixed. Work orders already made keep their steps. Needs the version read.", perm: "mfg.routing.edit", in: mfg.RoutingInput{}, out: mfg.Routing{}},
 			{m: "POST", p: "/work-orders", sum: "Create a work order", perm: "mfg.work_order.create", in: mfg.WorkOrderInput{}, out: mfg.WorkOrder{}},
 			{m: "GET", p: "/work-orders/{id}", sum: "Get a work order", perm: "mfg.work_order.view", out: mfg.WorkOrder{}},
 			{m: "POST", p: "/work-orders/{id}/release", sum: "Release a work order", perm: "mfg.work_order.release", out: mfg.WorkOrder{}, st: 200},
@@ -754,6 +758,9 @@ func routeGroups() []group {
 			{m: "GET", p: "/shipments", sum: "List shipments", perm: wms.PermShipmentView, q: wmsList, out: wms.ShipmentRow{}, wrap: wrapItems},
 			{m: "GET", p: "/counts", sum: "List counts", perm: wms.PermCountView, q: wmsList, out: wms.CountRow{}, wrap: wrapItems},
 			{m: "GET", p: "/transfers", sum: "List transfers", perm: wms.PermTransferView, q: wmsList, out: wms.TransferRow{}, wrap: wrapItems},
+			{m: "GET", p: "/gate-entries", sum: "Vehicles in the gate register", desc: "status=in: inside now; out: left; empty: both.", perm: wms.PermGateEntryView, q: wmsList, out: wms.GateRow{}, wrap: wrapItems},
+			{m: "GET", p: "/counts/{id}", sum: "Get a count with its lines", perm: wms.PermCountView, out: wms.CountDetail{}},
+			{m: "GET", p: "/transfers/{id}", sum: "Get a transfer with its lines", perm: wms.PermTransferView, out: wms.TransferDetail{}},
 			{m: "GET", p: "/tasks/mine", sum: "My open tasks (handheld)", perm: wms.PermTaskRead, q: qs("warehouse_id:uuid!"), out: wms.TaskView{}, wrap: wrapData},
 			{m: "POST", p: "/tasks/{id}/start", sum: "Start a task", perm: wms.PermTaskExecute, out: wms.Task{}, st: 200},
 			{m: "POST", p: "/tasks/{id}/confirm", sum: "Confirm a task (scanned bin and item)", perm: wms.PermTaskExecute, in: wms_ConfirmRequest{}, out: wms.Task{}, st: 200},
@@ -765,6 +772,8 @@ func routeGroups() []group {
 			{m: "GET", p: "/scan/item", sum: "Scan an item barcode", perm: wms.PermTaskRead, q: qs("warehouse_id:uuid!", "barcode"), out: wms.ItemScan{}},
 			{m: "GET", p: "/bins", sum: "Bins of a warehouse", perm: wms.PermBinView, q: qs("warehouse_id:uuid!"), out: wms.Bin{}, wrap: wrapData},
 			{m: "POST", p: "/bins", sum: "Create a bin", perm: wms.PermBinCreate, in: wms.BinInput{}, out: wms.Bin{}},
+			{m: "PUT", p: "/bins/{id}", sum: "Change a location", desc: "Code, kind, capacity and pick order; level and place are fixed. Needs the version read.", perm: wms.PermBinEdit, in: wms.BinInput{}, out: wms.Bin{}},
+			{m: "DELETE", p: "/bins/{id}", sum: "Delete an empty location", desc: "Soft; 409 while it holds stock, has tasks, rules or locations inside, or is a system bin.", perm: wms.PermBinDelete},
 			{m: "POST", p: "/bins/freeze", sum: "Freeze or unfreeze bins", perm: wms.PermCountFreeze, in: struct {
 				WarehouseID uuid.UUID   `json:"warehouse_id"`
 				BinIDs      []uuid.UUID `json:"bin_ids"`
@@ -772,6 +781,8 @@ func routeGroups() []group {
 			}{}},
 			{m: "GET", p: "/putaway-rules", sum: "Putaway rules of a warehouse", perm: wms.PermBinView, q: qs("warehouse_id:uuid!"), out: wms.PutawayRuleRow{}, wrap: wrapData},
 			{m: "POST", p: "/putaway-rules", sum: "Add a putaway rule", perm: wms.PermPutawayRule, in: wms.PutawayRuleInput{}, out: common_IDResult{}},
+			{m: "PUT", p: "/putaway-rules/{id}", sum: "Change a putaway rule", desc: "Needs the version read.", perm: wms.PermPutawayEdit, in: wms.PutawayRuleInput{}, st: 204},
+			{m: "DELETE", p: "/putaway-rules/{id}", sum: "Delete a putaway rule", perm: wms.PermPutawayDelete},
 			{m: "POST", p: "/asns", sum: "Create an ASN", perm: wms.PermASNCreate, in: wms.ASNInput{}, out: wms.ASN{}},
 			{m: "GET", p: "/asns/{id}/receiving-list", sum: "Receiving list of an ASN", perm: wms.PermASNView, out: wms.ReceivingLine{}, wrap: wrapData},
 			{m: "POST", p: "/asns/{id}/receipts", sum: "Record a receipt against an ASN", perm: wms.PermASNReceive, in: wms.ReceiptInput{}, out: common_Status{}, st: 200},
@@ -793,6 +804,8 @@ func routeGroups() []group {
 			{m: "POST", p: "/kits/{id}/complete", sum: "Complete a kitting job (assembly)", perm: wms.PermKitComplete, in: date, out: wms.Kit{}, st: 200},
 			{m: "GET", p: "/replenishment-rules", sum: "Replenishment rules of a warehouse with what the pick bin holds", perm: wms.PermBinView, q: qs("warehouse_id:uuid!"), out: wms.ReplenishRuleRow{}, wrap: wrapData},
 			{m: "POST", p: "/replenishment-rules", sum: "Set a replenishment rule", perm: wms.PermBinEdit, in: wms.ReplenishRuleInput{}},
+			{m: "PUT", p: "/replenishment-rules/{id}", sum: "Change a replenishment rule", desc: "Needs the version read.", perm: wms.PermBinEdit, in: wms.ReplenishRuleUpdate{}, st: 204},
+			{m: "DELETE", p: "/replenishment-rules/{id}", sum: "Delete a replenishment rule", perm: wms.PermBinEdit},
 			{m: "POST", p: "/replenishment/run", sum: "Create replenishment tasks", perm: wms.PermTaskCreate, in: struct {
 				WarehouseID uuid.UUID `json:"warehouse_id"`
 			}{}, out: wms.Task{}, wrap: wrapData, st: 200},
@@ -811,14 +824,22 @@ func routeGroups() []group {
 
 		{tag: "hr", tagDesc: "Organisation, shifts, rosters, employees, attendance and leave. Dates in bodies are RFC 3339; in query strings YYYY-MM-DD.", prefix: "/api/v1/hr", sec: secCompany, ops: []op{
 			{m: "POST", p: "/departments", sum: "Create a department", perm: hr.PermOrgCreate, in: hr.OrgUnitInput{}, out: common_IDResult{}},
+			{m: "PUT", p: "/departments/{id}", sum: "Change a department", desc: "Needs the version read; 409 version_conflict when it changed.", perm: hr.PermOrgEdit, in: hr.OrgUnitInput{}, out: hr.OrgUnit{}},
+			{m: "DELETE", p: "/departments/{id}", sum: "Delete a department", desc: "Soft; 409 while it is in use.", perm: hr.PermOrgDelete},
 			{m: "POST", p: "/designations", sum: "Create a designation", perm: hr.PermOrgCreate, in: hr.OrgUnitInput{}, out: common_IDResult{}},
+			{m: "PUT", p: "/designations/{id}", sum: "Change a designation", desc: "Needs the version read; 409 version_conflict when it changed.", perm: hr.PermOrgEdit, in: hr.OrgUnitInput{}, out: hr.OrgUnit{}},
+			{m: "DELETE", p: "/designations/{id}", sum: "Delete a designation", desc: "Soft; 409 while it is in use.", perm: hr.PermOrgDelete},
 			{m: "POST", p: "/grades", sum: "Create a grade", perm: hr.PermOrgCreate, in: hr.OrgUnitInput{}, out: common_IDResult{}},
+			{m: "PUT", p: "/grades/{id}", sum: "Change a grade", desc: "Needs the version read; 409 version_conflict when it changed.", perm: hr.PermOrgEdit, in: hr.OrgUnitInput{}, out: hr.OrgUnit{}},
+			{m: "DELETE", p: "/grades/{id}", sum: "Delete a grade", desc: "Soft; 409 while it is in use.", perm: hr.PermOrgDelete},
 			{m: "GET", p: "/departments", sum: "List departments", desc: "cursor = last code of the previous page", perm: hr.PermOrgView, q: paging, out: hr.OrgUnit{}, wrap: wrapItems},
 			{m: "GET", p: "/designations", sum: "List designations", perm: hr.PermOrgView, q: paging, out: hr.OrgUnit{}, wrap: wrapItems},
 			{m: "GET", p: "/grades", sum: "List grades", perm: hr.PermOrgView, q: paging, out: hr.OrgUnit{}, wrap: wrapItems},
 			{m: "GET", p: "/shifts", sum: "List shifts", perm: hr.PermShiftView, q: paging, out: hr.ShiftRow{}, wrap: wrapItems},
 			{m: "GET", p: "/holidays", sum: "List holidays (any user of the company)", q: append(qs("from:date", "to:date"), paging...), out: hr.Holiday{}, wrap: wrapItems},
 			{m: "POST", p: "/shifts", sum: "Create a shift", perm: hr.PermShiftCreate, in: hr.ShiftInput{}, out: common_IDResult{}},
+			{m: "PUT", p: "/shifts/{id}", sum: "Change a shift", desc: "Needs the version read; 409 version_conflict when it changed.", perm: hr.PermShiftEdit, in: hr.ShiftInput{}, out: hr.ShiftRow{}},
+			{m: "DELETE", p: "/shifts/{id}", sum: "Delete a shift", desc: "Soft; 409 while it is in use.", perm: hr.PermShiftDelete},
 			{m: "POST", p: "/rosters", sum: "Set roster entries", perm: hr.PermRosterEdit, in: struct {
 				Entries []hr.RosterEntry `json:"entries"`
 			}{}},
@@ -826,6 +847,8 @@ func routeGroups() []group {
 				Written int `json:"written"`
 			}{}, st: 200},
 			{m: "POST", p: "/holidays", sum: "Add a holiday", perm: hr.PermHolidayCreate, in: hr.HolidayInput{}, out: common_IDResult{}},
+			{m: "PUT", p: "/holidays/{id}", sum: "Change a holiday", desc: "Needs the version read; 409 version_conflict when it changed.", perm: hr.PermHolidayEdit, in: hr.HolidayInput{}, out: hr.Holiday{}},
+			{m: "DELETE", p: "/holidays/{id}", sum: "Delete a holiday", desc: "Soft; 409 while it is in use.", perm: hr.PermHolidayDelete},
 			{m: "POST", p: "/devices", sum: "Register an attendance device", perm: hr.PermAttendanceEdit, in: struct {
 				BranchID uuid.UUID `json:"branch_id"`
 				DeviceID string    `json:"device_id"`
@@ -864,6 +887,8 @@ func routeGroups() []group {
 				desc: "Without hr.leave_request.view the caller must pass their own employee_id.",
 				q:    append(qs("status", "employee_id:uuid", "from:date", "to:date"), paging...), out: hr.LeaveRequestRow{}, wrap: wrapItems},
 			{m: "POST", p: "/leave/types", sum: "Create a leave type", perm: hr.PermLeaveTypeCreate, in: hr.LeaveTypeInput{}, out: common_IDResult{}},
+			{m: "PUT", p: "/leave/types/{id}", sum: "Change a leave type", desc: "Needs the version read; 409 version_conflict when it changed.", perm: hr.PermLeaveTypeEdit, in: hr.LeaveTypeInput{}, out: hr.LeaveType{}},
+			{m: "DELETE", p: "/leave/types/{id}", sum: "Delete a leave type", desc: "Soft; 409 while it is in use.", perm: hr.PermLeaveTypeDelete},
 			{m: "POST", p: "/leave/accrue", sum: "Accrue leave for a month", perm: hr.PermLeaveTypeEdit, in: struct {
 				Month time.Time `json:"month"`
 			}{}, out: struct {
@@ -881,6 +906,7 @@ func routeGroups() []group {
 
 		{tag: "payroll", tagDesc: "Salary components, structures, salaries, tax slabs, run inputs, loans, payroll runs and payslips. Responses are not cacheable.", prefix: "/api/v1/payroll", sec: secCompany, ops: []op{
 			{m: "POST", p: "/components", sum: "Create a salary component", perm: payroll.PermComponentCreate, in: payroll.ComponentInput{}, out: common_IDResult{}},
+			{m: "PUT", p: "/components/{id}", sum: "Change a salary component", desc: "Code, kind and calculation are fixed. Needs the version read.", perm: payroll.PermComponentEdit, in: payroll.ComponentUpdate{}, out: payroll.ComponentInfo{}},
 			{m: "POST", p: "/formulas/check", sum: "Check a component formula", perm: payroll.PermComponentCreate, in: struct {
 				Formula string `json:"formula"`
 			}{}, out: struct {
@@ -890,6 +916,7 @@ func routeGroups() []group {
 			}{}, st: 200},
 			{m: "POST", p: "/structures", sum: "Create a salary structure", perm: payroll.PermStructureCreate, in: payroll.StructureInput{}, out: common_IDResult{}},
 			{m: "POST", p: "/pay-groups", sum: "Create a pay group", perm: payroll.PermStructureCreate, in: payroll.PayGroupInput{}, out: common_IDResult{}},
+			{m: "PUT", p: "/pay-groups/{id}", sum: "Change a pay group", desc: "Needs the version read; 409 version_conflict when it changed.", perm: payroll.PermStructureEdit, in: payroll.PayGroupInput{}, out: payroll.PayGroup{}},
 			{m: "GET", p: "/components", sum: "List salary components", perm: payroll.PermComponentView, q: paging, out: payroll.ComponentInfo{}, wrap: wrapItems},
 			{m: "GET", p: "/structures", sum: "List salary structures with their lines", perm: payroll.PermStructureView, q: paging, out: payroll.StructureInfo{}, wrap: wrapItems},
 			{m: "GET", p: "/pay-groups", sum: "List pay groups", perm: payroll.PermStructureView, q: paging, out: payroll.PayGroup{}, wrap: wrapItems},

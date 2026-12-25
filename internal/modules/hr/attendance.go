@@ -740,7 +740,7 @@ func ComputeRangeTx(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, from, t
 		day    time.Time
 	}
 	holidays := map[holKey]decimal.Decimal{}
-	rows, err = tx.Query(ctx, `SELECT coalesce(branch_id, '00000000-0000-0000-0000-000000000000'::uuid), holiday_date, pay_multiplier FROM hr.holidays WHERE company_id = $1 AND holiday_date BETWEEN $2 AND $3`, companyID, from, to)
+	rows, err = tx.Query(ctx, `SELECT coalesce(branch_id, '00000000-0000-0000-0000-000000000000'::uuid), holiday_date, pay_multiplier FROM hr.holidays WHERE company_id = $1 AND holiday_date BETWEEN $2 AND $3 AND deleted_at IS NULL`, companyID, from, to)
 	if err != nil {
 		return 0, err
 	}

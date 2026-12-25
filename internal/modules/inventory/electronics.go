@@ -38,7 +38,7 @@ const (
 
 // SerialDoc says which document a serial event came from.
 type SerialDoc struct {
-	Type    string // vendor_bill, invoice, sales_return, warranty_claim
+	Type    string // vendor_bill, goods_receipt, invoice, sales_return, warranty_claim
 	ID      uuid.UUID
 	No      string
 	PartyID uuid.UUID
@@ -458,7 +458,9 @@ func (s *Service) SendClaimToVendor(ctx context.Context, id uuid.UUID, in ClaimS
 		}
 		vendor := in.VendorID
 		if vendor == uuid.Nil {
-			err := tx.QueryRow(ctx, `SELECT b.vendor_id FROM inventory.serials s JOIN purchase.vendor_bills b ON b.id = s.source_id WHERE s.id = $1`, c.SerialID).Scan(&vendor)
+			err := tx.QueryRow(ctx, `
+				SELECT coalesce(b.vendor_id, g.vendor_id) FROM inventory.serials s LEFT JOIN purchase.vendor_bills b ON b.id = s.source_id
+				LEFT JOIN purchase.grns g ON g.id = s.source_id WHERE s.id = $1 AND coalesce(b.vendor_id, g.vendor_id) IS NOT NULL`, c.SerialID).Scan(&vendor)
 			if errors.Is(err, pgx.ErrNoRows) {
 				return apperr.Validation("vendor_required", "choose the vendor to send the unit to")
 			}

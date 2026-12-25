@@ -23,6 +23,8 @@ type QCLine struct {
 	GRNLineID uuid.UUID   `json:"grn_line_id"`
 	Accepted  dec.Decimal `json:"accepted"`
 	Rejected  dec.Decimal `json:"rejected"`
+	// RejectedSerials name the rejected units of a serial item, one for each.
+	RejectedSerials []string `json:"rejected_serials,omitempty"`
 }
 
 // QCInput records QC decisions on a goods receipt.
@@ -106,7 +108,8 @@ func DecideQCTx(ctx context.Context, tx pgx.Tx, in QCInput) (QCResult, error) {
 		acc2, rej2 dec.Decimal
 		retLineID  uuid.UUID
 		value      dec.Decimal // receipt value of the rejected units
-		rejMove    int         // index of the rejection move, -1 when nothing is rejected
+		rejSerials []string
+		rejMove    int // index of the rejection move, -1 when nothing is rejected
 	}
 	ds := make([]decision, 0, len(in.Lines))
 	seen := map[uuid.UUID]bool{}
@@ -120,7 +123,7 @@ func DecideQCTx(ctx context.Context, tx pgx.Tx, in QCInput) (QCResult, error) {
 			return out, apperr.Validation("duplicate_line", "line %d decides a receipt line twice", i+1)
 		}
 		seen[gl.ID] = true
-		d := decision{gl: gl, acc: dec.Qty(l.Accepted), rej: dec.Qty(l.Rejected), rejMove: -1}
+		d := decision{gl: gl, acc: dec.Qty(l.Accepted), rej: dec.Qty(l.Rejected), rejSerials: l.RejectedSerials, rejMove: -1}
 		if d.acc.IsNegative() || d.rej.IsNegative() {
 			return out, apperr.Validation("bad_qty", "%s: quantities cannot be negative", gl.ItemName)
 		}
@@ -205,6 +208,10 @@ func DecideQCTx(ctx context.Context, tx pgx.Tx, in QCInput) (QCResult, error) {
 		pending, rejected := gl.QtyPending.Sub(d.acc).Sub(d.rej), gl.QtyRejected.Add(d.rej)
 		if _, err := tx.Exec(ctx, `UPDATE purchase.grn_lines SET qty_pending = $2, qty_rejected = $3, qc_status = $4 WHERE id = $1`,
 			gl.ID, pending, rejected, qcStatus(gl.Qty, pending, rejected)); err != nil {
+			return out, err
+		}
+		doc := inventory.SerialDoc{Type: "goods_receipt", ID: g.ID, No: g.DocNo, PartyID: g.VendorID}
+		if err := inventory.DecideSerials(ctx, tx, d.item, gl.ID, d.rej, d.rejSerials, pending.IsZero(), doc, date); err != nil {
 			return out, err
 		}
 		if d.rejMove < 0 {

@@ -66,9 +66,11 @@ type Bin struct {
 	CapacityWeight *dec.Decimal `json:"capacity_weight"`
 	PickSequence   int          `json:"pick_sequence"`
 	Frozen         bool         `json:"frozen"`
+	IsSystem       bool         `json:"is_system"` // RECV, QC, STAGE, DMG: part of the warehouse, cannot be renamed or deleted
+	Version        int          `json:"version"`
 }
 
-// BinInput creates a location node.
+// BinInput creates or changes a location node.
 type BinInput struct {
 	CompanyID      uuid.UUID    `json:"-"`
 	WarehouseID    uuid.UUID    `json:"warehouse_id"`
@@ -79,13 +81,14 @@ type BinInput struct {
 	CapacityQty    *dec.Decimal `json:"capacity_qty"`
 	CapacityWeight *dec.Decimal `json:"capacity_weight"`
 	PickSequence   int          `json:"pick_sequence"`
+	Version        int          `json:"version"` // required on update
 }
 
-const binCols = `id, warehouse_id, coalesce(parent_id, '00000000-0000-0000-0000-000000000000'::uuid), level, code, path, bin_type, capacity_qty, capacity_weight, pick_sequence, frozen`
+const binCols = `id, warehouse_id, coalesce(parent_id, '00000000-0000-0000-0000-000000000000'::uuid), level, code, path, bin_type, capacity_qty, capacity_weight, pick_sequence, frozen, is_system, version`
 
 func scanBin(row pgx.Row) (Bin, error) {
 	var b Bin
-	err := row.Scan(&b.ID, &b.WarehouseID, &b.ParentID, &b.Level, &b.Code, &b.Path, &b.BinType, &b.CapacityQty, &b.CapacityWeight, &b.PickSequence, &b.Frozen)
+	err := row.Scan(&b.ID, &b.WarehouseID, &b.ParentID, &b.Level, &b.Code, &b.Path, &b.BinType, &b.CapacityQty, &b.CapacityWeight, &b.PickSequence, &b.Frozen, &b.IsSystem, &b.Version)
 	return b, err
 }
 
@@ -126,6 +129,9 @@ func CreateBinTx(ctx context.Context, tx pgx.Tx, in BinInput) (Bin, error) {
 	}
 	if in.BinType == "" {
 		in.BinType = BinBulk
+	}
+	if err := in.check(); err != nil {
+		return Bin{}, err
 	}
 	var maxDepth int
 	if err := tx.QueryRow(ctx, `SELECT bin_depth FROM core.warehouses WHERE id = $1 AND company_id = $2`, in.WarehouseID, in.CompanyID).Scan(&maxDepth); err != nil {

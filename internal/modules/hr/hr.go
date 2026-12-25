@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/shopspring/decimal"
 
 	"github.com/erp/erp/internal/platform/audit"
 	"github.com/erp/erp/internal/platform/auth"
@@ -33,16 +34,23 @@ const (
 	PermEmployeeEdit      = "hr.employee.edit"
 	PermEmployeeDelete    = "hr.employee.delete"
 	PermOrgCreate         = "hr.department.create" // departments, designations, grades
+	PermOrgEdit           = "hr.department.edit"
+	PermOrgDelete         = "hr.department.delete"
 	PermShiftCreate       = "hr.shift.create"
+	PermShiftEdit         = "hr.shift.edit"
+	PermShiftDelete       = "hr.shift.delete"
 	PermRosterEdit        = "hr.roster.edit"
 	PermHolidayCreate     = "hr.holiday.create"
+	PermHolidayEdit       = "hr.holiday.edit"
+	PermHolidayDelete     = "hr.holiday.delete"
 	PermAttendanceView    = "hr.attendance.view"
 	PermAttendanceCreate  = "hr.attendance.create"      // punch for someone else, kiosk, biometric import
 	PermAttendanceEdit    = "hr.attendance.edit"        // compute days, register devices
 	PermAttendanceApprove = "hr.attendance.approve"     // review manual and outside-geofence punches
 	PermAttendanceManual  = "hr.attendance.edit_manual" // correct a day by hand
 	PermLeaveTypeCreate   = "hr.leave_type.create"
-	PermLeaveTypeEdit     = "hr.leave_type.edit" // accrual and year end
+	PermLeaveTypeEdit     = "hr.leave_type.edit" // the type itself, accrual and year end
+	PermLeaveTypeDelete   = "hr.leave_type.delete"
 	PermLeaveView         = "hr.leave_request.view"
 	PermLeaveCreate       = "hr.leave_request.create" // ask for leave for someone else
 	PermLeaveApprove      = "hr.leave_request.approve"
@@ -128,12 +136,36 @@ func nullStr(s string) *string {
 
 // ---------- organisation masters ----------
 
-// OrgUnitInput creates a department, designation or grade.
+// OrgUnitInput creates or changes a department, designation or grade.
 type OrgUnitInput struct {
 	CompanyID uuid.UUID `json:"company_id"`
 	Code      string    `json:"code"`
 	Name      string    `json:"name"`
-	ParentID  uuid.UUID `json:"parent_id"`
+	ParentID  uuid.UUID `json:"parent_id"` // departments only
+	Version   int       `json:"version"`   // required on update
+}
+
+// parentDepartment checks that a department can be placed under parent: the parent is a department of
+// the same company and not the department itself or one below it.
+func parentDepartment(ctx context.Context, tx pgx.Tx, companyID, deptID, parentID uuid.UUID) error {
+	if parentID == uuid.Nil {
+		return nil
+	}
+	var found, below bool
+	if err := tx.QueryRow(ctx, `
+		WITH RECURSIVE up AS (
+			SELECT id, parent_id FROM hr.departments WHERE id = $1 AND company_id = $2 AND deleted_at IS NULL
+			UNION SELECT d.id, d.parent_id FROM hr.departments d JOIN up ON d.id = up.parent_id)
+		SELECT EXISTS (SELECT 1 FROM up), EXISTS (SELECT 1 FROM up WHERE id = $3)`, parentID, companyID, deptID).Scan(&found, &below); err != nil {
+		return err
+	}
+	if !found {
+		return apperr.NotFound("parent department")
+	}
+	if below {
+		return apperr.Validation("department_loop", "a department cannot be placed under itself or a department below it")
+	}
+	return nil
 }
 
 func (s *Service) createOrgUnit(ctx context.Context, table string, in OrgUnitInput) (uuid.UUID, error) {
@@ -145,6 +177,9 @@ func (s *Service) createOrgUnit(ctx context.Context, table string, in OrgUnitInp
 		}
 		var err error
 		if table == "departments" {
+			if err := parentDepartment(ctx, tx, in.CompanyID, newID, in.ParentID); err != nil {
+				return err
+			}
 			_, err = tx.Exec(ctx, `INSERT INTO hr.departments (id, tenant_id, company_id, code, name, parent_id, created_by, updated_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $7)`,
 				newID, id.TenantID, in.CompanyID, in.Code, in.Name, nullUUID(in.ParentID), nullUUID(id.UserID))
 		} else {
@@ -202,6 +237,50 @@ type ShiftInput struct {
 	BreakMinutes   int       `json:"break_minutes"`
 	HalfDayMinutes int       `json:"half_day_minutes"`
 	OT             OTRules   `json:"ot_rules"`
+	Version        int       `json:"version"` // required on update
+}
+
+// shiftValues are the checked column values of a shift.
+type shiftValues struct {
+	start, end string
+	night      bool
+	half       *int
+	rules      []byte
+}
+
+// check validates a shift and returns its column values. A shift whose end is not after its start is a
+// night shift.
+func (in *ShiftInput) check() (shiftValues, error) {
+	var v shiftValues
+	start, err := parseHM(in.Start)
+	if err != nil {
+		return v, err
+	}
+	end, err := parseHM(in.End)
+	if err != nil {
+		return v, err
+	}
+	in.Code, in.Name = strings.TrimSpace(in.Code), strings.TrimSpace(in.Name)
+	if in.Code == "" || in.Name == "" {
+		return v, apperr.Validation("code_and_name_required", "code and name are required")
+	}
+	if in.GraceMinutes < 0 || in.BreakMinutes < 0 {
+		return v, apperr.Validation("bad_minutes", "grace and break minutes cannot be negative")
+	}
+	for _, seg := range in.OT.Segments {
+		if _, err := parseHM(seg[0]); err != nil {
+			return v, err
+		}
+		if _, err := parseHM(seg[1]); err != nil {
+			return v, err
+		}
+	}
+	v.rules, _ = json.Marshal(in.OT)
+	if in.HalfDayMinutes > 0 {
+		v.half = &in.HalfDayMinutes
+	}
+	v.start, v.end, v.night = fmtHM(start), fmtHM(end), end <= start
+	return v, nil
 }
 
 func parseHM(s string) (int, error) {
@@ -216,41 +295,18 @@ func parseHM(s string) (int, error) {
 
 func fmtHM(m int) string { return fmt.Sprintf("%02d:%02d", m/60, m%60) }
 
-// CreateShift creates a shift. A shift whose end is not after its start is a night shift.
+// CreateShift creates a shift.
 func (s *Service) CreateShift(ctx context.Context, in ShiftInput) (uuid.UUID, error) {
 	newID := ids.New()
 	err := s.tx(ctx, PermShiftCreate, func(ctx context.Context, tx pgx.Tx, id tenancy.Identity) error {
-		start, err := parseHM(in.Start)
+		v, err := in.check()
 		if err != nil {
 			return err
-		}
-		end, err := parseHM(in.End)
-		if err != nil {
-			return err
-		}
-		if in.Code == "" || in.Name == "" {
-			return apperr.Validation("code_and_name_required", "code and name are required")
-		}
-		if in.GraceMinutes < 0 || in.BreakMinutes < 0 {
-			return apperr.Validation("bad_minutes", "grace and break minutes cannot be negative")
-		}
-		for _, seg := range in.OT.Segments {
-			if _, err := parseHM(seg[0]); err != nil {
-				return err
-			}
-			if _, err := parseHM(seg[1]); err != nil {
-				return err
-			}
-		}
-		rules, _ := json.Marshal(in.OT)
-		var half *int
-		if in.HalfDayMinutes > 0 {
-			half = &in.HalfDayMinutes
 		}
 		_, err = tx.Exec(ctx, `
 			INSERT INTO hr.shifts (id, tenant_id, company_id, code, name, start_time, end_time, grace_minutes, break_minutes, half_day_minutes, is_night, ot_rules, created_by, updated_by)
 			VALUES ($1, $2, $3, $4, $5, $6::time, $7::time, $8, $9, $10, $11, $12, $13, $13)`,
-			newID, id.TenantID, in.CompanyID, in.Code, in.Name, fmtHM(start), fmtHM(end), in.GraceMinutes, in.BreakMinutes, half, end <= start, rules, nullUUID(id.UserID))
+			newID, id.TenantID, in.CompanyID, in.Code, in.Name, v.start, v.end, in.GraceMinutes, in.BreakMinutes, v.half, v.night, v.rules, nullUUID(id.UserID))
 		if uniqueViolation(err) {
 			return apperr.Conflict("duplicate_code", "shift code %s is already used", in.Code)
 		}
@@ -330,21 +386,42 @@ type HolidayInput struct {
 	Date          time.Time `json:"holiday_date"`
 	Name          string    `json:"name"`
 	PayMultiplier string    `json:"pay_multiplier"` // decimal string, default 2
+	Version       int       `json:"version"`        // required on update
+}
+
+// check validates a holiday; the branch must be one of the company's.
+func (in *HolidayInput) check(ctx context.Context, tx pgx.Tx) error {
+	in.Name = strings.TrimSpace(in.Name)
+	if in.Name == "" {
+		return apperr.Validation("name_required", "holiday name is required")
+	}
+	if in.PayMultiplier == "" {
+		in.PayMultiplier = "2"
+	}
+	if m, err := decimal.NewFromString(in.PayMultiplier); err != nil || m.IsNegative() {
+		return apperr.Validation("bad_pay_multiplier", "the pay multiplier must be a number, zero or more")
+	}
+	if in.BranchID != uuid.Nil {
+		var ok bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM core.branches WHERE id = $1 AND company_id = $2)`, in.BranchID, in.CompanyID).Scan(&ok); err != nil {
+			return err
+		}
+		if !ok {
+			return apperr.NotFound("branch")
+		}
+	}
+	return nil
 }
 
 // AddHoliday records a holiday.
 func (s *Service) AddHoliday(ctx context.Context, in HolidayInput) (uuid.UUID, error) {
 	newID := ids.New()
 	err := s.tx(ctx, PermHolidayCreate, func(ctx context.Context, tx pgx.Tx, id tenancy.Identity) error {
-		if in.Name == "" {
-			return apperr.Validation("name_required", "holiday name is required")
-		}
-		mult := in.PayMultiplier
-		if mult == "" {
-			mult = "2"
+		if err := in.check(ctx, tx); err != nil {
+			return err
 		}
 		_, err := tx.Exec(ctx, `INSERT INTO hr.holidays (id, tenant_id, company_id, branch_id, holiday_date, name, pay_multiplier) VALUES ($1, $2, $3, $4, $5, $6, $7::numeric)`,
-			newID, id.TenantID, in.CompanyID, nullUUID(in.BranchID), DateOf(in.Date), in.Name, mult)
+			newID, id.TenantID, in.CompanyID, nullUUID(in.BranchID), DateOf(in.Date), in.Name, in.PayMultiplier)
 		if uniqueViolation(err) {
 			return apperr.Conflict("duplicate_holiday", "a holiday already exists on that date")
 		}

@@ -245,7 +245,7 @@ func (s *Service) CancelBill(ctx context.Context, in CancelInput) (Bill, error) 
 				version = version + 1, updated_at = now(), updated_by = $2 WHERE id = $1`, b.ID, nullUUID(id.UserID), in.Reason); err != nil {
 			return err
 		}
-		if err := inventory.DropSerials(ctx, tx, b.ID); err != nil {
+		if err := inventory.DropSerials(ctx, tx, "vendor_bill", b.ID); err != nil {
 			return err
 		}
 		if out, err = loadBill(ctx, tx, companyID, b.ID, false); err != nil {
@@ -355,6 +355,9 @@ func (s *Service) CancelGRN(ctx context.Context, in CancelInput) (GRN, error) {
 		}
 		if _, err := tx.Exec(ctx, `UPDATE purchase.grns SET status = 'cancelled', notes = coalesce(notes || E'\n', '') || $2, updated_at = now(), version = version + 1 WHERE id = $1`,
 			g.ID, "Cancelled: "+in.Reason); err != nil {
+			return err
+		}
+		if err := inventory.DropSerials(ctx, tx, "goods_receipt", g.ID); err != nil {
 			return err
 		}
 		if err := refreshOrderStatus(ctx, tx, g.OrderID); err != nil {

@@ -405,7 +405,9 @@ type QCLine struct {
 	Quarantined dec.Decimal `json:"quarantined"`   // stays in qc; the lot is put on quarantine
 	Qty2PerQty  dec.Decimal `json:"qty2_per_qty"`  // secondary quantity per unit, for dual-unit items (not on a GRN line)
 	RejectBinID uuid.UUID   `json:"reject_bin_id"` // optional: rejected stock is moved to this bin (not on a GRN line)
-	Reason      string      `json:"reason"`
+	// RejectedSerials are the serial numbers of the rejected units of a serial item, on a GRN line.
+	RejectedSerials []string `json:"rejected_serials,omitempty"`
+	Reason          string   `json:"reason"`
 }
 
 // QCInput is a quality inspection.
@@ -573,7 +575,7 @@ func InspectTx(ctx context.Context, tx pgx.Tx, in QCInput) (QCResult, error) {
 				grns = append(grns, g)
 			}
 			if decided.IsPositive() {
-				g.lines = append(g.lines, purchase.QCLine{GRNLineID: l.GRNLineID, Accepted: l.Accepted, Rejected: l.Rejected})
+				g.lines = append(g.lines, purchase.QCLine{GRNLineID: l.GRNLineID, Accepted: l.Accepted, Rejected: l.Rejected, RejectedSerials: l.RejectedSerials})
 			}
 			if l.Rejected.IsPositive() && !slices.Contains(g.reasons, l.Reason) {
 				g.reasons = append(g.reasons, l.Reason)
@@ -654,7 +656,59 @@ type PutawayRuleInput struct {
 	Strategy    string    `json:"strategy"`
 	// BinID: fixed_bin: the bin. by_category: the zone (any node of the tree) reserved for the
 	// category. Not used by consolidate and nearest_empty.
-	BinID uuid.UUID `json:"bin_id"`
+	BinID   uuid.UUID `json:"bin_id"`
+	Version int       `json:"version"` // required on update
+}
+
+// check validates a putaway rule: the item, the category and the location must be the company's.
+func (in *PutawayRuleInput) check(ctx context.Context, tx pgx.Tx) error {
+	if in.ItemID != uuid.Nil {
+		var ok bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM inventory.items WHERE id = $1 AND company_id = $2)`, in.ItemID, in.CompanyID).Scan(&ok); err != nil {
+			return err
+		}
+		if !ok {
+			return apperr.NotFound("item")
+		}
+	}
+	if in.CategoryID != uuid.Nil {
+		var ok bool
+		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM inventory.item_categories WHERE id = $1 AND company_id = $2)`, in.CategoryID, in.CompanyID).Scan(&ok); err != nil {
+			return err
+		}
+		if !ok {
+			return apperr.NotFound("category")
+		}
+	}
+	switch in.Strategy {
+	case PutawayFixedBin:
+		b, err := GetBin(ctx, tx, in.BinID)
+		if err != nil {
+			return err
+		}
+		if b.Level != "bin" || b.WarehouseID != in.WarehouseID {
+			return apperr.Validation("bad_rule", "a fixed-bin rule needs a bin of this warehouse")
+		}
+	case PutawayByCategory:
+		if in.CategoryID == uuid.Nil || in.BinID == uuid.Nil {
+			return apperr.Validation("bad_rule", "a by-category rule needs a category and a zone")
+		}
+		b, err := GetBin(ctx, tx, in.BinID)
+		if err != nil {
+			return err
+		}
+		if b.WarehouseID != in.WarehouseID {
+			return apperr.Validation("bad_rule", "the zone of a by-category rule must be in this warehouse")
+		}
+	case PutawayConsolidate, PutawayNearestEmpty:
+		in.BinID = uuid.Nil
+	default:
+		return apperr.Validation("bad_rule", "unknown putaway strategy %q", in.Strategy)
+	}
+	if in.Priority == 0 {
+		in.Priority = 100
+	}
+	return nil
 }
 
 // AddPutawayRule adds a putaway rule and returns its id.
@@ -662,25 +716,8 @@ func (s *Service) AddPutawayRule(ctx context.Context, in PutawayRuleInput) (uuid
 	ruleID := ids.New()
 	err := s.tx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		id, _ := tenancy.From(ctx)
-		switch in.Strategy {
-		case PutawayFixedBin:
-			b, err := GetBin(ctx, tx, in.BinID)
-			if err != nil {
-				return err
-			}
-			if b.Level != "bin" || b.WarehouseID != in.WarehouseID {
-				return apperr.Validation("bad_rule", "a fixed-bin rule needs a bin of this warehouse")
-			}
-		case PutawayByCategory:
-			if in.CategoryID == uuid.Nil || in.BinID == uuid.Nil {
-				return apperr.Validation("bad_rule", "a by-category rule needs a category and a zone")
-			}
-		case PutawayConsolidate, PutawayNearestEmpty:
-		default:
-			return apperr.Validation("bad_rule", "unknown putaway strategy %q", in.Strategy)
-		}
-		if in.Priority == 0 {
-			in.Priority = 100
+		if err := in.check(ctx, tx); err != nil {
+			return err
 		}
 		_, err := tx.Exec(ctx, `
 			INSERT INTO wms.putaway_rules (id, tenant_id, company_id, warehouse_id, priority, item_id, category_id, strategy, bin_id)

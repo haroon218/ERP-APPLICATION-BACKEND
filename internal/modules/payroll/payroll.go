@@ -285,7 +285,7 @@ func loadPlan(ctx context.Context, tx pgx.Tx, structureID uuid.UUID) (*Plan, err
 
 // ---------- pay groups ----------
 
-// PayGroupInput creates a pay group: employees paid together on one calendar.
+// PayGroupInput creates or changes a pay group: employees paid together on one calendar.
 type PayGroupInput struct {
 	CompanyID         uuid.UUID       `json:"company_id"`
 	Code              string          `json:"code"`
@@ -298,33 +298,42 @@ type PayGroupInput struct {
 	// PayWithoutAttendance: no attendance is kept; only days marked absent or unpaid leave (and days
 	// outside employment) are unpaid. Off: a day without attendance is absent.
 	PayWithoutAttendance bool `json:"pay_without_attendance"`
+	// IsActive switches the group on or off on update (left out: unchanged).
+	IsActive *bool `json:"is_active,omitempty"`
+	Version  int   `json:"version"` // required on update
+}
+
+// check validates a pay group and fills in the defaults.
+func (in *PayGroupInput) check() error {
+	in.Code, in.Name = strings.TrimSpace(in.Code), strings.TrimSpace(in.Name)
+	if in.Code == "" {
+		return apperr.Validation("code_required", "a pay group needs a code")
+	}
+	if in.Name == "" {
+		in.Name = in.Code
+	}
+	switch in.Frequency {
+	case "monthly", "semi_monthly", "biweekly", "weekly", "daily":
+	default:
+		return apperr.Validation("bad_frequency", "unknown pay frequency %q", in.Frequency)
+	}
+	if in.Country == "" {
+		in.Country = "PK"
+	}
+	if in.TaxYearStartMonth == 0 {
+		in.TaxYearStartMonth = 7
+	}
+	if in.TaxYearStartMonth < 1 || in.TaxYearStartMonth > 12 || in.NetRounding.IsNegative() {
+		return apperr.Validation("bad_pay_group", "tax year start month must be 1 to 12 and rounding cannot be negative")
+	}
+	return in.Calendar.Validate()
 }
 
 // CreatePayGroup creates a pay group.
 func (s *Service) CreatePayGroup(ctx context.Context, in PayGroupInput) (uuid.UUID, error) {
 	newID := ids.New()
 	err := s.tx(ctx, PermStructureCreate, func(ctx context.Context, tx pgx.Tx, id tenancy.Identity) error {
-		if in.Code == "" {
-			return apperr.Validation("code_required", "a pay group needs a code")
-		}
-		if in.Name == "" {
-			in.Name = in.Code
-		}
-		switch in.Frequency {
-		case "monthly", "semi_monthly", "biweekly", "weekly", "daily":
-		default:
-			return apperr.Validation("bad_frequency", "unknown pay frequency %q", in.Frequency)
-		}
-		if in.Country == "" {
-			in.Country = "PK"
-		}
-		if in.TaxYearStartMonth == 0 {
-			in.TaxYearStartMonth = 7
-		}
-		if in.TaxYearStartMonth < 1 || in.TaxYearStartMonth > 12 || in.NetRounding.IsNegative() {
-			return apperr.Validation("bad_pay_group", "tax year start month must be 1 to 12 and rounding cannot be negative")
-		}
-		if err := in.Calendar.Validate(); err != nil {
+		if err := in.check(); err != nil {
 			return err
 		}
 		_, err := tx.Exec(ctx, `INSERT INTO payroll.pay_groups (id, tenant_id, company_id, code, name, frequency, country, tax_year_start_month, net_rounding, calendar, pay_without_attendance) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,

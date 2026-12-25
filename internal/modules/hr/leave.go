@@ -31,41 +31,53 @@ type LeavePolicy struct {
 // tracksBalance says whether requests are checked against a balance.
 func (p LeavePolicy) tracksBalance() bool { return p.Accrual != "" && p.Accrual != "none" }
 
-// LeaveTypeInput creates a leave type.
+// LeaveTypeInput creates or changes a leave type.
 type LeaveTypeInput struct {
 	CompanyID uuid.UUID   `json:"company_id"`
 	Code      string      `json:"code"`
 	Name      string      `json:"name"`
 	IsPaid    bool        `json:"is_paid"`
 	Policy    LeavePolicy `json:"policy"`
+	// IsActive switches the type on or off on update (left out: unchanged). Staff cannot ask for leave
+	// of a type that is off, and it no longer accrues.
+	IsActive *bool `json:"is_active,omitempty"`
+	Version  int   `json:"version"` // required on update
+}
+
+// check validates a leave type and its policy.
+func (in *LeaveTypeInput) check() error {
+	in.Code, in.Name = strings.TrimSpace(in.Code), strings.TrimSpace(in.Name)
+	if in.Code == "" || in.Name == "" {
+		return apperr.Validation("code_and_name_required", "code and name are required")
+	}
+	p := in.Policy
+	switch p.Accrual {
+	case "", "none":
+	case "yearly_upfront", "monthly":
+		if !p.DaysPerYear.IsPositive() {
+			return apperr.Validation("days_per_year_required", "days per year must be more than zero")
+		}
+	case "per_days_worked":
+		if p.PerDaysWorked <= 0 {
+			return apperr.Validation("per_days_worked_required", "days worked per leave day must be more than zero")
+		}
+	default:
+		return apperr.Validation("bad_accrual", "unknown accrual method %q", p.Accrual)
+	}
+	if p.CarryForwardMax.IsNegative() || p.MaxConsecutive < 0 {
+		return apperr.Validation("bad_policy", "policy limits cannot be negative")
+	}
+	return nil
 }
 
 // CreateLeaveType creates a leave type with its policy.
 func (s *Service) CreateLeaveType(ctx context.Context, in LeaveTypeInput) (uuid.UUID, error) {
 	newID := ids.New()
 	err := s.tx(ctx, PermLeaveTypeCreate, func(ctx context.Context, tx pgx.Tx, id tenancy.Identity) error {
-		in.Code, in.Name = strings.TrimSpace(in.Code), strings.TrimSpace(in.Name)
-		if in.Code == "" || in.Name == "" {
-			return apperr.Validation("code_and_name_required", "code and name are required")
+		if err := in.check(); err != nil {
+			return err
 		}
-		p := in.Policy
-		switch p.Accrual {
-		case "", "none":
-		case "yearly_upfront", "monthly":
-			if !p.DaysPerYear.IsPositive() {
-				return apperr.Validation("days_per_year_required", "days per year must be more than zero")
-			}
-		case "per_days_worked":
-			if p.PerDaysWorked <= 0 {
-				return apperr.Validation("per_days_worked_required", "days worked per leave day must be more than zero")
-			}
-		default:
-			return apperr.Validation("bad_accrual", "unknown accrual method %q", p.Accrual)
-		}
-		if p.CarryForwardMax.IsNegative() || p.MaxConsecutive < 0 {
-			return apperr.Validation("bad_policy", "policy limits cannot be negative")
-		}
-		raw, _ := json.Marshal(p)
+		raw, _ := json.Marshal(in.Policy)
 		_, err := tx.Exec(ctx, `INSERT INTO hr.leave_types (id, tenant_id, company_id, code, name, is_paid, policy) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
 			newID, id.TenantID, in.CompanyID, in.Code, in.Name, in.IsPaid, raw)
 		if uniqueViolation(err) {
@@ -214,7 +226,7 @@ func (s *Service) Balances(ctx context.Context, employeeID uuid.UUID, year int) 
 		rows, err := tx.Query(ctx, `
 			SELECT b.leave_type_id, t.code, b.year, b.opening, b.accrued, b.taken, b.encashed, b.lapsed, b.balance
 			FROM hr.leave_balances b JOIN hr.leave_types t ON t.id = b.leave_type_id
-			WHERE b.employee_id = $1 AND b.year = $2 ORDER BY t.code`, employeeID, year)
+			WHERE b.employee_id = $1 AND b.year = $2 AND t.deleted_at IS NULL ORDER BY t.code`, employeeID, year)
 		if err != nil {
 			return err
 		}
@@ -252,7 +264,8 @@ func workingDays(ctx context.Context, tx pgx.Tx, employeeID uuid.UUID, from, to 
 		LEFT JOIN hr.rosters r ON r.employee_id = e.id AND r.work_date = g.d::date
 		WHERE e.id = $1
 		  AND NOT coalesce(r.is_off, extract(dow FROM g.d)::int = ANY(e.weekly_off))
-		  AND NOT EXISTS (SELECT 1 FROM hr.holidays h WHERE h.company_id = e.company_id AND h.holiday_date = g.d::date AND (h.branch_id IS NULL OR h.branch_id = e.branch_id))`,
+		  AND NOT EXISTS (SELECT 1 FROM hr.holidays h WHERE h.company_id = e.company_id AND h.holiday_date = g.d::date AND (h.branch_id IS NULL OR h.branch_id = e.branch_id)
+		    AND h.deleted_at IS NULL)`,
 		employeeID, from, to).Scan(&n)
 	return n, err
 }
@@ -505,7 +518,7 @@ func (s *Service) YearEnd(ctx context.Context, companyID uuid.UUID, year int) er
 				UPDATE hr.leave_balances b
 				SET lapsed = b.lapsed + greatest(b.balance - coalesce((t.policy->>'carry_forward_max')::numeric, 0), 0), updated_at = now()
 				FROM hr.leave_types t
-				WHERE t.id = b.leave_type_id AND b.company_id = $2 AND b.year = $3
+				WHERE t.id = b.leave_type_id AND t.deleted_at IS NULL AND b.company_id = $2 AND b.year = $3
 				RETURNING b.employee_id, b.leave_type_id,
 				          greatest(least(b.opening + b.accrued - b.taken - b.encashed - b.lapsed, b.opening + b.accrued - b.taken - b.encashed), 0) AS carry
 			)

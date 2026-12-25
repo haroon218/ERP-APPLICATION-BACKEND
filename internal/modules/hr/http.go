@@ -77,6 +77,17 @@ func withID(fn func(r *http.Request, id uuid.UUID) (any, error)) http.HandlerFun
 	})
 }
 
+// putID builds a handler for a route with an {id} and a JSON body.
+func putID[T any](fn func(r *http.Request, id uuid.UUID, in T) (any, error)) http.HandlerFunc {
+	return post(http.StatusOK, func(r *http.Request, in T) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return fn(r, id, in)
+	})
+}
+
 func queryDate(r *http.Request, name string) (time.Time, error) {
 	t, err := time.Parse("2006-01-02", r.URL.Query().Get(name))
 	if err != nil {
@@ -150,6 +161,15 @@ func (s *Service) Routes() chi.Router {
 	need(PermOrgCreate).Post("/departments", unit(func(r *http.Request, in OrgUnitInput) (uuid.UUID, error) { return s.CreateDepartment(r.Context(), in) }))
 	need(PermOrgCreate).Post("/designations", unit(func(r *http.Request, in OrgUnitInput) (uuid.UUID, error) { return s.CreateDesignation(r.Context(), in) }))
 	need(PermOrgCreate).Post("/grades", unit(func(r *http.Request, in OrgUnitInput) (uuid.UUID, error) { return s.CreateGrade(r.Context(), in) }))
+	for _, kind := range []string{"departments", "designations", "grades"} {
+		need(PermOrgEdit).Put("/"+kind+"/{id}", putID(func(r *http.Request, id uuid.UUID, in OrgUnitInput) (any, error) {
+			in.CompanyID = companyOf(r)
+			return s.UpdateOrgUnit(r.Context(), kind, id, in)
+		}))
+		need(PermOrgDelete).Delete("/"+kind+"/{id}", withID(func(r *http.Request, id uuid.UUID) (any, error) {
+			return nil, s.DeleteOrgUnit(r.Context(), companyOf(r), kind, id)
+		}))
+	}
 	orgList := func(kind string) http.HandlerFunc {
 		return page(100, 500, func(r *http.Request, after string, limit int) ([]OrgUnit, error) {
 			return s.ListOrgUnits(r.Context(), companyOf(r), kind, after, limit)
@@ -177,6 +197,13 @@ func (s *Service) Routes() chi.Router {
 		in.CompanyID = companyOf(r)
 		id, err := s.CreateShift(r.Context(), in)
 		return idOut{id}, err
+	}))
+	need(PermShiftEdit).Put("/shifts/{id}", putID(func(r *http.Request, id uuid.UUID, in ShiftInput) (any, error) {
+		in.CompanyID = companyOf(r)
+		return s.UpdateShift(r.Context(), id, in)
+	}))
+	need(PermShiftDelete).Delete("/shifts/{id}", withID(func(r *http.Request, id uuid.UUID) (any, error) {
+		return nil, s.DeleteShift(r.Context(), companyOf(r), id)
 	}))
 	need(PermRosterEdit).Post("/rosters", post(http.StatusOK, func(r *http.Request, in struct {
 		Entries []RosterEntry `json:"entries"`
@@ -209,6 +236,13 @@ func (s *Service) Routes() chi.Router {
 		in.CompanyID = companyOf(r)
 		id, err := s.AddHoliday(r.Context(), in)
 		return idOut{id}, err
+	}))
+	need(PermHolidayEdit).Put("/holidays/{id}", putID(func(r *http.Request, id uuid.UUID, in HolidayInput) (any, error) {
+		in.CompanyID = companyOf(r)
+		return s.UpdateHoliday(r.Context(), id, in)
+	}))
+	need(PermHolidayDelete).Delete("/holidays/{id}", withID(func(r *http.Request, id uuid.UUID) (any, error) {
+		return nil, s.DeleteHoliday(r.Context(), companyOf(r), id)
 	}))
 	need(PermAttendanceEdit).Post("/devices", post(http.StatusOK, func(r *http.Request, in struct {
 		BranchID uuid.UUID `json:"branch_id"`
@@ -360,6 +394,13 @@ func (s *Service) Routes() chi.Router {
 		in.CompanyID = companyOf(r)
 		id, err := s.CreateLeaveType(r.Context(), in)
 		return idOut{id}, err
+	}))
+	need(PermLeaveTypeEdit).Put("/leave/types/{id}", putID(func(r *http.Request, id uuid.UUID, in LeaveTypeInput) (any, error) {
+		in.CompanyID = companyOf(r)
+		return s.UpdateLeaveType(r.Context(), id, in)
+	}))
+	need(PermLeaveTypeDelete).Delete("/leave/types/{id}", withID(func(r *http.Request, id uuid.UUID) (any, error) {
+		return nil, s.DeleteLeaveType(r.Context(), companyOf(r), id)
 	}))
 	need(PermLeaveTypeEdit).Post("/leave/accrue", post(http.StatusOK, func(r *http.Request, in struct {
 		Month time.Time `json:"month"`

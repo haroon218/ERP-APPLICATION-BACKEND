@@ -25,10 +25,14 @@ const (
 	PermBinView         = "wms.bin.view"
 	PermBinCreate       = "wms.bin.create"
 	PermBinEdit         = "wms.bin.edit"
+	PermBinDelete       = "wms.bin.delete"
 	PermPutawayRule     = "wms.putaway_rule.create"
+	PermPutawayEdit     = "wms.putaway_rule.edit"
+	PermPutawayDelete   = "wms.putaway_rule.delete"
 	PermASNCreate       = "wms.asn.create"
 	PermASNView         = "wms.asn.view"
 	PermASNReceive      = "wms.asn.post"
+	PermGateEntryView   = "wms.gate_entry.view"
 	PermGateEntry       = "wms.gate_entry.create"
 	PermGateEntryEdit   = "wms.gate_entry.edit"
 	PermQCDecide        = "wms.qc.decide"
@@ -88,6 +92,24 @@ func (s *Service) Routes() chi.Router {
 	}))
 	r.With(auth.Require(PermTransferView)).Get("/transfers", get(func(r *http.Request) (any, error) {
 		return listPage(r, s.ListTransfers)
+	}))
+	// The gate register: ?status=in is the vehicles inside now, out the ones that left.
+	r.With(auth.Require(PermGateEntryView)).Get("/gate-entries", get(func(r *http.Request) (any, error) {
+		return listPage(r, s.ListGateEntries)
+	}))
+	r.With(auth.Require(PermCountView)).Get("/counts/{id}", get(func(r *http.Request) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.GetCount(r.Context(), companyOf(r), id)
+	}))
+	r.With(auth.Require(PermTransferView)).Get("/transfers/{id}", get(func(r *http.Request) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.GetTransfer(r.Context(), companyOf(r), id)
 	}))
 
 	// Handheld (scanner) API.
@@ -215,6 +237,21 @@ func (s *Service) Routes() chi.Router {
 		in.CompanyID = companyOf(r)
 		return s.CreateBin(r.Context(), in)
 	}))
+	r.With(auth.Require(PermBinEdit)).Put("/bins/{id}", post(http.StatusOK, func(r *http.Request, in BinInput) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		in.CompanyID = companyOf(r)
+		return s.UpdateBin(r.Context(), id, in)
+	}))
+	r.With(auth.Require(PermBinDelete)).Delete("/bins/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id, err := httpx.PathUUID(r, "id")
+		if err == nil {
+			err = s.DeleteBin(r.Context(), companyOf(r), id)
+		}
+		noContent(w, r, err)
+	})
 	// Turn WMS on for a warehouse: creates the missing system bins RECV, QC, STAGE and DMG.
 	r.With(auth.Require(PermBinCreate)).Post("/warehouses/{id}/setup", func(w http.ResponseWriter, r *http.Request) {
 		wh, err := httpx.PathUUID(r, "id")
@@ -255,6 +292,21 @@ func (s *Service) Routes() chi.Router {
 		id, err := s.AddPutawayRule(r.Context(), in)
 		return map[string]any{"id": id}, err
 	}))
+	r.With(auth.Require(PermPutawayEdit)).Put("/putaway-rules/{id}", post(http.StatusNoContent, func(r *http.Request, in PutawayRuleInput) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		in.CompanyID = companyOf(r)
+		return nil, s.UpdatePutawayRule(r.Context(), id, in)
+	}))
+	r.With(auth.Require(PermPutawayDelete)).Delete("/putaway-rules/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id, err := httpx.PathUUID(r, "id")
+		if err == nil {
+			err = s.DeletePutawayRule(r.Context(), companyOf(r), id)
+		}
+		noContent(w, r, err)
+	})
 
 	// Inbound.
 	r.With(auth.Require(PermASNCreate)).Post("/asns", post(http.StatusCreated, func(r *http.Request, in ASNInput) (any, error) {
@@ -434,6 +486,20 @@ func (s *Service) Routes() chi.Router {
 		}
 		return nil, s.SetReplenishmentRule(r.Context(), in)
 	}))
+	r.With(auth.Require(PermBinEdit)).Put("/replenishment-rules/{id}", post(http.StatusNoContent, func(r *http.Request, in ReplenishRuleUpdate) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return nil, s.UpdateReplenishmentRule(r.Context(), companyOf(r), id, in)
+	}))
+	r.With(auth.Require(PermBinEdit)).Delete("/replenishment-rules/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id, err := httpx.PathUUID(r, "id")
+		if err == nil {
+			err = s.DeleteReplenishmentRule(r.Context(), companyOf(r), id)
+		}
+		noContent(w, r, err)
+	})
 	r.With(auth.Require(PermTaskCreate)).Post("/replenishment/run", post(http.StatusOK, func(r *http.Request, in struct {
 		WarehouseID uuid.UUID `json:"warehouse_id"`
 	}) (any, error) {

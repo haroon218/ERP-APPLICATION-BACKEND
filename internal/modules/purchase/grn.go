@@ -36,6 +36,9 @@ type ReceiveLine struct {
 	QCRequired bool `json:"qc_required"`
 	// TaxGroupID changes the tax the bill will charge on the line. Nil keeps the order line's.
 	TaxGroupID *uuid.UUID `json:"tax_group_id"`
+	// Serials are the serial numbers / IMEIs of a serial-tracked item, one per base unit (as on a
+	// Quick Purchase).
+	Serials []string `json:"serials,omitempty"`
 	Capture
 }
 
@@ -74,6 +77,7 @@ type GRNLine struct {
 	QtyAccepted dec.Decimal `json:"qty_accepted"`
 	QtyBilled   dec.Decimal `json:"qty_billed"`
 	TaxGroupID  uuid.UUID   `json:"tax_group_id"` // the tax the bill charges (uuid.Nil: resolved when billed)
+	Serials     []string    `json:"serials,omitempty"`
 }
 
 // billable is what the vendor can still bill on the line.
@@ -237,6 +241,10 @@ func ReceiveGoodsTx(ctx context.Context, tx pgx.Tx, in ReceiveInput) (GRN, error
 			r.Qty, r.Qty2, unitCost, value, nullStr(r.Method), sq, sw, l.QCRequired, qcStatus, pending, nullUUID(group)); err != nil {
 			return out, err
 		}
+		if err := inventory.ReceiveSerials(ctx, tx, companyID, item, o.WarehouseID, r.Qty, l.Serials, unitCost,
+			inventory.SerialReceipt{Date: date, SourceType: "goods_receipt", SourceID: grnID, SourceNo: docNo, PartyID: o.VendorID, LineID: lineID, QC: l.QCRequired}); err != nil {
+			return out, err
+		}
 		if _, err := tx.Exec(ctx, `UPDATE purchase.purchase_order_lines SET qty_received = qty_received + $2 WHERE id = $1`, ol.ID, r.Qty); err != nil {
 			return out, err
 		}
@@ -252,7 +260,7 @@ func ReceiveGoodsTx(ctx context.Context, tx pgx.Tx, in ReceiveInput) (GRN, error
 			ID: lineID, OrderLineID: ol.ID, ItemID: item.ID, ItemName: item.Name, LotID: r.LotID, WarehouseID: o.WarehouseID, EnteredQty: l.Qty,
 			Qty: r.Qty, Qty2: r.Qty2, UnitCost: unitCost, Value: value, QCRequired: l.QCRequired, QCStatus: qcStatus,
 			QtyPending: pending, QtyRejected: dec.Zero, QtyAccepted: accepted, QtyBilled: dec.Zero,
-			TaxGroupID: group,
+			TaxGroupID: group, Serials: l.Serials,
 		})
 	}
 	if _, err := inventory.Post(ctx, tx, companyID, moves); err != nil {
@@ -303,7 +311,8 @@ func loadGRN(ctx context.Context, tx pgx.Tx, companyID, grnID uuid.UUID, lock bo
 	rows, err := tx.Query(ctx, `
 		SELECT l.id, l.po_line_id, l.item_id, i.name, l.lot_id, l.warehouse_id, l.entered_qty, l.qty, l.qty2, l.unit_cost, l.value,
 			l.qc_required, l.qc_status, l.qty_pending, l.qty_rejected, l.qty_billed,
-			coalesce(l.tax_group_id, '00000000-0000-0000-0000-000000000000'::uuid)
+			coalesce(l.tax_group_id, '00000000-0000-0000-0000-000000000000'::uuid),
+			ARRAY(SELECT s.serial_no FROM inventory.serials s WHERE s.source_line_id = l.id ORDER BY s.serial_no)
 		FROM purchase.grn_lines l JOIN inventory.items i ON i.id = l.item_id WHERE l.grn_id = $1 ORDER BY l.line_no`, grnID)
 	if err != nil {
 		return g, err
@@ -311,7 +320,7 @@ func loadGRN(ctx context.Context, tx pgx.Tx, companyID, grnID uuid.UUID, lock bo
 	g.Lines, err = collect(rows, func(r pgx.Rows) (GRNLine, error) {
 		var l GRNLine
 		err := r.Scan(&l.ID, &l.OrderLineID, &l.ItemID, &l.ItemName, &l.LotID, &l.WarehouseID, &l.EnteredQty, &l.Qty, &l.Qty2, &l.UnitCost, &l.Value,
-			&l.QCRequired, &l.QCStatus, &l.QtyPending, &l.QtyRejected, &l.QtyBilled, &l.TaxGroupID)
+			&l.QCRequired, &l.QCStatus, &l.QtyPending, &l.QtyRejected, &l.QtyBilled, &l.TaxGroupID, &l.Serials)
 		l.QtyAccepted = l.Qty.Sub(l.QtyPending).Sub(l.QtyRejected)
 		return l, err
 	})

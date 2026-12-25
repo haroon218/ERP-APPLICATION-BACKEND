@@ -41,6 +41,12 @@ type ChangePINRequest struct {
 	PIN        string `json:"pin"`
 }
 
+// ChangePasswordRequest replaces the signed-in user's password; it needs the current password.
+type ChangePasswordRequest struct {
+	CurrentPassword string `json:"current_password"`
+	Password        string `json:"password"`
+}
+
 // PlatformLoginRequest is an operator sign-in.
 type PlatformLoginRequest struct {
 	Email    string `json:"email"`
@@ -101,7 +107,7 @@ func (h *Handlers) mountMFAPublic(r chi.Router) {
 	}))
 }
 
-// mountSecurity registers the signed-in user's two-factor, PIN and override endpoints.
+// mountSecurity registers the signed-in user's two-factor, PIN, password and override endpoints.
 func (h *Handlers) mountSecurity(r chi.Router) {
 	r.Get("/auth/security", func(w http.ResponseWriter, r *http.Request) {
 		st, err := h.Svc.Status(r.Context())
@@ -127,6 +133,12 @@ func (h *Handlers) mountSecurity(r chi.Router) {
 	}))
 	r.Put("/auth/pin", decodeThen(func(w http.ResponseWriter, r *http.Request, in ChangePINRequest) {
 		reply(w, r, http.StatusNoContent, nil, h.Svc.ChangePIN(r.Context(), in.CurrentPIN, in.PIN))
+	}))
+	r.Post("/auth/password", decodeThen(func(w http.ResponseWriter, r *http.Request, in ChangePasswordRequest) {
+		if h.limited(w, r, "password") {
+			return
+		}
+		reply(w, r, http.StatusNoContent, nil, h.Svc.ChangePassword(r.Context(), in.CurrentPassword, in.Password))
 	}))
 	r.With(RequireCompany).Post("/auth/overrides", decodeThen(func(w http.ResponseWriter, r *http.Request, in OverrideRequest) {
 		g, err := h.Svc.RequestOverride(r.Context(), in)

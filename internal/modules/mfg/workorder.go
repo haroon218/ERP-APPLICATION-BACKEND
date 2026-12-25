@@ -2,7 +2,10 @@ package mfg
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -56,6 +59,23 @@ type WorkCenterInput struct {
 	LaborRate      dec.Decimal `json:"labor_rate"`
 	MachineRate    dec.Decimal `json:"machine_rate"`
 	OverheadRate   dec.Decimal `json:"overhead_rate"`
+	// IsActive switches the work center on or off on update (left out: unchanged).
+	IsActive *bool `json:"is_active,omitempty"`
+	Version  int   `json:"version"` // required on update
+}
+
+func (in *WorkCenterInput) check() error {
+	in.Code, in.Name = strings.TrimSpace(in.Code), strings.TrimSpace(in.Name)
+	if in.Code == "" || in.Name == "" {
+		return apperr.Validation("name_required", "a work center needs a code and a name")
+	}
+	if in.CapacityPerDay.IsNegative() {
+		return apperr.Validation("bad_capacity", "capacity cannot be negative")
+	}
+	if in.LaborRate.IsNegative() || in.MachineRate.IsNegative() || in.OverheadRate.IsNegative() {
+		return apperr.Validation("bad_rate", "rates cannot be negative")
+	}
+	return nil
 }
 
 // CreateWorkCenter adds a work center.
@@ -63,11 +83,8 @@ func (s *Service) CreateWorkCenter(ctx context.Context, in WorkCenterInput) (uui
 	wcID := ids.New()
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		id, _ := tenancy.From(ctx)
-		if in.Code == "" || in.Name == "" {
-			return apperr.Validation("name_required", "a work center needs a code and a name")
-		}
-		if in.LaborRate.IsNegative() || in.MachineRate.IsNegative() || in.OverheadRate.IsNegative() {
-			return apperr.Validation("bad_rate", "rates cannot be negative")
+		if err := in.check(); err != nil {
+			return err
 		}
 		_, err := tx.Exec(ctx, `
 			INSERT INTO mfg.work_centers (id, tenant_id, company_id, code, name, capacity_per_day, labor_rate, machine_rate, overhead_rate, created_by, updated_by)
@@ -97,6 +114,40 @@ type RoutingInput struct {
 	Code       string           `json:"code"`
 	Name       string           `json:"name"`
 	Operations []RoutingOpInput `json:"operations"`
+	Version    int              `json:"version"` // required on update
+}
+
+// addRoutingOps writes the operations of a routing. Every work center must be one of the company's that
+// is in use; kept lists the ones the routing had before, which may stay though switched off.
+func addRoutingOps(ctx context.Context, tx pgx.Tx, companyID, routingID uuid.UUID, ops []RoutingOpInput, kept []uuid.UUID) error {
+	id, _ := tenancy.From(ctx)
+	for i, op := range ops {
+		if op.Seq == 0 {
+			op.Seq = (i + 1) * 10
+		}
+		if op.SetupMinutes.IsNegative() || op.RunMinutesPerUnit.IsNegative() {
+			return apperr.Validation("bad_minutes", "operation times cannot be negative")
+		}
+		var name string
+		var active bool
+		err := tx.QueryRow(ctx, `SELECT name, is_active FROM mfg.work_centers WHERE id = $1 AND company_id = $2`, op.WorkCenterID, companyID).Scan(&name, &active)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return apperr.Validation("reference_not_found", "operation %d: the work center does not exist", i+1)
+		}
+		if err != nil {
+			return err
+		}
+		if !active && !slices.Contains(kept, op.WorkCenterID) {
+			return apperr.Validation("work_center_inactive", "operation %d: work center %s is switched off", i+1, name)
+		}
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO mfg.routing_operations (id, tenant_id, routing_id, seq, work_center_id, description, setup_minutes, run_minutes_per_unit)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+			ids.New(), id.TenantID, routingID, op.Seq, op.WorkCenterID, nullStr(op.Description), op.SetupMinutes, op.RunMinutesPerUnit); err != nil {
+			return mapUnique(err, "operation")
+		}
+	}
+	return nil
 }
 
 // CreateRouting adds a routing with its operations.
@@ -114,19 +165,8 @@ func (s *Service) CreateRouting(ctx context.Context, in RoutingInput) (uuid.UUID
 			rID, id.TenantID, in.CompanyID, in.ItemID, in.Code, in.Name, nullUUID(id.UserID)); err != nil {
 			return mapUnique(err, "routing "+in.Code)
 		}
-		for i, op := range in.Operations {
-			if op.Seq == 0 {
-				op.Seq = (i + 1) * 10
-			}
-			if op.SetupMinutes.IsNegative() || op.RunMinutesPerUnit.IsNegative() {
-				return apperr.Validation("bad_minutes", "operation times cannot be negative")
-			}
-			if _, err := tx.Exec(ctx, `
-				INSERT INTO mfg.routing_operations (id, tenant_id, routing_id, seq, work_center_id, description, setup_minutes, run_minutes_per_unit)
-				VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-				ids.New(), id.TenantID, rID, op.Seq, op.WorkCenterID, nullStr(op.Description), op.SetupMinutes, op.RunMinutesPerUnit); err != nil {
-				return mapUnique(err, "operation")
-			}
+		if err := addRoutingOps(ctx, tx, in.CompanyID, rID, in.Operations, nil); err != nil {
+			return err
 		}
 		return record(ctx, tx, "mfg.routing", rID, audit.ActionCreate, nil, in, "")
 	})
