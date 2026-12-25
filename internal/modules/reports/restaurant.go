@@ -323,9 +323,10 @@ type FoodCostRow struct {
 	Profit      dec.Decimal `json:"profit"`
 }
 
-// Service lines (service and delivery charges) are not food and are left out.
+// Service lines (service and delivery charges, the deal itself) are not food and are left out; a dish sold in a
+// deal counts its share of the deal's price.
 const foodCostSQL = `
-	SELECT coalesce(c.name, 'Uncategorised'), sum(l.qty), sum(l.line_total), sum(l.cost_total)
+	SELECT coalesce(c.name, 'Uncategorised'), sum(l.qty), sum(l.line_total + coalesce(l.deal_share, 0)), sum(l.cost_total)
 	` + posReceipts + ` AND i.status = 'posted' AND it.item_type <> 'service'
 	GROUP BY c.id, c.name ORDER BY 3 DESC, 1`
 

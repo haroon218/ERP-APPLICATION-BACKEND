@@ -196,10 +196,12 @@ func setDealShares(ctx context.Context, tx pgx.Tx, preps []linePrep, lines []lin
 				}
 			}
 			left = left.Sub(share)
-			if _, err := tx.Exec(ctx, `UPDATE sales.invoice_lines SET deal_share = $2 WHERE id = $1`, lines[k].res.ID, share); err != nil {
+			if _, err := tx.Exec(ctx, `UPDATE sales.invoice_lines SET deal_share = $2, below_cost = $3 WHERE id = $1`, lines[k].res.ID, share, share.LessThan(lines[k].res.CostTotal)); err != nil {
 				return err
 			}
 			lines[k].res.DealShare = &share
+			// A part's own price is zero; it is below cost only when its share of the deal is.
+			lines[k].res.BelowCost = share.LessThan(lines[k].res.CostTotal)
 		}
 	}
 	return nil

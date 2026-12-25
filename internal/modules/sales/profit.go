@@ -2,6 +2,7 @@ package sales
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -45,7 +46,7 @@ type ProfitRow struct {
 // The net figures of one invoice line.
 const profitLineExpr = `
 	(l.qty - l.returned_qty) AS qty,
-	(l.line_total - l.returned_amount) AS revenue,
+	` + lineRevenue + ` AS revenue,
 	(l.cost_total - l.returned_cost - coalesce(pa.amount, 0)) AS cost,
 	l.returned_amount AS returned`
 
@@ -132,12 +133,25 @@ func (s *Service) ProfitByInvoice(ctx context.Context, f ProfitFilter) ([]Profit
 		})
 }
 
+const lineRevenue = `(l.line_total - l.returned_amount)`
+
+// dealShift moves a deal's price from the deal to the dishes in it, by each dish's share (ADR-0039), so the
+// profit of a dish counts what it earned inside deals. The total does not change.
+const dealShift = ` + coalesce(l.deal_share * (1 - l.returned_qty / nullif(l.qty, 0)), 0) - coalesce(ds.amount, 0)`
+
+const dealShares = `
+	LEFT JOIN (
+		SELECT parent_line_id, sum(deal_share * (1 - returned_qty / nullif(qty, 0))) AS amount FROM sales.invoice_lines
+		WHERE company_id = $1 AND deal_share IS NOT NULL AND doc_date >= coalesce($2::date, '-infinity'::date) AND doc_date <= coalesce($3::date, 'infinity'::date)
+		GROUP BY parent_line_id) ds ON ds.parent_line_id = l.id
+	WHERE v.company_id = $1`
+
 // ProfitByProduct returns the profit of every item sold. Returns without an invoice count on the
 // day of the return.
 func (s *Service) ProfitByProduct(ctx context.Context, f ProfitFilter) ([]ProfitRow, error) {
 	return s.profitQuery(ctx, f, `
 		SELECT x.item_id, x.item_name, sum(x.qty), sum(x.revenue), sum(x.cost), sum(x.returned)
-		FROM (SELECT l.item_id, i.name AS item_name,`+profitLineExpr+profitFrom+`
+		FROM (SELECT l.item_id, i.name AS item_name,`+strings.Replace(profitLineExpr, lineRevenue, lineRevenue+dealShift, 1)+strings.Replace(profitFrom, "\n\tWHERE v.company_id = $1", dealShares, 1)+`
 			UNION ALL SELECT rl.item_id, i.name,`+noInvoiceReturnCols+noInvoiceReturnFrom+`) x
 		GROUP BY x.item_id, x.item_name
 		ORDER BY sum(x.revenue) - sum(x.cost) DESC, x.item_name`,

@@ -28,6 +28,22 @@ func itemAvgCost(ctx context.Context, tx pgx.Tx, companyID, itemID uuid.UUID) (d
 	if qty.IsPositive() {
 		return dec.Cost(dec.Div(value, qty)), nil
 	}
+	// A dish made to order has no stock: it costs what its ingredients cost today.
+	comps, ok, err := ComboComponents(ctx, tx, itemID)
+	if err != nil {
+		return dec.Zero, err
+	}
+	if ok {
+		sum := dec.Zero
+		for _, c := range comps {
+			unit, err := itemAvgCost(ctx, tx, companyID, c.ItemID)
+			if err != nil {
+				return dec.Zero, err
+			}
+			sum = sum.Add(c.Qty.Mul(unit))
+		}
+		return dec.Cost(sum), nil
+	}
 	return last, nil
 }
 

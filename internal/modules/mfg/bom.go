@@ -6,6 +6,7 @@ package mfg
 import (
 	"context"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/google/uuid"
@@ -271,6 +272,7 @@ func (s *Service) CreateBom(ctx context.Context, in BomInput) (Bom, error) {
 			in.ValidFrom, in.ValidTo, in.ByproductMethod, in.QCRequired); err != nil {
 			return fmt.Errorf("mfg: insert bom: %w", err)
 		}
+		dishes := false // a dish inside this dish
 		lineIDs := make([]uuid.UUID, len(in.Lines))
 		for i := range lineIDs {
 			lineIDs[i] = ids.New()
@@ -286,9 +288,11 @@ func (s *Service) CreateBom(ctx context.Context, in BomInput) (Bom, error) {
 			if err != nil {
 				return err
 			}
-			if !comp.Stocked() {
+			dish := comp.ItemType == "combo" && (in.Kind == "virtual" || in.Kind == "recipe")
+			if !comp.Stocked() && !dish {
 				return apperr.Validation("not_stocked", "component %s does not hold stock", comp.Name)
 			}
+			dishes = dishes || dish
 			uomID := comp.BaseUomID
 			if l.Uom != "" {
 				if uomID, err = inventory.UomID(ctx, tx, l.Uom); err != nil {
@@ -327,6 +331,16 @@ func (s *Service) CreateBom(ctx context.Context, in BomInput) (Bom, error) {
 				lineIDs[i], id.TenantID, bomID, i+1, l.ItemID, l.Qty, uomID, q2, l.ScrapPct, l.IsPacking, !l.NotInNetWeight && !l.IsPacking,
 				subOf, l.IsByproduct, bpValue, potency); err != nil {
 				return fmt.Errorf("mfg: insert bom line: %w", err)
+			}
+		}
+		if dishes {
+			on := time.Time{}
+			if in.ValidFrom != nil {
+				on = *in.ValidFrom
+			}
+			// Fail now, not at the till: a dish inside this one has no recipe, or contains this one.
+			if _, _, err := ComboComponentsOn(ctx, tx, in.ItemID, dateOrToday(on)); err != nil {
+				return err
 			}
 		}
 		for _, c := range in.Charges {
@@ -553,44 +567,86 @@ func ComboComponents(ctx context.Context, tx pgx.Tx, itemID uuid.UUID) ([]Compon
 }
 
 // ComboComponentsOn returns what one unit of a combo sold on a date is made of: the components of
-// its virtual recipe, or the ingredients of its recipe-mode recipe (a menu item made to order, whose
-// sale deducts its ingredients, scrap included). The version used is the one valid on the date.
+// its virtual recipe, or the ingredients of its recipe-mode recipe (a menu item made to order), waste
+// included. A dish inside a dish (a platter of a burger and fries) is opened up into its own
+// ingredients. The version used is the one valid on the date. Each stock item comes back once.
 func ComboComponentsOn(ctx context.Context, tx pgx.Tx, itemID uuid.UUID, date time.Time) ([]Component, bool, error) {
-	var bomID uuid.UUID
-	var outQty dec.Decimal
-	var kind string
-	err := tx.QueryRow(ctx, `
-		SELECT b.id, b.output_qty, b.kind FROM mfg.boms b JOIN inventory.items i ON i.id = b.item_id
-		WHERE b.item_id = $1 AND b.is_active AND (b.kind = 'virtual' OR (b.kind = 'recipe' AND i.item_type = 'combo'))
-		  AND (b.valid_from IS NULL OR b.valid_from <= $2::date) AND (b.valid_to IS NULL OR b.valid_to >= $2::date)
-		ORDER BY b.is_default DESC, b.version DESC LIMIT 1`, itemID, date).Scan(&bomID, &outQty, &kind)
-	if err == pgx.ErrNoRows {
-		return nil, false, nil
+	total := map[uuid.UUID]dec.Decimal{}
+	var order []uuid.UUID
+	var open func(itemID uuid.UUID, times dec.Decimal, path []uuid.UUID) (bool, error)
+	open = func(itemID uuid.UUID, times dec.Decimal, path []uuid.UUID) (bool, error) {
+		var bomID uuid.UUID
+		var outQty dec.Decimal
+		err := tx.QueryRow(ctx, `
+			SELECT b.id, b.output_qty FROM mfg.boms b JOIN inventory.items i ON i.id = b.item_id
+			WHERE b.item_id = $1 AND b.is_active AND (b.kind = 'virtual' OR (b.kind = 'recipe' AND i.item_type = 'combo'))
+			  AND (b.valid_from IS NULL OR b.valid_from <= $2::date) AND (b.valid_to IS NULL OR b.valid_to >= $2::date)
+			ORDER BY b.is_default DESC, b.version DESC LIMIT 1`, itemID, date).Scan(&bomID, &outQty)
+		if err == pgx.ErrNoRows {
+			return false, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		b, err := loadBom(ctx, tx, bomID)
+		if err != nil {
+			return false, err
+		}
+		path = append(path[:len(path):len(path)], itemID)
+		for _, l := range b.Lines {
+			comp, err := inventory.GetItem(ctx, tx, l.ItemID)
+			if err != nil {
+				return false, err
+			}
+			c, err := inventory.ToBase(ctx, tx, comp, comp.StdQty2PerQty, l.Qty.Mul(hundred.Add(l.ScrapPct)).Div(hundred), l.UomID)
+			if err != nil {
+				return false, err
+			}
+			need := dec.Div(c.Qty.Mul(times), outQty)
+			if comp.ItemType == "combo" {
+				if slices.Contains(path, comp.ID) {
+					return false, apperr.Validation("bom_cycle", "%s would contain itself", comp.Name)
+				}
+				ok, err := open(comp.ID, need, path)
+				if err != nil {
+					return false, err
+				}
+				if !ok {
+					return false, apperr.Validation("combo_no_recipe", "%s has no recipe yet", comp.Name)
+				}
+				continue
+			}
+			if _, seen := total[comp.ID]; !seen {
+				order = append(order, comp.ID)
+			}
+			total[comp.ID] = total[comp.ID].Add(need)
+		}
+		return true, nil
 	}
-	if err != nil {
+	ok, err := open(itemID, dec.I(1), nil)
+	if err != nil || !ok {
 		return nil, false, err
 	}
-	b, err := loadBom(ctx, tx, bomID)
-	if err != nil {
-		return nil, false, err
-	}
-	out := make([]Component, 0, len(b.Lines))
-	for _, l := range b.Lines {
-		comp, err := inventory.GetItem(ctx, tx, l.ItemID)
-		if err != nil {
-			return nil, false, err
-		}
-		q := l.Qty
-		if kind == "recipe" && l.ScrapPct.IsPositive() {
-			q = q.Mul(hundred.Add(l.ScrapPct)).Div(hundred)
-		}
-		c, err := inventory.ToBase(ctx, tx, comp, comp.StdQty2PerQty, q, l.UomID)
-		if err != nil {
-			return nil, false, err
-		}
-		out = append(out, Component{ItemID: l.ItemID, Qty: dec.Qty(dec.Div(c.Qty, outQty))})
+	out := make([]Component, 0, len(order))
+	for _, id := range order {
+		out = append(out, Component{ItemID: id, Qty: dec.Qty(total[id])})
 	}
 	return out, true, nil
+}
+
+// A dish written off (dropped, burnt, a staff meal) takes its ingredients out of stock.
+func init() {
+	inventory.DishParts = func(ctx context.Context, tx pgx.Tx, itemID uuid.UUID, date time.Time) (map[uuid.UUID]dec.Decimal, error) {
+		comps, ok, err := ComboComponentsOn(ctx, tx, itemID, dateOrToday(date))
+		if err != nil || !ok {
+			return nil, err
+		}
+		out := make(map[uuid.UUID]dec.Decimal, len(comps))
+		for _, c := range comps {
+			out[c.ItemID] = c.Qty
+		}
+		return out, nil
+	}
 }
 
 // ComboAvailable returns how many units of a virtual combo can be sold from a warehouse:

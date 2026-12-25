@@ -514,12 +514,12 @@ const lossUnion = `
 		  AND ($4::uuid[] IS NULL OR t.warehouse_id = ANY($4)) AND $5 IN ('', 'production')
 		UNION ALL
 		SELECT l.doc_date, 'sale', 'below_cost', 'sales.invoice', v.id, v.doc_no,
-		       l.item_id, i.name, p.name, 'Sold below cost', -l.profit, l.id::text
+		       l.item_id, i.name, p.name, 'Sold below cost', -(l.profit + coalesce(l.deal_share, 0)), l.id::text
 		FROM sales.invoice_lines l
 		JOIN sales.invoices v ON v.id = l.invoice_id AND v.doc_date = l.doc_date
 		JOIN inventory.items i ON i.id = l.item_id
 		LEFT JOIN core.parties p ON p.id = v.customer_id
-		WHERE l.company_id = $1 AND l.doc_date >= $2 AND l.doc_date <= $3 AND v.status = 'posted' AND l.profit < 0
+		WHERE l.company_id = $1 AND l.doc_date >= $2 AND l.doc_date <= $3 AND v.status = 'posted' AND l.profit + coalesce(l.deal_share, 0) < 0
 		  AND ($4::uuid[] IS NULL OR v.warehouse_id = ANY($4)) AND $5 IN ('', 'sale')
 		UNION ALL
 		SELECT jl.doc_date, 'bad_debt', j.kind, j.source_type, j.source_id, j.doc_no,

@@ -2,12 +2,14 @@ package pos
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/erp/erp/internal/modules/inventory"
 	"github.com/erp/erp/internal/platform/audit"
 	"github.com/erp/erp/internal/platform/tenancy"
 	"github.com/erp/erp/internal/shared/apperr"
@@ -539,9 +541,52 @@ func (s *Service) VoidKitchenLine(ctx context.Context, lineID uuid.UUID, in Kitc
 		if out, err = pgx.CollectExactlyOneRow(rows, scanKitchenLine); err != nil {
 			return err
 		}
+		wasted, err := wasteCooked(ctx, tx, lineID, take, status, in.Reason)
+		if err != nil {
+			return err
+		}
 		return record(ctx, tx, SrcKitchen, lineID, audit.ActionCancel, EventKitchenVoided, map[string]any{
-			"line_id": lineID, "qty": take.String(), "reason": in.Reason, "status_at_void": status, "approved_by": approvedBy,
+			"line_id": lineID, "qty": take.String(), "write_off": wasted, "reason": in.Reason, "status_at_void": status, "approved_by": approvedBy,
 		})
 	})
 	return out, err
+}
+
+// wasteCooked writes off the ingredients of a dish that was already cooked when it was taken back: it was not
+// sold, but the food is gone. Dishes made to order only; a bottle goes back to the fridge. It returns the
+// write-off's number, empty when there is none. A refusal (stock short in a company that does not allow it, no
+// recipe) must not keep the dish on the bill, so it leaves the stock as it is.
+func wasteCooked(ctx context.Context, tx pgx.Tx, lineID uuid.UUID, qty dec.Decimal, status, reason string) (string, error) {
+	if status != "ready" && status != "served" {
+		return "", nil
+	}
+	var in inventory.AdjustInput
+	var itemID uuid.UUID
+	err := tx.QueryRow(ctx, `
+		SELECT k.company_id, t.warehouse_id, k.business_date, i.id,
+		       coalesce((SELECT r.code FROM inventory.reason_codes r WHERE r.company_id = k.company_id AND r.kind = 'waste' ORDER BY r.code = 'WASTE' DESC, r.code LIMIT 1), '')
+		FROM pos.kitchen_lines l JOIN pos.kitchen_tickets k ON k.id = l.ticket_id JOIN pos.terminals t ON t.id = k.terminal_id
+		JOIN inventory.items i ON i.id = l.item_id AND i.item_type = 'combo'
+		WHERE l.id = $1`, lineID).Scan(&in.CompanyID, &in.WarehouseID, &in.Date, &itemID, &in.ReasonCode)
+	if err == pgx.ErrNoRows {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	in.Notes = "Cooked, then taken back: " + reason
+	in.Lines = []inventory.AdjustLine{{ItemID: itemID, Qty: qty}}
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	doc, err := inventory.WriteOffTx(ctx, sp, in)
+	if err != nil {
+		var refused *apperr.Error
+		if errors.As(err, &refused) && refused.Status < 500 {
+			return "", sp.Rollback(ctx)
+		}
+		return "", err
+	}
+	return doc.DocNo, sp.Commit(ctx)
 }

@@ -1,7 +1,11 @@
 package inventory
 
 import (
+	"bytes"
 	"context"
+	"maps"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -103,19 +107,57 @@ func (s *Service) Adjust(ctx context.Context, in AdjustInput) (Adjustment, error
 	return s.createAdjustment(ctx, KindAdjust, in)
 }
 
+// DishParts gives what one unit of a dish made to order takes from stock. The mfg module, which owns
+// recipes, sets it; nil or an empty answer means the item has no such recipe.
+var DishParts func(ctx context.Context, tx pgx.Tx, itemID uuid.UUID, date time.Time) (map[uuid.UUID]dec.Decimal, error)
+
 // WriteOff removes damaged, expired or lost stock. A reason code is required: it decides the loss
-// account (Dr Loss–Damage / Loss–Expiry / ... , Cr Inventory at cost).
+// account (Dr Loss–Damage / Loss–Expiry / ... , Cr Inventory at cost). A dish made to order (burnt,
+// dropped, a staff meal) takes out its ingredients.
 func (s *Service) WriteOff(ctx context.Context, in AdjustInput) (Adjustment, error) {
 	if err := auth.Check(ctx, PermWriteOff); err != nil {
 		return Adjustment{}, err
 	}
-	for i := range in.Lines {
-		if !in.Lines[i].Qty.IsPositive() {
+	var out Adjustment
+	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		out, err = WriteOffTx(ctx, tx, in)
+		return err
+	})
+	return out, err
+}
+
+// WriteOffTx is WriteOff inside the caller's transaction; the caller checks the permission.
+func WriteOffTx(ctx context.Context, tx pgx.Tx, in AdjustInput) (Adjustment, error) {
+	lines := make([]AdjustLine, 0, len(in.Lines))
+	for i, l := range in.Lines {
+		if !l.Qty.IsPositive() {
 			return Adjustment{}, apperr.Validation("bad_qty", "line %d: the quantity to write off must be more than zero", i+1)
 		}
-		in.Lines[i].Qty = in.Lines[i].Qty.Neg()
+		it, err := GetItem(ctx, tx, l.ItemID)
+		if err != nil {
+			return Adjustment{}, err
+		}
+		if it.ItemType != "combo" || DishParts == nil {
+			l.Qty = l.Qty.Neg()
+			lines = append(lines, l)
+			continue
+		}
+		parts, err := DishParts(ctx, tx, it.ID, in.Date)
+		if err != nil {
+			return Adjustment{}, err
+		}
+		if len(parts) == 0 {
+			return Adjustment{}, apperr.Validation("combo_no_recipe", "line %d: %s has no recipe, so it takes nothing out of stock", i+1, it.Name)
+		}
+		note := strings.TrimSpace(it.Name + " × " + l.Qty.String() + " " + l.Note)
+		order := slices.SortedFunc(maps.Keys(parts), func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+		for _, id := range order {
+			lines = append(lines, AdjustLine{ItemID: id, Qty: dec.Qty(parts[id].Mul(l.Qty)).Neg(), ReasonCode: l.ReasonCode, Note: note})
+		}
 	}
-	return s.createAdjustment(ctx, KindWriteOff, in)
+	in.Lines = lines
+	return createAdjustmentTx(ctx, tx, KindWriteOff, in)
 }
 
 // OpeningStock brings in the stock a company starts with: Dr Inventory / Cr Opening Balance Equity.
