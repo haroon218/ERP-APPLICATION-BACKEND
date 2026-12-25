@@ -77,23 +77,14 @@ var starterAssetCategories = []AssetCategoryInput{
 	{Name: "Computers", Method: MethodStraight, LifeMonths: 36},
 }
 
-// SeedAssetCategories is the module hook of fixed_assets: a company that has no categories gets the
-// starter ones. Other modules are ignored, and a company with a category of its own is left alone.
-func SeedAssetCategories(ctx context.Context, tx pgx.Tx, tenantID, companyID uuid.UUID, module string) error {
-	if module != "fixed_assets" {
-		return nil
-	}
-	if err := lockAssets(ctx, tx, companyID); err != nil {
-		return err
-	}
-	var has bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM acct.asset_categories WHERE company_id = $1)`, companyID).Scan(&has); err != nil || has {
-		return err
-	}
+// StartAssetCategories is the starter of the module fixed_assets: a company without categories gets a few.
+func StartAssetCategories(ctx context.Context, tx pgx.Tx, companyID, _ uuid.UUID) error {
+	id, _ := tenancy.From(ctx)
 	for _, c := range starterAssetCategories {
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO acct.asset_categories (id, tenant_id, company_id, name, method, life_months, yearly_rate) VALUES ($1, $2, $3, $4, $5, $6, $7)`,
-			ids.New(), tenantID, companyID, c.Name, c.Method, c.LifeMonths, c.YearlyRate); err != nil {
+			INSERT INTO acct.asset_categories (id, tenant_id, company_id, name, method, life_months, yearly_rate) VALUES ($1, $2, $3, $4, $5, $6, $7)
+			ON CONFLICT DO NOTHING`,
+			ids.New(), id.TenantID, companyID, c.Name, c.Method, c.LifeMonths, c.YearlyRate); err != nil {
 			return err
 		}
 	}
@@ -133,8 +124,7 @@ func (s *Service) ListAssetCategories(ctx context.Context, companyID uuid.UUID) 
 		if err := read(); err != nil || len(out) > 0 {
 			return err
 		}
-		id, _ := tenancy.From(ctx)
-		if err := SeedAssetCategories(ctx, tx, id.TenantID, companyID, "fixed_assets"); err != nil {
+		if err := StartAssetCategories(ctx, tx, companyID, uuid.Nil); err != nil {
 			return err
 		}
 		return read()
