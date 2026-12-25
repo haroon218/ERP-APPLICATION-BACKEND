@@ -126,12 +126,17 @@ func TestE2EDayOneOfEveryBusinessType(t *testing.T) {
 				s.post("/api/v1/hr/employees", map[string]any{"company_id": co, "name": "Sana", "join_date": "2026-12-01T00:00:00Z", "pay_group_id": group, "pay_type": "monthly"}, &emp)
 				s.call(http.MethodPost, "/api/v1/payroll/salaries", map[string]any{"company_id": co, "employee_id": emp.ID, "structure_id": st,
 					"effective_from": "2026-12-01T00:00:00Z", "values": map[string]string{"BASIC": "40000", "ALLOWANCE": "5000"}}, http.StatusOK, nil)
+				s.post("/api/v1/payroll/loans", map[string]any{"company_id": co, "employee_id": emp.ID, "kind": "advance", "principal": "3000",
+					"disbursed_on": at(1), "method": "cash", "installment_amount": "1000", "start_period": at(1)}, nil)
 				var run payrollRunBody
 				s.post("/api/v1/payroll/runs", map[string]any{"company_id": co, "pay_group_id": group, "period_start": at(1), "period_end": at(31)}, &run)
 				for _, step := range []string{"compute", "approve", "post"} {
 					if r := s.do(http.MethodPost, "/api/v1/payroll/runs/"+run.ID+"/"+step, nil); r.status >= 300 {
 						t.Fatalf("payroll %s: %d %s", step, r.status, r.body)
 					}
+				}
+				if r := s.do(http.MethodGet, "/api/v1/payroll/runs/"+run.ID, nil); !strings.Contains(string(r.body), `"deductions":"1000"`) {
+					t.Errorf("the advance is not taken back from the salary: %s", r.body)
 				}
 			}
 

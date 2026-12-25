@@ -60,16 +60,22 @@ func (s *Service) StockSummary(ctx context.Context, f StockFilter) (Page[StockRo
 	limit := clampLimit(f.Limit)
 	err := tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `
-			SELECT i.id, i.code, i.name, u.code, coalesce(s.qty, 0), coalesce(s.reserved, 0), coalesce(s.available, 0), coalesce(s.qty2, 0),
+			SELECT i.id, i.code, i.name, u.code, coalesce(s.qty, 0), coalesce(h.held, 0), coalesce(s.available, 0) - coalesce(h.held, 0), coalesce(s.qty2, 0),
 			       coalesce(s.value, 0), i.reorder_level
 			FROM inventory.items i JOIN inventory.uoms u ON u.id = i.base_uom_id
 			LEFT JOIN LATERAL (
-				SELECT sum(b.qty) qty, sum(b.reserved_qty) reserved, sum(b.qty2) qty2,
-				       sum(CASE WHEN b.state = 'available' THEN b.qty - b.reserved_qty ELSE 0 END) available,
+				SELECT sum(b.qty) qty, sum(b.qty2) qty2,
+				       sum(b.qty) FILTER (WHERE b.state = 'available') available,
 				       sum(`+balanceValueSQL+`) value
 				FROM inventory.stock_balances b `+balancePoolJoin+`
 				WHERE b.company_id = i.company_id AND b.item_id = i.id AND ($2::uuid IS NULL OR b.warehouse_id = $2)
 			) s ON true
+			LEFT JOIN LATERAL (
+				-- What orders and work orders hold; those rows are not in stock_balances.reserved_qty.
+				SELECT sum(r.qty) held FROM inventory.stock_reservations r
+				WHERE r.company_id = i.company_id AND r.item_id = i.id AND ($2::uuid IS NULL OR r.warehouse_id = $2)
+				  AND r.released_at IS NULL AND (r.expires_at IS NULL OR r.expires_at > now())
+			) h ON true
 			WHERE i.company_id = $1 AND i.deleted_at IS NULL
 			  AND i.item_type NOT IN ('service', 'combo', 'digital', 'non_inventory')
 			  AND ($3::uuid IS NULL OR i.category_id = $3)

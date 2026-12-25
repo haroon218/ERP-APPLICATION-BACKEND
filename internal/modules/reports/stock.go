@@ -121,24 +121,28 @@ type stockCursor struct {
 
 const stockOnHandSQL = `
 	SELECT i.id, i.code, i.name, b.warehouse_id, w.code, w.name, b.lot_id, l.lot_no, l.expiry_date,
-	       u.code, u2.code, b.qty, b.qty2, b.reserved,
+	       u.code, u2.code, b.qty, b.qty2, coalesce(h.held, 0),
 	       round(coalesce(b.qty * p.value / nullif(p.qty, 0), 0), 4) AS value,
 	       i.reorder_level, coalesce(av.available, 0), coalesce(alt.code, ''), coalesce(alt.factor, 0), {{totals}}
 	FROM inventory.items i
 	JOIN inventory.uoms u ON u.id = i.base_uom_id
 	LEFT JOIN inventory.uoms u2 ON u2.id = i.secondary_uom_id
 	CROSS JOIN LATERAL (
-		SELECT sb.warehouse_id, sb.lot_id, sum(sb.qty) qty, sum(sb.qty2) qty2, sum(sb.reserved_qty) reserved
+		SELECT sb.warehouse_id, sb.lot_id, sum(sb.qty) qty, sum(sb.qty2) qty2
 		FROM inventory.stock_balances sb
 		WHERE sb.company_id = i.company_id AND sb.item_id = i.id
 		  AND ($2::uuid IS NULL OR sb.warehouse_id = $2)
 		  AND ($3::uuid[] IS NULL OR sb.warehouse_id = ANY($3))
 		GROUP BY sb.warehouse_id, sb.lot_id
 		HAVING $4::bool OR sum(sb.qty) <> 0) b
+	LEFT JOIN LATERAL (
+		SELECT sum(r.qty) held FROM inventory.stock_reservations r
+		WHERE r.company_id = i.company_id AND r.item_id = i.id AND r.warehouse_id = b.warehouse_id AND r.lot_id = b.lot_id AND r.released_at IS NULL AND (r.expires_at IS NULL OR r.expires_at > now())) h ON true
 	JOIN core.warehouses w ON w.id = b.warehouse_id
 	LEFT JOIN inventory.lots l ON l.id = b.lot_id` + poolJoin + `
 	LEFT JOIN LATERAL (
-		SELECT sum(sb.qty - sb.reserved_qty) available FROM inventory.stock_balances sb
+		SELECT coalesce(sum(sb.qty), 0) - coalesce((SELECT sum(r.qty) FROM inventory.stock_reservations r
+			WHERE r.company_id = i.company_id AND r.item_id = i.id AND r.released_at IS NULL AND (r.expires_at IS NULL OR r.expires_at > now())), 0) available FROM inventory.stock_balances sb
 		WHERE sb.company_id = i.company_id AND sb.item_id = i.id AND sb.state = 'available') av ON true` + altUomJoin + `
 	WHERE i.company_id = $1 AND i.deleted_at IS NULL
 	  AND ` + itemSearchSQL + `
@@ -814,7 +818,8 @@ const reorderSQL = `
 	FROM inventory.items i
 	JOIN inventory.uoms u ON u.id = i.base_uom_id
 	LEFT JOIN LATERAL (
-		SELECT sum(b.qty - b.reserved_qty) available FROM inventory.stock_balances b
+		SELECT coalesce(sum(b.qty), 0) - coalesce((SELECT sum(r.qty) FROM inventory.stock_reservations r
+			WHERE r.company_id = i.company_id AND r.item_id = i.id AND r.released_at IS NULL AND (r.expires_at IS NULL OR r.expires_at > now())), 0) available FROM inventory.stock_balances b
 		WHERE b.company_id = i.company_id AND b.item_id = i.id AND b.state = 'available') av ON true
 	LEFT JOIN incoming inc ON inc.item_id = i.id
 	LEFT JOIN LATERAL (

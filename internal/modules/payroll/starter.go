@@ -6,11 +6,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/erp/erp/internal/modules/acct"
 	"github.com/erp/erp/internal/modules/core"
 )
 
 // A company that gets payroll can pay a salary: basic pay and an allowance, one structure with both, and a monthly pay
-// group. Attendance is not needed to be paid until the company says so.
+// group. Loans and advances given to staff are taken back from the salary, installment by installment. Attendance is not needed to be paid until the company says so.
 func init() {
 	core.RegisterStarter("payroll_masters", "payroll", `SELECT EXISTS (SELECT 1 FROM payroll.components WHERE company_id = $1)
 		OR EXISTS (SELECT 1 FROM payroll.pay_groups WHERE company_id = $1)`,
@@ -21,8 +22,12 @@ func init() {
 					return err
 				}
 			}
+			if _, err := s.CreateComponent(ctx, ComponentInput{CompanyID: companyID, Code: "LOAN", Name: "Loan installment", Kind: KindDeduct, Calc: CalcFormula,
+				Formula: "LOAN_DUE", AccountRole: acct.RoleStaffAdvances, Sort: 90}); err != nil {
+				return err
+			}
 			if _, err := s.CreateStructure(ctx, StructureInput{CompanyID: companyID, Code: "STANDARD", Name: "Standard salary",
-				Lines: []StructureLineInput{{Component: "BASIC"}, {Component: "ALLOWANCE"}}}); err != nil {
+				Lines: []StructureLineInput{{Component: "BASIC"}, {Component: "ALLOWANCE"}, {Component: "LOAN"}}}); err != nil {
 				return err
 			}
 			var country string
