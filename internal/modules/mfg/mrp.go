@@ -216,7 +216,7 @@ const (
 
 // runMRP is one run in tx, started by a user or by the nightly job.
 func runMRP(ctx context.Context, tx pgx.Tx, in MRPInput, source string) (MRPResult, error) {
-	var out MRPResult
+	out := MRPResult{Suggestions: []Suggestion{}} // an empty plan is an empty list, never null
 	err := func() error {
 		id, _ := tenancy.From(ctx)
 		date := day(dateOrToday(in.Date))

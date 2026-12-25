@@ -104,6 +104,11 @@ func TestE2EDayOneOfEveryBusinessType(t *testing.T) {
 			if has("manufacturing") && count("/api/v1/mfg/work-centers") != 1 {
 				t.Error("no work center")
 			}
+			if has("manufacturing") { // nothing ordered yet: an empty plan, as a list
+				if r := s.do(http.MethodPost, "/api/v1/mfg/mrp-runs", map[string]any{"date": at(2), "horizon_days": 30}); r.status != http.StatusCreated || !strings.Contains(string(r.body), `"suggestions":[]`) {
+					t.Errorf("planning with nothing to plan: %d %s", r.status, r.body)
+				}
+			}
 			if has("hr") && (count("/api/v1/hr/departments") != 3 || count("/api/v1/hr/shifts") != 1 || count("/api/v1/hr/leave/types") != 4) {
 				t.Error("HR is empty")
 			}
