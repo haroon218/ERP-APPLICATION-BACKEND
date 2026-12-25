@@ -2,6 +2,7 @@ package wms
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"time"
@@ -521,6 +522,19 @@ func InspectTx(ctx context.Context, tx pgx.Tx, in QCInput) (QCResult, error) {
 		var acc2, rej2 dec.Decimal
 		if l.GRNLineID != uuid.Nil {
 			if grnID, acc2, rej2, err = grnLineForQC(ctx, tx, in.CompanyID, in.WarehouseID, i+1, &l); err != nil {
+				return out, err
+			}
+		}
+		if l.GRNLineID == uuid.Nil {
+			// Units with serial numbers are decided one by one on their receipt; here they would become stock that
+			// no serial can be sold from.
+			var waiting string
+			err := tx.QueryRow(ctx, `SELECT i.name FROM inventory.serials s JOIN inventory.items i ON i.id = s.item_id
+				WHERE s.company_id = $1 AND s.item_id = $2 AND s.status = 'qc' AND coalesce(s.warehouse_id, $3) = $3 LIMIT 1`, in.CompanyID, l.ItemID, in.WarehouseID).Scan(&waiting)
+			if err == nil {
+				return out, apperr.Validation("choose_receipt", "line %d: %s has serial numbers waiting on a goods receipt; choose that receipt", i+1, waiting)
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
 				return out, err
 			}
 		}

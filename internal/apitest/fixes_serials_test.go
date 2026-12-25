@@ -85,6 +85,13 @@ func TestSerialsOnGoodsReceipt(t *testing.T) {
 			"lines": []map[string]any{{"grn_line_id": q.Lines[0].ID, "accepted": acc, "rejected": rej, "rejected_serials": serials}}})
 	}
 	expectProblem(t, decide("2", "1"), http.StatusUnprocessableEntity, "rejected_serials_count")
+	// The warehouse's own check cannot pass them without their receipt: no serial could be sold afterwards.
+	if r := a.do(http.MethodPut, "/api/v1/platform/tenants/"+p.TenantID.String()+"/companies/"+p.CompanyID.String()+"/modules",
+		map[string]any{"modules": allModules}, map[string]string{"X-Platform-Token": platformToken}); r.status != http.StatusOK {
+		t.Fatalf("all modules: %d %s", r.status, r.body)
+	}
+	expectProblem(t, s.do(http.MethodPost, "/api/v1/wms/qc-inspections", map[string]any{"warehouse_id": p.WarehouseID, "date": at(3),
+		"lines": []map[string]any{{"item_id": phone.ID, "accepted": "3"}}}), http.StatusUnprocessableEntity, "choose_receipt")
 	expectProblem(t, decide("2", "1", "A1"), http.StatusUnprocessableEntity, "serial_not_on_line")
 	expectProblem(t, decide("1", "0"), http.StatusUnprocessableEntity, "serials_decide_all")
 	if r := decide("2", "1", "B2"); r.status != http.StatusOK {
