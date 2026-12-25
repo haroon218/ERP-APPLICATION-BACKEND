@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -70,6 +71,35 @@ const (
 	dashboardAlertItems = 5
 	expiryAlertDays     = 30
 )
+
+// overdueMessage says how many customers are late and with how much.
+func overdueMessage(n int, amount dec.Decimal) string {
+	if n == 1 {
+		return "1 customer is overdue, " + groupMoney(amount)
+	}
+	return fmt.Sprintf("%d customers are overdue, %s in total", n, groupMoney(amount))
+}
+
+func moreLowStock(n int) string {
+	if n == 1 {
+		return "1 more item is at or below its reorder level"
+	}
+	return fmt.Sprintf("%d more items are at or below their reorder level", n)
+}
+
+// groupMoney writes an amount as the screens do: two decimals and a comma between thousands.
+func groupMoney(d dec.Decimal) string {
+	s := d.StringFixed(2)
+	sign := ""
+	if strings.HasPrefix(s, "-") {
+		sign, s = "-", s[1:]
+	}
+	whole, frac, _ := strings.Cut(s, ".")
+	for i := len(whole) - 3; i > 0; i -= 3 {
+		whole = whole[:i] + "," + whole[i:]
+	}
+	return sign + whole + "." + frac
+}
 
 // Dashboard computes the owner dashboard for [r.From, r.To]. P&L tiles come from the general
 // ledger (so they agree with the P&L), balances are as of r.To, profit by product comes from the
@@ -164,7 +194,7 @@ func (s *Service) Dashboard(ctx context.Context, companyID uuid.UUID, r Range) (
 		}
 		if d.LowStockCount > len(low) {
 			d.Alerts = append(d.Alerts, Alert{Kind: "low_stock", Route: "/inventory/stock",
-				Message: fmt.Sprintf("%d more items are at or below their reorder level", d.LowStockCount-len(low))})
+				Message: moreLowStock(d.LowStockCount - len(low))})
 		}
 		exp, err := expiringLots(ctx, tx, co, r.To, alertDays, dashboardAlertItems)
 		if err != nil {
@@ -180,7 +210,7 @@ func (s *Service) Dashboard(ctx context.Context, companyID uuid.UUID, r Range) (
 		}
 		if d.OverdueCount > 0 {
 			d.Alerts = append(d.Alerts, Alert{Kind: "overdue", Route: "/credit/due",
-				Message: fmt.Sprintf("%d customers are overdue, %s in total", d.OverdueCount, d.OverdueAmount.StringFixed(2))})
+				Message: overdueMessage(d.OverdueCount, d.OverdueAmount)})
 		}
 		return nil
 	})
