@@ -742,7 +742,7 @@ const storageBin = `b.level = 'bin' AND b.bin_type IN ('pick','bulk','reserve') 
 
 // candidates returns the bins a strategy proposes, best first.
 func candidates(ctx context.Context, tx pgx.Tx, strategy string, warehouseID, ruleBin uuid.UUID, item inventory.Item, lotID uuid.UUID) ([]Bin, error) {
-	cols := `b.id, b.warehouse_id, coalesce(b.parent_id, ` + zeroUUID + `), b.level, b.code, b.path, b.bin_type, b.capacity_qty, b.capacity_weight, b.pick_sequence, b.frozen`
+	cols := `b.id, b.warehouse_id, coalesce(b.parent_id, ` + zeroUUID + `), b.level, b.code, b.path, b.bin_type, b.capacity_qty, b.capacity_weight, b.pick_sequence, b.frozen, b.is_system, b.version`
 	holding := `SELECT ` + cols + ` FROM wms.bins b
 		JOIN (SELECT bin_id, sum(qty) AS qty, bool_or(same_lot) AS same_lot FROM (
 		        SELECT bin_id, qty, lot_id = $3 AS same_lot FROM wms.bin_stock
