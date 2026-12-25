@@ -75,6 +75,7 @@ func init() {
 		core.SetupStep{Key: "project", Module: "projects", Done: exists("projects.projects")},
 		core.SetupStep{Key: "employees", Module: "hr", Done: exists("hr.employees")},
 		core.SetupStep{Key: "payroll", Module: "payroll", Done: exists("payroll.runs")},
+		core.SetupStep{Key: "assets", Module: "fixed_assets", Done: exists("acct.fixed_assets")},
 		core.SetupStep{Key: "sale", Done: exists("sales.invoices")},
 	)
 }
