@@ -187,7 +187,7 @@ func TestPrintShiftReportsAndPackingSlip(t *testing.T) {
 	ws := &wms.Service{Pool: f.Pool}
 	must(ws.ConfirmTask(ctx, wms.ConfirmInput{TaskID: taskID, Qty: dm("4")}))
 	weight := dm("21")
-	pkg := must(ws.Pack(ctx, wms.PackInput{CompanyID: f.CompanyID, WarehouseID: f.WarehouseID, SourceType: "sales.order", SourceID: x.order.ID,
+	pkg := must(ws.Pack(ctx, wms.PackInput{CompanyID: f.CompanyID, WarehouseID: f.WarehouseID, SourceType: "sales.order", SourceID: x.pickOrder.ID,
 		BinID: stagingID, CartonType: "BOX-L", Weight: &weight, Lines: []wms.PackLine{{ItemID: x.riceID, Qty: dm("4")}}}))
 
 	cases := []printCase{
@@ -197,9 +197,9 @@ func TestPrintShiftReportsAndPackingSlip(t *testing.T) {
 		{name: "z report", docType: DocZReport, id: shiftID,
 			html:   []string{"Z Report", x.registerName, "600.00", "-50.00"},
 			escpos: []string{"Z REPORT", "Counted cash", "Variance (short)", "-50.00"}},
-		{name: "packing slip of an order", docType: DocPackingSlip, id: x.order.ID,
-			html:   []string{"Packing Slip", x.order.DocNo, pkg.DocNo, "Rahim Store", "Basmati Rice 5kg", "BOX-L", "21"},
-			escpos: []string{x.order.DocNo, "Carton 1/1 " + pkg.DocNo, "RICE-5KG", "Cartons 1"}},
+		{name: "packing slip of an order", docType: DocPackingSlip, id: x.pickOrder.ID,
+			html:   []string{"Packing Slip", x.pickOrder.DocNo, pkg.DocNo, "Rahim Store", "Basmati Rice 5kg", "BOX-L", "21"},
+			escpos: []string{x.pickOrder.DocNo, "Carton 1/1 " + pkg.DocNo, "RICE-5KG", "Cartons 1"}},
 		// The delivery went out without warehouse shipping: its lines print as one carton.
 		{name: "packing slip of a delivery", docType: DocPackingSlip, id: x.delivery.ID,
 			html:   []string{x.delivery.DocNo, x.order.DocNo, "Rahim Store", "Basmati Rice 5kg"},

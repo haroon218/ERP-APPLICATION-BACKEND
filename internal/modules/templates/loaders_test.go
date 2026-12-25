@@ -75,7 +75,7 @@ type docs struct {
 	creditNote               sales.ReturnResult
 	walkInReturn             sales.NoInvoiceReturnResult
 	quotation                sales.DocResult
-	order                    sales.OrderResult
+	order, pickOrder         sales.OrderResult // pickOrder is the one the picks are for
 	delivery                 sales.DeliveryResult
 	payment                  acct.PaymentResult
 	po                       purchase.Order
@@ -176,8 +176,11 @@ func postDocuments(t *testing.T, f *testkit.Fixture) docs {
 	f.Tx(func(ctx context.Context, tx pgx.Tx) error {
 		return wms.ReceiveIntoBin(ctx, tx, wms.PlaceInput{CompanyID: f.CompanyID, BinID: bin.ID, ItemID: rice.ID, Qty: dm("30")})
 	})
+	// x.order is already delivered: the picks are for another one.
+	x.pickOrder = must(ss.CreateSalesOrder(ctx, sales.OrderInput{CompanyID: f.CompanyID, WarehouseID: f.WarehouseID, Date: testkit.Day(8), CustomerID: x.customer,
+		Lines: []sales.OrderLine{{ItemID: rice.ID, Qty: dm("4")}}}))
 	plan := must(ws.CreatePicks(ctx, wms.PickRequest{CompanyID: f.CompanyID, WarehouseID: f.WarehouseID, Strategy: wms.PickBatch, StagingBinID: stg.ID,
-		Orders: []wms.PickOrder{{SourceType: "sales.order", SourceID: x.order.ID, Lines: []wms.PickLine{{LineID: x.order.Lines[0].ID, ItemID: rice.ID, Qty: dm("4")}}}}}))
+		Orders: []wms.PickOrder{{SourceType: "sales.order", SourceID: x.pickOrder.ID, Lines: []wms.PickLine{{LineID: x.pickOrder.Lines[0].ID, ItemID: rice.ID, Qty: dm("4")}}}}}))
 	if len(plan.Waves) != 1 {
 		t.Fatalf("pick plan: %+v", plan)
 	}
@@ -249,8 +252,8 @@ func TestPrintByID(t *testing.T) {
 			escpos: []string{"Ali Raza", "NET PAY", "49,630.00", "Basic salary"},
 			absent: []string{"0012345678"}},
 		{name: "pick list", docType: DocPickList, id: x.wave.ID,
-			html:   []string{x.wave.DocNo, x.waveBin, "Basmati Rice 5kg", x.order.DocNo, "Main Warehouse"},
-			escpos: []string{x.wave.DocNo, "[ ] " + x.waveBin, "Basmati Rice 5kg", x.order.DocNo}},
+			html:   []string{x.wave.DocNo, x.waveBin, "Basmati Rice 5kg", x.pickOrder.DocNo, "Main Warehouse"},
+			escpos: []string{x.wave.DocNo, "[ ] " + x.waveBin, "Basmati Rice 5kg", x.pickOrder.DocNo}},
 	}
 
 	other := testkit.NewCompany(t, testkit.Options{})
