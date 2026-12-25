@@ -1688,6 +1688,37 @@
         }
       }
     },
+    "/api/v1/company/setup": {
+      "get": {
+        "tags": [
+          "core"
+        ],
+        "summary": "The first steps of a new company and which are done",
+        "operationId": "getCompanySetup",
+        "description": "Permission: core.company.view.",
+        "x-permission": "core.company.view",
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/core.CompanySetup"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/api/v1/company/modules": {
       "get": {
         "tags": [
@@ -35703,6 +35734,12 @@
           },
           "industry_template": {
             "type": "string"
+          },
+          "industry_family": {
+            "type": "string"
+          },
+          "default_item_type": {
+            "type": "string"
           }
         }
       },
@@ -36378,6 +36415,20 @@
           }
         }
       },
+      "core.CompanySetup": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/core.SetupItem"
+            }
+          },
+          "done": {
+            "type": "integer"
+          }
+        }
+      },
       "core.FiscalPeriod": {
         "type": "object",
         "properties": {
@@ -36414,6 +36465,12 @@
             "type": "string"
           },
           "description": {
+            "type": "string"
+          },
+          "group": {
+            "type": "string"
+          },
+          "family": {
             "type": "string"
           },
           "modules": {
@@ -36871,6 +36928,17 @@
           },
           "version": {
             "type": "integer"
+          }
+        }
+      },
+      "core.SetupItem": {
+        "type": "object",
+        "properties": {
+          "key": {
+            "type": "string"
+          },
+          "done": {
+            "type": "boolean"
           }
         }
       },

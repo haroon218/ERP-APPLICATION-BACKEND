@@ -40,7 +40,7 @@ const templateMissingSQL = `
 		WHERE NOT EXISTS (SELECT 1 FROM acct.accounts a WHERE a.company_id = $3 AND a.code = x->>'code')
 	) q`
 
-// TestEveryIndustryTemplateLoads: each of the twelve industry templates (docs/22 §4, M2 acceptance
+// TestEveryIndustryTemplateLoads: each industry template (docs/22 §4, M2 acceptance
 // "each industry template loads") provisions a tenant over HTTP, and everything its payload lists is
 // there afterwards. The new company has no journal lines yet and its owner can log in.
 func TestEveryIndustryTemplateLoads(t *testing.T) {
@@ -54,8 +54,8 @@ func TestEveryIndustryTemplateLoads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(codes) != 12 {
-		t.Fatalf("industry templates: %v, want 12", codes)
+	if len(codes) != 25 {
+		t.Fatalf("industry templates: %v, want 25", codes)
 	}
 	for _, code := range codes {
 		t.Run(code, func(t *testing.T) {

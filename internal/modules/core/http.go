@@ -106,6 +106,7 @@ func (h *HTTP) Mount(r chi.Router, _ httpx.Deps) {
 	})
 
 	// The company admin switches the company's modules within the account's plan (S2, ADR-0045).
+	r.With(auth.RequireCompany, auth.Require(PermCompanyView)).Get("/company/setup", h.getCompanySetup)
 	r.With(auth.RequireCompany, auth.Require(PermSettingsManage)).Get("/company/modules", h.getCompanyModules)
 	r.With(auth.RequireCompany, auth.Require(PermSettingsManage)).Put("/company/modules", h.setOwnCompanyModules)
 

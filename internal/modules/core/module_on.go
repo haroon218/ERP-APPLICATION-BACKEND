@@ -98,13 +98,21 @@ func switchedOn(ctx context.Context, tx pgx.Tx, tenantID, companyID uuid.UUID, m
 
 // companyModulesOn prepares a new company for the modules it was created with. A company without a modules
 // setting (no template, no choice, no plan) has every module on in name only: nothing is added for it.
-func companyModulesOn(ctx context.Context, tx pgx.Tx, tenantID, companyID uuid.UUID) error {
+// chosen says the modules were picked one by one, not taken from the template.
+func companyModulesOn(ctx context.Context, tx pgx.Tx, tenantID, companyID uuid.UUID, chosen bool) error {
 	var has bool
 	var settings []byte
 	if err := tx.QueryRow(ctx, `SELECT settings ? 'modules', settings FROM core.companies WHERE id = $1`, companyID).
 		Scan(&has, &settings); err != nil || !has {
 		return err
 	}
-	_, err := switchedOn(ctx, tx, tenantID, companyID, newlyOn(nil, modulesOn(settings)))
+	on := modulesOn(settings)
+	// What the super admin picked is the most the company can use. Picked by the plan alone, the plan stays the limit.
+	if _, err := tx.Exec(ctx, `UPDATE core.companies c SET allowed_modules = $2
+		WHERE c.id = $1 AND ($3 OR NOT EXISTS (SELECT 1 FROM platform.tenants t WHERE t.id = c.tenant_id AND t.plan_id IS NOT NULL))`,
+		companyID, on, chosen); err != nil {
+		return err
+	}
+	_, err := switchedOn(ctx, tx, tenantID, companyID, newlyOn(nil, on))
 	return err
 }
