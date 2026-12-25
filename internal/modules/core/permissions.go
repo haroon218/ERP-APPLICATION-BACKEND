@@ -116,6 +116,7 @@ var specialPermissions = []string{
 	"pos.delivery.view", "pos.delivery.dispatch", "pos.delivery.setup",
 	// restaurant kitchens (R4, ADR-0041)
 	"pos.kitchen.view", "pos.kitchen.send", "pos.kitchen.prepare", "pos.kitchen.void", "pos.kitchen.setup",
+	"pos.kitchen.accept", "pos.kitchen.reject", "pos.kitchen.sold_out",
 	// coupons (R5, ADR-0042)
 	"pos.coupon.manage",
 	// projects (X11, ADR-0056)
@@ -248,7 +249,7 @@ func DefaultRoles() []DefaultRole {
 			"pos.sale.view", "pos.sale.create", "pos.sale.post", "pos.sale.print", "pos.held_cart.*", "pos.cash_movement.view",
 			"pos.cash_movement.create", "pos.cash.move", "pos.return.create", "pos.shift.view", "pos.shift.open", "pos.shift.close", "pos.drawer.open", "pos.report.x",
 			"pos.delivery.view", "pos.delivery.dispatch",
-			"pos.kitchen.view", "pos.kitchen.send", "pos.kitchen.prepare",
+			"pos.kitchen.view", "pos.kitchen.send", "pos.kitchen.prepare", "pos.kitchen.accept", "pos.kitchen.reject", "pos.kitchen.sold_out",
 			"acct.receipt.view", "acct.receipt.create", "acct.receipt.post", "acct.receipt.print",
 			"reports.pos.view",
 		})},

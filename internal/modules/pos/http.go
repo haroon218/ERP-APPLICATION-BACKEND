@@ -311,6 +311,13 @@ func (s *Service) Routes() chi.Router {
 		}
 		return s.Resume(r.Context(), id)
 	}))
+	r.With(auth.Require(PermKitchenSend)).Post("/held-carts/{id}/move", post(http.StatusOK, func(r *http.Request, in MoveTableInput) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.MoveTable(r.Context(), id, in)
+	}))
 	r.With(auth.Require(PermSaleCreate)).Delete("/held-carts/{id}", get(func(r *http.Request) (any, error) {
 		id, err := httpx.PathUUID(r, "id")
 		if err != nil {
@@ -405,7 +412,38 @@ func (s *Service) Routes() chi.Router {
 		}
 		return s.GetTicket(r.Context(), id)
 	}))
-	r.With(auth.Require(PermKitchenPrepare)).Post("/kitchen-lines/status", post(http.StatusOK, func(r *http.Request, in LineStatusInput) (any, error) {
+	kitchenSee := auth.RequireAny(PermKitchenView, PermKitchenPrepare, PermKitchenSend)
+	r.With(kitchenAny).Get("/order-settings", get(func(r *http.Request) (any, error) {
+		return s.GetOrderSettings(r.Context())
+	}))
+	r.With(auth.Require(PermKitchenSetup)).Put("/order-settings", post(http.StatusOK, func(r *http.Request, in OrderSettingsInput) (any, error) {
+		return s.SaveOrderSettings(r.Context(), in)
+	}))
+	r.With(kitchenSee).Get("/order-board", get(func(r *http.Request) (any, error) {
+		return s.OrderBoard(r.Context())
+	}))
+	r.With(auth.RequireAny(PermKitchenAccept, PermKitchenReject)).Post("/kitchen-tickets/{id}/decide", post(http.StatusOK, func(r *http.Request, in DecideInput) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.DecideTicket(r.Context(), id, in)
+	}))
+	r.With(auth.Require(PermKitchenPrepare)).Post("/kitchen-lines/recall", post(http.StatusOK, func(r *http.Request, in LinesInput) (any, error) {
+		items, err := s.RecallLines(r.Context(), in)
+		return httpx.Page[KitchenLine]{Items: items}, err
+	}))
+	r.With(auth.Require(PermKitchenSend)).Post("/kitchen-lines/seen", post(http.StatusOK, func(r *http.Request, in LinesInput) (any, error) {
+		return s.SeenRejects(r.Context(), in)
+	}))
+	r.With(kitchenSee).Post("/kitchen-lines/lookup", post(http.StatusOK, func(r *http.Request, in LinesInput) (any, error) {
+		items, err := s.LinesLeft(r.Context(), in)
+		return httpx.Page[KitchenLine]{Items: items}, err
+	}))
+	r.With(auth.Require(PermKitchenSoldOut)).Post("/sold-out", post(http.StatusOK, func(r *http.Request, in SoldOutInput) (any, error) {
+		return s.SetSoldOut(r.Context(), in)
+	}))
+	r.With(auth.RequireAny(PermKitchenPrepare, PermKitchenSend)).Post("/kitchen-lines/status", post(http.StatusOK, func(r *http.Request, in LineStatusInput) (any, error) {
 		items, err := s.MoveLines(r.Context(), in)
 		return httpx.Page[KitchenLine]{Items: items}, err
 	}))

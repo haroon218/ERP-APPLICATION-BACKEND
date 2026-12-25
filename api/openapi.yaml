@@ -8989,14 +8989,266 @@ paths:
                 "$ref": "#/components/schemas/pos.Ticket"
         default:
           "$ref": "#/components/responses/Problem"
+  "/api/v1/pos/order-settings":
+    get:
+      tags:
+        - "pos"
+      summary: "How each order type is handled"
+      operationId: "getPosOrderSettings"
+      description: "Whether an order waits to be accepted, its times, the roles that may accept or refuse it, and the reasons.\n\nPermission: any pos.kitchen.* permission."
+      x-permission: "any pos.kitchen.* permission"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/pos.OrderSettings"
+        default:
+          "$ref": "#/components/responses/Problem"
+    put:
+      tags:
+        - "pos"
+      summary: "Change how each order type is handled"
+      operationId: "putPosOrderSettings"
+      description: "One rule each for dine_in, takeaway and delivery. An empty role list means everyone who holds the permission.\n\nPermission: pos.kitchen.setup."
+      x-permission: "pos.kitchen.setup"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/pos.OrderSettingsInput"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/pos.OrderSettings"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/pos/order-board":
+    get:
+      tags:
+        - "pos"
+      summary: "Open orders, refused dishes and what is sold out"
+      operationId: "getPosOrderBoard"
+      description: "One call for the till to poll.\n\nPermission: pos.kitchen.view, pos.kitchen.prepare or pos.kitchen.send."
+      x-permission: "pos.kitchen.view, pos.kitchen.prepare or pos.kitchen.send"
+      responses:
+        "200":
+          description: "OK."
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/pos.Board"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/pos/kitchen-tickets/{id}/decide":
+    post:
+      tags:
+        - "pos"
+      summary: "Accept or refuse an order, or some of its dishes"
+      operationId: "postPosKitchenTicketsByIdDecide"
+      description: "The order type's rule can narrow this to chosen roles. Refusing needs a reason; food already cooked is written off.\n\nPermission: pos.kitchen.accept or pos.kitchen.reject."
+      x-permission: "pos.kitchen.accept or pos.kitchen.reject"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/pos.DecideInput"
+      responses:
+        "200":
+          description: "OK."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/pos.Ticket"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/pos/kitchen-lines/recall":
+    post:
+      tags:
+        - "pos"
+      summary: "Take dishes one step back"
+      operationId: "postPosKitchenLinesRecall"
+      description: "Until an hour after they were served.\n\nPermission: pos.kitchen.prepare."
+      x-permission: "pos.kitchen.prepare"
+      parameters:
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/pos.LinesInput"
+      responses:
+        "200":
+          description: "OK."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                required:
+                  - "items"
+                properties:
+                  items:
+                    type: "array"
+                    items:
+                      "$ref": "#/components/schemas/pos.KitchenLine"
+                  next_cursor:
+                    "$ref": "#/components/schemas/Cursor"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/pos/kitchen-lines/seen":
+    post:
+      tags:
+        - "pos"
+      summary: "Mark refused dishes as read by the till"
+      operationId: "postPosKitchenLinesSeen"
+      description: "Permission: pos.kitchen.send."
+      x-permission: "pos.kitchen.send"
+      parameters:
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/pos.LinesInput"
+      responses:
+        "200":
+          description: "OK."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/pos/kitchen-lines/lookup":
+    post:
+      tags:
+        - "pos"
+      summary: "Kitchen lines by id"
+      operationId: "postPosKitchenLinesLookup"
+      description: "The till takes refused dishes off an open bill with it.\n\nPermission: pos.kitchen.view, pos.kitchen.prepare or pos.kitchen.send."
+      x-permission: "pos.kitchen.view, pos.kitchen.prepare or pos.kitchen.send"
+      parameters:
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/pos.LinesInput"
+      responses:
+        "200":
+          description: "OK."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                type: "object"
+                required:
+                  - "items"
+                properties:
+                  items:
+                    type: "array"
+                    items:
+                      "$ref": "#/components/schemas/pos.KitchenLine"
+                  next_cursor:
+                    "$ref": "#/components/schemas/Cursor"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/pos/sold-out":
+    post:
+      tags:
+        - "pos"
+      summary: "Mark an item sold out, or put it back"
+      operationId: "postPosSoldOut"
+      description: "Returns at 5 the next morning unless stays is true. Dishes made with the item are sold out too.\n\nPermission: pos.kitchen.sold_out."
+      x-permission: "pos.kitchen.sold_out"
+      parameters:
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/pos.SoldOutInput"
+      responses:
+        "200":
+          description: "OK."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/pos.SoldOutInput"
+        default:
+          "$ref": "#/components/responses/Problem"
+  "/api/v1/pos/held-carts/{id}/move":
+    post:
+      tags:
+        - "pos"
+      summary: "Move a table's open order to another table"
+      operationId: "postPosHeldCartsByIdMove"
+      description: "A table with an open order gets the dishes added to its own. Kitchen tickets follow.\n\nPermission: pos.kitchen.send."
+      x-permission: "pos.kitchen.send"
+      parameters:
+        - name: "id"
+          in: "path"
+          required: true
+          schema:
+            "$ref": "#/components/schemas/UUID"
+        - "$ref": "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          "application/json":
+            schema:
+              "$ref": "#/components/schemas/pos.MoveTableInput"
+      responses:
+        "200":
+          description: "OK."
+          headers:
+            Idempotent-Replay:
+              "$ref": "#/components/headers/IdempotentReplay"
+          content:
+            "application/json":
+              schema:
+                "$ref": "#/components/schemas/pos.HeldCart"
+        default:
+          "$ref": "#/components/responses/Problem"
   "/api/v1/pos/kitchen-lines/status":
     post:
       tags:
         - "pos"
       summary: "Move dishes along (preparing, ready, served)"
       operationId: "postPosKitchenLinesStatus"
-      description: "Permission: pos.kitchen.prepare."
-      x-permission: "pos.kitchen.prepare"
+      description: "Without pos.kitchen.prepare, only a ready dish can be marked served.\n\nPermission: pos.kitchen.prepare or pos.kitchen.send."
+      x-permission: "pos.kitchen.prepare or pos.kitchen.send"
       parameters:
         - "$ref": "#/components/parameters/IdempotencyKey"
       requestBody:
@@ -30177,6 +30429,25 @@ components:
             type: "string"
     platform.NoBody:
       type: "object"
+    pos.Board:
+      type: "object"
+      properties:
+        tickets:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/pos.Ticket"
+        sold_out:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/UUID"
+        void_reasons:
+          type: "array"
+          items:
+            type: "string"
+        reject_reasons:
+          type: "array"
+          items:
+            type: "string"
     pos.Bootstrap:
       type: "object"
       properties:
@@ -30645,6 +30916,21 @@ components:
           type: "string"
         has_more:
           type: "boolean"
+    pos.DecideInput:
+      type: "object"
+      properties:
+        action:
+          type: "string"
+        prep_minutes:
+          type: "integer"
+        line_ids:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/UUID"
+        reason:
+          type: "string"
+        sold_out:
+          type: "boolean"
     pos.Delivery:
       type: "object"
       properties:
@@ -31083,6 +31369,10 @@ components:
             - "string"
             - "null"
           format: "date-time"
+        reject_reason:
+          type: "string"
+        reject_unread:
+          type: "boolean"
     pos.KitchenLineInput:
       type: "object"
       properties:
@@ -31114,6 +31404,13 @@ components:
             "$ref": "#/components/schemas/UUID"
         status:
           type: "string"
+    pos.LinesInput:
+      type: "object"
+      properties:
+        line_ids:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/UUID"
     pos.LookupLot:
       type: "object"
       properties:
@@ -31220,6 +31517,13 @@ components:
           type: "integer"
         revalued:
           "$ref": "#/components/schemas/Decimal"
+    pos.MoveTableInput:
+      type: "object"
+      properties:
+        table_id:
+          "$ref": "#/components/schemas/UUID"
+        label:
+          type: "string"
     pos.OpenShiftInput:
       type: "object"
       properties:
@@ -31231,6 +31535,61 @@ components:
           type: "string"
         notes:
           type: "string"
+    pos.OrderRule:
+      type: "object"
+      properties:
+        order_type:
+          type: "string"
+        accept:
+          type: "string"
+        prep_minutes:
+          type: "integer"
+        alert_minutes:
+          type: "integer"
+        free_change:
+          type: "boolean"
+        accept_roles:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/UUID"
+        reject_roles:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/UUID"
+    pos.OrderSettings:
+      type: "object"
+      properties:
+        rules:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/pos.OrderRule"
+        reject_reasons:
+          type: "array"
+          items:
+            type: "string"
+        void_reasons:
+          type: "array"
+          items:
+            type: "string"
+        roles:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/pos.RoleRef"
+    pos.OrderSettingsInput:
+      type: "object"
+      properties:
+        rules:
+          type: "array"
+          items:
+            "$ref": "#/components/schemas/pos.OrderRule"
+        reject_reasons:
+          type: "array"
+          items:
+            type: "string"
+        void_reasons:
+          type: "array"
+          items:
+            type: "string"
     pos.Quote:
       type: "object"
       properties:
@@ -31486,6 +31845,17 @@ components:
           type:
             - "boolean"
             - "null"
+    pos.RoleRef:
+      type: "object"
+      properties:
+        id:
+          "$ref": "#/components/schemas/UUID"
+        name:
+          type: "string"
+        can_accept:
+          type: "boolean"
+        can_reject:
+          type: "boolean"
     pos.SaleInput:
       type: "object"
       properties:
@@ -31695,6 +32065,15 @@ components:
             - type: "null"
         version:
           type: "integer"
+    pos.SoldOutInput:
+      type: "object"
+      properties:
+        item_id:
+          "$ref": "#/components/schemas/UUID"
+        sold_out:
+          type: "boolean"
+        stays:
+          type: "boolean"
     pos.Station:
       type: "object"
       properties:
@@ -31978,6 +32357,19 @@ components:
           format: "date-time"
         created_by:
           type: "string"
+        state:
+          type: "string"
+        due_at:
+          type:
+            - "string"
+            - "null"
+          format: "date-time"
+        alert_minutes:
+          type: "integer"
+        can_accept:
+          type: "boolean"
+        can_reject:
+          type: "boolean"
         lines:
           type: "array"
           items:

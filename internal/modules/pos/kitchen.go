@@ -3,6 +3,7 @@ package pos
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 
 	"github.com/erp/erp/internal/modules/inventory"
 	"github.com/erp/erp/internal/platform/audit"
+	"github.com/erp/erp/internal/platform/auth"
 	"github.com/erp/erp/internal/platform/tenancy"
 	"github.com/erp/erp/internal/shared/apperr"
 	"github.com/erp/erp/internal/shared/dec"
@@ -97,6 +99,9 @@ type KitchenLine struct {
 	StartedAt   *time.Time  `json:"started_at"`
 	ReadyAt     *time.Time  `json:"ready_at"`
 	ServedAt    *time.Time  `json:"served_at"`
+	// RejectReason is why the kitchen refused the dish; RejectUnread while the till has not read it.
+	RejectReason string `json:"reject_reason"`
+	RejectUnread bool   `json:"reject_unread"`
 }
 
 // Ticket is a kitchen ticket with its lines.
@@ -112,6 +117,11 @@ type Ticket struct {
 	Covers       int           `json:"covers"`
 	CreatedAt    time.Time     `json:"created_at"`
 	CreatedBy    string        `json:"created_by"`
+	State        string        `json:"state"` // pending, accepted, rejected
+	DueAt        *time.Time    `json:"due_at"`
+	AlertMinutes int           `json:"alert_minutes"`
+	CanAccept    bool          `json:"can_accept"` // the caller may accept or refuse this order
+	CanReject    bool          `json:"can_reject"`
 	Lines        []KitchenLine `json:"lines"`
 }
 
@@ -257,6 +267,24 @@ func (s *Service) SendTicket(ctx context.Context, in TicketInput) (Ticket, error
 				return apperr.Validation("table_not_found", "the table does not exist")
 			}
 		}
+		gone, err := soldOut(ctx, tx, id.CompanyID)
+		if err != nil {
+			return err
+		}
+		for _, l := range in.Lines {
+			if slices.Contains(gone, l.ItemID) {
+				return apperr.Conflict("sold_out", "%s is sold out: take it off the order, or put it back on sale", l.Name)
+			}
+		}
+		settings, err := loadOrderSettings(ctx, tx, id.CompanyID)
+		if err != nil {
+			return err
+		}
+		rule, state := settings.rule(in.OrderType), TicketAccepted
+		due := dueAt(rule.PrepMinutes)
+		if rule.Accept == AcceptManual {
+			state, due = TicketPending, nil
+		}
 		// One numbering per company and day: the lock keeps two tills from taking the same number.
 		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('pos.kitchen_tickets:' || $1::text))`, id.CompanyID); err != nil {
 			return err
@@ -272,10 +300,10 @@ func (s *Service) SendTicket(ctx context.Context, in TicketInput) (Ticket, error
 			covers = &in.Covers
 		}
 		if _, err := tx.Exec(ctx, `
-			INSERT INTO pos.kitchen_tickets (id, tenant_id, company_id, business_date, ticket_no, terminal_id, shift_id, table_id, label, order_type, covers, created_by)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+			INSERT INTO pos.kitchen_tickets (id, tenant_id, company_id, business_date, ticket_no, terminal_id, shift_id, table_id, label, order_type, covers, created_by, state, due_at)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
 			ticketID, id.TenantID, id.CompanyID, sh.BusinessDate, no, sh.TerminalID, sh.ID, nullUUID(in.TableID), strings.TrimSpace(in.Label),
-			nullStr(in.OrderType), covers, nullUUID(id.UserID)); err != nil {
+			nullStr(in.OrderType), covers, nullUUID(id.UserID), state, due); err != nil {
 			return err
 		}
 		var fallback *uuid.UUID
@@ -310,7 +338,7 @@ func (s *Service) SendTicket(ctx context.Context, in TicketInput) (Ticket, error
 		}
 		out = tickets[0]
 		return record(ctx, tx, SrcKitchen, ticketID, audit.ActionCreate, EventKitchenSent, map[string]any{
-			"ticket_id": ticketID, "ticket_no": no, "lines": len(in.Lines), "table_id": nullUUID(in.TableID),
+			"ticket_id": ticketID, "ticket_no": no, "lines": len(in.Lines), "table_id": nullUUID(in.TableID), "state": state,
 		})
 	})
 	return out, err
@@ -319,6 +347,7 @@ func (s *Service) SendTicket(ctx context.Context, in TicketInput) (Ticket, error
 type ticketFilter struct {
 	ticketID  uuid.UUID
 	stationID uuid.UUID
+	unseen    bool // also tickets with a refused dish the till has not read
 	served    bool // also tickets whose every line is served or voided (last 12 hours)
 }
 
@@ -326,8 +355,7 @@ func loadTickets(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, f ticketFi
 	rows, err := tx.Query(ctx, `
 		SELECT t.id, t.ticket_no, t.business_date::text, t.terminal_id, t.table_id, coalesce(tb.code, ''), t.label, coalesce(t.order_type, ''),
 			coalesce(t.covers, 0), t.created_at, coalesce(u.full_name, ''),
-			l.id, l.line_no, l.station_id, coalesce(s.name, ''), l.item_id, l.name, l.detail, l.qty, l.uom, l.voided_qty, l.status,
-			l.started_at, l.ready_at, l.served_at
+			t.state, t.due_at, `+kitchenLineCols+`
 		FROM pos.kitchen_tickets t
 		JOIN pos.kitchen_lines l ON l.ticket_id = t.id
 		LEFT JOIN pos.kitchen_stations s ON s.id = l.station_id
@@ -339,9 +367,10 @@ func loadTickets(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, f ticketFi
 		  AND ($2::uuid IS NOT NULL OR t.created_at > now() - interval '12 hours')
 		  AND ($2::uuid IS NOT NULL OR $4 OR EXISTS (
 		        SELECT 1 FROM pos.kitchen_lines o WHERE o.ticket_id = t.id AND o.status IN ('new', 'preparing', 'ready')
-		          AND ($3::uuid IS NULL OR o.station_id = $3)))
+		          AND ($3::uuid IS NULL OR o.station_id = $3))
+		       OR ($5 AND EXISTS (SELECT 1 FROM pos.kitchen_lines o WHERE o.ticket_id = t.id AND o.rejected_at IS NOT NULL AND o.reject_seen_at IS NULL)))
 		ORDER BY t.created_at, t.id, l.line_no
-		LIMIT 2000`, companyID, nullUUID(f.ticketID), nullUUID(f.stationID), f.served)
+		LIMIT 2000`, companyID, nullUUID(f.ticketID), nullUUID(f.stationID), f.served, f.unseen)
 	if err != nil {
 		return nil, err
 	}
@@ -350,9 +379,9 @@ func loadTickets(ctx context.Context, tx pgx.Tx, companyID uuid.UUID, f ticketFi
 	for rows.Next() {
 		var t Ticket
 		var l KitchenLine
-		if err := rows.Scan(&t.ID, &t.TicketNo, &t.BusinessDate, &t.TerminalID, &t.TableID, &t.TableCode, &t.Label, &t.OrderType, &t.Covers, &t.CreatedAt, &t.CreatedBy,
+		if err := rows.Scan(&t.ID, &t.TicketNo, &t.BusinessDate, &t.TerminalID, &t.TableID, &t.TableCode, &t.Label, &t.OrderType, &t.Covers, &t.CreatedAt, &t.CreatedBy, &t.State, &t.DueAt,
 			&l.ID, &l.LineNo, &l.StationID, &l.StationName, &l.ItemID, &l.Name, &l.Detail, &l.Qty, &l.UOM, &l.VoidedQty, &l.Status,
-			&l.StartedAt, &l.ReadyAt, &l.ServedAt); err != nil {
+			&l.StartedAt, &l.ReadyAt, &l.ServedAt, &l.RejectReason, &l.RejectUnread); err != nil {
 			return nil, err
 		}
 		if n := len(out); n > 0 && out[n-1].ID == t.ID {
@@ -374,7 +403,12 @@ func (s *Service) ListTickets(ctx context.Context, stationID uuid.UUID, served b
 		if err != nil {
 			return err
 		}
+		d, err := newDecider(ctx, tx, id)
+		if err != nil {
+			return err
+		}
 		out, err = loadTickets(ctx, tx, id.CompanyID, ticketFilter{stationID: stationID, served: served})
+		d.mark(out)
 		return err
 	})
 	return out, err
@@ -402,7 +436,8 @@ func (s *Service) GetTicket(ctx context.Context, ticketID uuid.UUID) (Ticket, er
 }
 
 // MoveLines sets the status of dishes on the Kitchen Display. A dish moves forward only (new → preparing →
-// ready → served; any step may be skipped); a voided dish does not move.
+// ready → served; any step may be skipped); a voided dish does not move, and an order that waits is accepted first.
+// Whoever takes orders may mark a ready dish served, without pos.kitchen.prepare.
 func (s *Service) MoveLines(ctx context.Context, in LineStatusInput) ([]KitchenLine, error) {
 	var out []KitchenLine
 	target, ok := kitchenOrder[in.Status]
@@ -417,18 +452,24 @@ func (s *Service) MoveLines(ctx context.Context, in LineStatusInput) ([]KitchenL
 		if err != nil {
 			return err
 		}
-		rows, err := tx.Query(ctx, `SELECT id, status FROM pos.kitchen_lines WHERE id = ANY($1) AND company_id = $2 ORDER BY id FOR UPDATE`, in.LineIDs, id.CompanyID)
+		cook := id.Can(PermKitchenPrepare)
+		if !cook && in.Status != "served" {
+			return apperr.Forbidden("prepare_not_allowed", "only the kitchen can do this")
+		}
+		rows, err := tx.Query(ctx, `SELECT l.id, l.status, t.state FROM pos.kitchen_lines l JOIN pos.kitchen_tickets t ON t.id = l.ticket_id
+			WHERE l.id = ANY($1) AND l.company_id = $2 ORDER BY l.id FOR UPDATE OF l`, in.LineIDs, id.CompanyID)
 		if err != nil {
 			return err
 		}
 		type cur struct {
 			id     uuid.UUID
 			status string
+			state  string
 		}
 		var lines []cur
 		for rows.Next() {
 			var c cur
-			if err := rows.Scan(&c.id, &c.status); err != nil {
+			if err := rows.Scan(&c.id, &c.status, &c.state); err != nil {
 				rows.Close()
 				return err
 			}
@@ -446,6 +487,12 @@ func (s *Service) MoveLines(ctx context.Context, in LineStatusInput) ([]KitchenL
 			if c.status == "voided" || kitchenOrder[c.status] >= target {
 				continue
 			}
+			if c.state == TicketPending {
+				return apperr.Conflict("not_accepted", "accept the order first")
+			}
+			if !cook && c.status != "ready" {
+				return apperr.Conflict("not_ready", "the kitchen has not finished this dish")
+			}
 			moved = append(moved, c.id)
 		}
 		if len(moved) > 0 {
@@ -461,26 +508,24 @@ func (s *Service) MoveLines(ctx context.Context, in LineStatusInput) ([]KitchenL
 				return err
 			}
 		}
-		lrows, err := tx.Query(ctx, `
-			SELECT l.id, l.line_no, l.station_id, coalesce(s.name, ''), l.item_id, l.name, l.detail, l.qty, l.uom, l.voided_qty, l.status, l.started_at, l.ready_at, l.served_at
-			FROM pos.kitchen_lines l LEFT JOIN pos.kitchen_stations s ON s.id = l.station_id WHERE l.id = ANY($1) ORDER BY l.ticket_id, l.line_no`, in.LineIDs)
-		if err != nil {
-			return err
-		}
-		out, err = pgx.CollectRows(lrows, scanKitchenLine)
+		out, err = linesByID(ctx, tx, in.LineIDs)
 		return err
 	})
 	return out, err
 }
 
+const kitchenLineCols = `l.id, l.line_no, l.station_id, coalesce(s.name, ''), l.item_id, l.name, l.detail, l.qty, l.uom, l.voided_qty, l.status,
+			l.started_at, l.ready_at, l.served_at, coalesce(l.reject_reason, ''), l.rejected_at IS NOT NULL AND l.reject_seen_at IS NULL`
+
 func scanKitchenLine(r pgx.CollectableRow) (KitchenLine, error) {
 	var l KitchenLine
-	return l, r.Scan(&l.ID, &l.LineNo, &l.StationID, &l.StationName, &l.ItemID, &l.Name, &l.Detail, &l.Qty, &l.UOM, &l.VoidedQty, &l.Status, &l.StartedAt, &l.ReadyAt, &l.ServedAt)
+	return l, r.Scan(&l.ID, &l.LineNo, &l.StationID, &l.StationName, &l.ItemID, &l.Name, &l.Detail, &l.Qty, &l.UOM, &l.VoidedQty, &l.Status, &l.StartedAt, &l.ReadyAt, &l.ServedAt, &l.RejectReason, &l.RejectUnread)
 }
 
 // VoidKitchenLine takes back qty of a dish the kitchen already has (all of what is left when qty is zero). It
 // needs pos.kitchen.void or a supervisor's approval, and a reason; the kitchen_voids log keeps who, why and how
-// far the kitchen had got.
+// far the kitchen had got. No approval is needed for a dish nobody has started when its order still waits to be
+// accepted, or when the order type's rule allows free changes.
 func (s *Service) VoidKitchenLine(ctx context.Context, lineID uuid.UUID, in KitchenVoidInput) (KitchenLine, error) {
 	var out KitchenLine
 	in.Reason = strings.TrimSpace(in.Reason)
@@ -496,9 +541,10 @@ func (s *Service) VoidKitchenLine(ctx context.Context, lineID uuid.UUID, in Kitc
 			return err
 		}
 		var qty, voided dec.Decimal
-		var status string
-		err = tx.QueryRow(ctx, `SELECT qty, voided_qty, status FROM pos.kitchen_lines WHERE id = $1 AND company_id = $2 FOR UPDATE`, lineID, id.CompanyID).
-			Scan(&qty, &voided, &status)
+		var status, state, orderType string
+		err = tx.QueryRow(ctx, `SELECT l.qty, l.voided_qty, l.status, t.state, coalesce(t.order_type, '')
+			FROM pos.kitchen_lines l JOIN pos.kitchen_tickets t ON t.id = l.ticket_id WHERE l.id = $1 AND l.company_id = $2 FOR UPDATE OF l`, lineID, id.CompanyID).
+			Scan(&qty, &voided, &status, &state, &orderType)
 		if err == pgx.ErrNoRows {
 			return apperr.NotFound("kitchen line")
 		}
@@ -513,43 +559,56 @@ func (s *Service) VoidKitchenLine(ctx context.Context, lineID uuid.UUID, in Kitc
 		if !left.IsPositive() || take.GreaterThan(left) {
 			return apperr.Conflict("over_void", "only %s of this dish is left to take back", left.String())
 		}
-		approval, err := checkOrOverride(ctx, tx, PermKitchenVoid, in.OverrideToken, lineID, dec.Zero,
-			"override_required", "taking back a dish the kitchen already has needs a supervisor's approval")
+		settings, err := loadOrderSettings(ctx, tx, id.CompanyID)
 		if err != nil {
 			return err
+		}
+		var approval *auth.Override
+		if status != "new" || (state != TicketPending && !settings.rule(orderType).FreeChange) {
+			if approval, err = checkOrOverride(ctx, tx, PermKitchenVoid, in.OverrideToken, lineID, dec.Zero,
+				"override_required", "taking back a dish the kitchen already has needs a supervisor's approval"); err != nil {
+				return err
+			}
 		}
 		var approvedBy, overrideID *uuid.UUID
 		if approval != nil {
 			approvedBy, overrideID = &approval.SupervisorID, &approval.ID
 		}
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO pos.kitchen_voids (id, tenant_id, company_id, line_id, qty, reason, status_at_void, voided_by, approved_by, override_id)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
-			ids.New(), id.TenantID, id.CompanyID, lineID, take, in.Reason, status, nullUUID(id.UserID), approvedBy, overrideID); err != nil {
-			return err
-		}
-		if _, err := tx.Exec(ctx, `UPDATE pos.kitchen_lines SET voided_qty = voided_qty + $2,
-			status = CASE WHEN voided_qty + $2 >= qty THEN 'voided' ELSE status END, updated_at = now() WHERE id = $1`, lineID, take); err != nil {
-			return err
-		}
-		rows, err := tx.Query(ctx, `
-			SELECT l.id, l.line_no, l.station_id, coalesce(s.name, ''), l.item_id, l.name, l.detail, l.qty, l.uom, l.voided_qty, l.status, l.started_at, l.ready_at, l.served_at
-			FROM pos.kitchen_lines l LEFT JOIN pos.kitchen_stations s ON s.id = l.station_id WHERE l.id = $1`, lineID)
+		wasted, err := voidLine(ctx, tx, id, lineID, take, status, in.Reason, approvedBy, overrideID)
 		if err != nil {
 			return err
 		}
-		if out, err = pgx.CollectExactlyOneRow(rows, scanKitchenLine); err != nil {
+		// An order that waited and has nothing left has nobody to accept it.
+		if _, err := tx.Exec(ctx, `UPDATE pos.kitchen_tickets t SET state = 'rejected', decided_at = now(), decided_by = $2
+			WHERE t.id = (SELECT ticket_id FROM pos.kitchen_lines WHERE id = $1) AND t.state = 'pending'
+			  AND NOT EXISTS (SELECT 1 FROM pos.kitchen_lines l WHERE l.ticket_id = t.id AND l.status <> 'voided')`, lineID, nullUUID(id.UserID)); err != nil {
 			return err
 		}
-		wasted, err := wasteCooked(ctx, tx, lineID, take, status, in.Reason)
+		lines, err := linesByID(ctx, tx, []uuid.UUID{lineID})
 		if err != nil {
 			return err
 		}
+		out = lines[0]
 		return record(ctx, tx, SrcKitchen, lineID, audit.ActionCancel, EventKitchenVoided, map[string]any{
 			"line_id": lineID, "qty": take.String(), "write_off": wasted, "reason": in.Reason, "status_at_void": status, "approved_by": approvedBy,
 		})
 	})
 	return out, err
+}
+
+// voidLine takes qty of a dish off its ticket, logs it and writes off what was already cooked.
+func voidLine(ctx context.Context, tx pgx.Tx, id tenancy.Identity, lineID uuid.UUID, qty dec.Decimal, status, reason string, approvedBy, overrideID *uuid.UUID) (string, error) {
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO pos.kitchen_voids (id, tenant_id, company_id, line_id, qty, reason, status_at_void, voided_by, approved_by, override_id)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`,
+		ids.New(), id.TenantID, id.CompanyID, lineID, qty, reason, status, nullUUID(id.UserID), approvedBy, overrideID); err != nil {
+		return "", err
+	}
+	if _, err := tx.Exec(ctx, `UPDATE pos.kitchen_lines SET voided_qty = voided_qty + $2,
+		status = CASE WHEN voided_qty + $2 >= qty THEN 'voided' ELSE status END, updated_at = now() WHERE id = $1`, lineID, qty); err != nil {
+		return "", err
+	}
+	return wasteCooked(ctx, tx, lineID, qty, status, reason)
 }
 
 // wasteCooked writes off the ingredients of a dish that was already cooked when it was taken back: it was not
