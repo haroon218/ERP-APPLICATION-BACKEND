@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 	_ "time/tzdata" // company time zones must load on hosts without a zoneinfo database (Windows)
@@ -332,9 +333,16 @@ func (s *Service) SetRoster(ctx context.Context, companyID uuid.UUID, entries []
 		if len(entries) > 20000 {
 			return apperr.Validation("too_many_rows", "send at most 20,000 roster rows at a time")
 		}
+		var shifts []uuid.UUID
+		if err := tx.QueryRow(ctx, `SELECT coalesce(array_agg(id), '{}') FROM hr.shifts WHERE company_id = $1 AND deleted_at IS NULL`, companyID).Scan(&shifts); err != nil {
+			return err
+		}
 		for _, e := range entries {
 			if !e.IsOff && e.ShiftID == uuid.Nil {
 				return apperr.Validation("shift_required", "a roster row needs a shift or must be a day off")
+			}
+			if e.ShiftID != uuid.Nil && !slices.Contains(shifts, e.ShiftID) {
+				return apperr.NotFound("shift")
 			}
 			if _, err := tx.Exec(ctx, `
 				INSERT INTO hr.rosters (id, tenant_id, company_id, employee_id, work_date, shift_id, is_off)
