@@ -11,6 +11,7 @@ import (
 
 	"github.com/erp/erp/internal/modules/core"
 	"github.com/erp/erp/internal/modules/inventory"
+	"github.com/erp/erp/internal/modules/pos"
 	"github.com/erp/erp/internal/platform/auth"
 	"github.com/erp/erp/internal/platform/httpx"
 	"github.com/erp/erp/internal/platform/metrics"
@@ -149,6 +150,7 @@ func New(o Options) http.Handler {
 		}
 		authH.MountPublic(r)
 		coreH.MountPublic(r)
+		pos.MountPublic(r, d) // orders from Foodpanda
 		authH.MountPlatform(r)
 		coreH.MountPlatform(r)
 

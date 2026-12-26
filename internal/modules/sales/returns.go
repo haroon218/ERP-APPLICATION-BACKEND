@@ -41,6 +41,15 @@ type ReturnInput struct {
 	// ToState is the stock state the goods come back into (default "available"; use "damaged" or "qc").
 	ToState string `json:"to_state"`
 	Reason  string `json:"reason"`
+
+	// fromRider takes the refund off the cash riders are to bring (UnpaidDelivery).
+	fromRider bool
+}
+
+// UnpaidDelivery is the return of a cash-on-delivery order whose cash was never collected.
+func (in ReturnInput) UnpaidDelivery() ReturnInput {
+	in.fromRider, in.RefundMethod = true, RefundCOD
+	return in
 }
 
 // ReturnResult is a posted sales return. Total is what the customer gets back: the goods without
@@ -114,6 +123,9 @@ func (s *Service) createReturnTx(ctx context.Context, tx pgx.Tx, in ReturnInput)
 	switch in.RefundMethod {
 	case "", "credit_account", "cash", "bank", RefundStoreCredit, RefundExchange:
 	default:
+		if in.RefundMethod == RefundCOD && in.fromRider {
+			break
+		}
 		return out, apperr.Validation("bad_refund_method", "refund method must be credit_account, cash or bank")
 	}
 

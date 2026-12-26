@@ -910,6 +910,55 @@ func (s *Service) voidTx(ctx context.Context, tx pgx.Tx, in VoidInput) error {
 	}()
 }
 
+// undoSaleTx takes back an order that never reached the customer. A sale on a customer's account that was also paid
+// cannot be voided, so all of it is returned: what is still owed is taken off first, the rest leaves the drawer, or
+// the cash the rider was to bring.
+func (s *Service) undoSaleTx(ctx context.Context, tx pgx.Tx, in VoidInput) error {
+	sp, err := tx.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	voidErr := s.voidTx(ctx, sp, in)
+	if voidErr == nil {
+		return sp.Commit(ctx)
+	}
+	if err := sp.Rollback(ctx); err != nil {
+		return err
+	}
+	if apperr.Code(voidErr) != "invoice_settled" {
+		return voidErr
+	}
+	var shiftID uuid.UUID
+	var total dec.Decimal
+	var methods []string
+	if err := tx.QueryRow(ctx, `
+		SELECT r.shift_id, i.total, ARRAY(SELECT DISTINCT p.method FROM sales.invoice_payments p WHERE p.invoice_id = i.id)
+		FROM pos.receipts r JOIN sales.invoices i ON i.id = r.invoice_id AND i.doc_date = (SELECT k.doc_date FROM sales.invoice_keys k WHERE k.id = $1)
+		WHERE r.invoice_id = $1`, in.InvoiceID).Scan(&shiftID, &total, &methods); err != nil {
+		return err
+	}
+	if len(methods) != 1 || methods[0] != "cash" && methods[0] != TenderCOD {
+		return voidErr // a card or an advance: a person decides how it is paid back
+	}
+	if _, err := checkOrOverride(ctx, tx, PermSaleVoid, in.OverrideToken, in.InvoiceID, total, "override_required", "voiding a receipt needs a supervisor's approval"); err != nil {
+		return err
+	}
+	ret := ReturnInput{ShiftID: shiftID, InvoiceID: in.InvoiceID, Reason: in.Reason, RefundMethod: "cash", unpaidDelivery: methods[0] == TenderCOD}
+	rows, err := tx.Query(ctx, `SELECT id, qty - returned_qty FROM sales.invoice_lines WHERE invoice_id = $1
+		AND doc_date = (SELECT k.doc_date FROM sales.invoice_keys k WHERE k.id = $1) AND qty > returned_qty ORDER BY line_no`, in.InvoiceID)
+	if err != nil {
+		return err
+	}
+	if ret.Lines, err = pgx.CollectRows(rows, func(r pgx.CollectableRow) (ReturnLine, error) {
+		var l ReturnLine
+		return l, r.Scan(&l.InvoiceLineID, &l.Qty)
+	}); err != nil {
+		return err
+	}
+	_, err = s.returnTx(withPerms(ctx, PermReturnCreate), tx, ret, uuid.Nil)
+	return err
+}
+
 // ---------------------------------------------------------------------------------------------
 // Held carts
 

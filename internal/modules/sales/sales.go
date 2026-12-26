@@ -151,6 +151,8 @@ func refundRole(method string) (string, error) {
 		return acct.RoleStoredValue, nil
 	case RefundExchange:
 		return acct.RolePOSClearing, nil
+	case RefundCOD:
+		return acct.RoleRiderCash, nil
 	}
 	return acct.MethodRole(method)
 }
@@ -160,6 +162,8 @@ func refundRole(method string) (string, error) {
 const (
 	RefundStoreCredit = "store_credit"
 	RefundExchange    = "exchange"
+	// RefundCOD undoes cash on delivery that was never collected.
+	RefundCOD = "cod"
 )
 
 // customer is the part of a customer the posting code needs.

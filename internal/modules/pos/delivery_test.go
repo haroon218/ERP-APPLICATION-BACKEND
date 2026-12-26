@@ -84,6 +84,18 @@ func TestDeliveryOrders(t *testing.T) {
 	eq(t, "stock after return", f.StockQty(sh.shampoo.ID), "98")
 	eq(t, "cash with riders after return", f.AccountBalance("1250"), "790")
 
+	// The same for a customer with an account, whose paid receipt cannot be voided: it is returned whole.
+	sara := f.Customer("Sara", d("0"), 0)
+	sh.sell(t, pos.SaleInput{ShiftID: shift.ID, CustomerID: sara, Lines: sh.lines("1"), Tenders: []sales.Tender{tender("cod", "320")},
+		Delivery: &pos.DeliveryInput{CustomerName: "Sara", Phone: "0321-5555555", Address: "House 7"}})
+	eq(t, "cash with riders, Sara's order", f.AccountBalance("1250"), "1110")
+	d3 := must(sh.s.ListDeliveries(f.Ctx, "preparing"))[0].ID
+	must(sh.s.MoveDelivery(f.Ctx, d3, pos.DeliveryAction{Action: "returned", Reason: "Customer not home"}))
+	f.AssertInvariants()
+	eq(t, "stock after Sara's return", f.StockQty(sh.shampoo.ID), "98")
+	eq(t, "cash with riders after Sara's return", f.AccountBalance("1250"), "790")
+	eq(t, "Sara owes", f.PartyBalance(sara, "ar"), "0")
+
 	// Asif hands in 790: the drawer expects 1,000 + 790; Cash with Riders is empty.
 	st := must(sh.s.SettleRider(f.Ctx, asif.ID, pos.SettleInput{ShiftID: shift.ID}))
 	eq(t, "settled", st.Amount, "790")

@@ -133,11 +133,12 @@ var permissionAreas = map[string]area{
 	"sales.reminder.":             of(ModuleCredit),
 	"sales.bad_debt.":             of(ModuleCredit),
 
-	"pos.":          of(ModulePOS),
-	"pos.table.":    of(ModuleRestaurant), // dining tables (ADR-0035)
-	"pos.menu.":     of(ModuleRestaurant), // menu choices (ADR-0038)
-	"pos.delivery.": allOf(ModulePOS, ModuleRestaurant),
-	"pos.kitchen.":  allOf(ModulePOS, ModuleRestaurant), // kitchen stations, tickets, Kitchen Display (ADR-0041) // delivery orders, zones, riders (ADR-0040)
+	"pos.":           of(ModulePOS),
+	"pos.table.":     of(ModuleRestaurant), // dining tables (ADR-0035)
+	"pos.menu.":      of(ModuleRestaurant), // menu choices (ADR-0038)
+	"pos.delivery.":  allOf(ModulePOS, ModuleRestaurant),
+	"pos.foodpanda.": allOf(ModulePOS, ModuleRestaurant), // orders from Foodpanda
+	"pos.kitchen.":   allOf(ModulePOS, ModuleRestaurant), // kitchen stations, tickets, Kitchen Display (ADR-0041) // delivery orders, zones, riders (ADR-0040)
 
 	"mfg.assembly.":    of(ModuleAssembly), // assembly, break bulk, mix, repack, disassembly, lot trace
 	"mfg.bom.":         of(ModuleAssembly, ModuleManufacturing),

@@ -1340,3 +1340,10 @@ func loadSaleResult(ctx context.Context, tx pgx.Tx, invoiceID uuid.UUID) (SaleRe
 	}
 	return out, nil
 }
+
+// AsAgreed marks a line whose price and choices were agreed elsewhere (an order from a delivery platform): it is sold
+// at its price, without asking for the menu's choices or a right to change prices.
+func (l SaleLine) AsAgreed() SaleLine {
+	l.trustedPrice = true
+	return l
+}

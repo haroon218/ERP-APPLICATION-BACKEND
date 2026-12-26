@@ -53,6 +53,8 @@ type ReturnInput struct {
 	// amount the return's total. Without it the return fails with 403 override_required and fields
 	// saying what to ask for.
 	OverrideToken string `json:"override_token"`
+
+	unpaidDelivery bool // the rider never collected the cash
 }
 
 // ReturnResult is the posted return and how it was settled.
@@ -201,9 +203,13 @@ func (s *Service) returnTx(ctx context.Context, tx pgx.Tx, in ReturnInput, excha
 		if method == "" && customerID == uuid.Nil {
 			method = "cash"
 		}
-		if res, err = s.Sales.CreateReturn(ctx, sales.ReturnInput{
+		ri := sales.ReturnInput{
 			CompanyID: id.CompanyID, InvoiceID: invoiceID, Date: sh.BusinessDate, Lines: lines, RefundMethod: method, ToState: in.ToState, Reason: in.Reason,
-		}); err != nil {
+		}
+		if in.unpaidDelivery {
+			method, ri = sales.RefundCOD, ri.UnpaidDelivery()
+		}
+		if res, err = s.Sales.CreateReturn(ctx, ri); err != nil {
 			return out, err
 		}
 		if approval, err = checkOrOverride(ctx, tx, PermReturnCreate, in.OverrideToken, invoiceID, res.Total,

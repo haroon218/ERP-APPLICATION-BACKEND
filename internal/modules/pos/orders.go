@@ -85,7 +85,10 @@ type OrderSettingsInput struct {
 	VoidReasons   []string    `json:"void_reasons"`
 }
 
-var orderTypes = []string{OrderDineIn, OrderTakeaway, OrderDelivery}
+var orderTypes = []string{OrderDineIn, OrderTakeaway, OrderDelivery, OrderFoodpanda}
+
+// errFoodpandaAccepted: Foodpanda takes no refusal after the acceptance, and its order is sold and paid as a whole.
+var errFoodpandaAccepted = apperr.Conflict("foodpanda_accepted", "this Foodpanda order is accepted: call Foodpanda to change or cancel it, and it changes here by itself")
 
 func defaultOrderSettings() OrderSettings {
 	out := OrderSettings{
@@ -93,9 +96,29 @@ func defaultOrderSettings() OrderSettings {
 		VoidReasons:   []string{"Customer changed their mind", "Entered by mistake", "Took too long", "Not good enough"},
 	}
 	for _, t := range orderTypes {
-		out.Rules = append(out.Rules, OrderRule{OrderType: t, Accept: AcceptAuto, PrepMinutes: 20, AlertMinutes: 5, AcceptRoles: []uuid.UUID{}, RejectRoles: []uuid.UUID{}})
+		out.Rules = append(out.Rules, defaultRule(t))
 	}
 	return out
+}
+
+// defaultRule cooks what the restaurant's own staff take at once. A Foodpanda order waits for a person: accepting it
+// is a promise to somebody outside.
+func defaultRule(orderType string) OrderRule {
+	r := OrderRule{OrderType: orderType, Accept: AcceptAuto, PrepMinutes: 20, AlertMinutes: 5, AcceptRoles: []uuid.UUID{}, RejectRoles: []uuid.UUID{}}
+	if orderType == OrderFoodpanda {
+		r.Accept, r.AlertMinutes = AcceptManual, 2
+	}
+	return r
+}
+
+// allRules adds the rule of an order type that was not there yet when the settings were saved.
+func allRules(rules []OrderRule) []OrderRule {
+	for _, t := range orderTypes {
+		if !slices.ContainsFunc(rules, func(r OrderRule) bool { return r.OrderType == t }) {
+			rules = append(rules, defaultRule(t))
+		}
+	}
+	return rules
 }
 
 func (o OrderSettings) rule(orderType string) OrderRule {
@@ -104,7 +127,7 @@ func (o OrderSettings) rule(orderType string) OrderRule {
 			return r
 		}
 	}
-	return OrderRule{OrderType: orderType, Accept: AcceptAuto}
+	return OrderRule{OrderType: orderType, Accept: AcceptAuto} // a till that does not use order types
 }
 
 func loadOrderSettings(ctx context.Context, tx pgx.Tx, companyID uuid.UUID) (OrderSettings, error) {
@@ -118,7 +141,12 @@ func loadOrderSettings(ctx context.Context, tx pgx.Tx, companyID uuid.UUID) (Ord
 	if err != nil {
 		return out, err
 	}
-	return out, json.Unmarshal(rules, &out.Rules)
+	out.Rules = nil
+	if err := json.Unmarshal(rules, &out.Rules); err != nil {
+		return out, err
+	}
+	out.Rules = allRules(out.Rules)
+	return out, nil
 }
 
 // GetOrderSettings returns the rules, the reasons and the roles a rule can name.
@@ -197,13 +225,20 @@ func (s *Service) SaveOrderSettings(ctx context.Context, in OrderSettingsInput) 
 		}
 		roleIDs = append(append(roleIDs, r.AcceptRoles...), r.RejectRoles...)
 	}
-	if len(seen) != len(orderTypes) {
+	if !seen[OrderDineIn] || !seen[OrderTakeaway] || !seen[OrderDelivery] {
 		return out, apperr.Validation("bad_order_type", "give one rule each for dine_in, takeaway and delivery")
 	}
 	err = tenancy.WithTx(ctx, s.Pool, func(ctx context.Context, tx pgx.Tx) error {
 		id, err := who(ctx)
 		if err != nil {
 			return err
+		}
+		if !seen[OrderFoodpanda] { // left out: it stays as it is
+			now, err := loadOrderSettings(ctx, tx, id.CompanyID)
+			if err != nil {
+				return err
+			}
+			in.Rules = append(in.Rules, now.rule(OrderFoodpanda))
 		}
 		var unknown bool
 		if err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM unnest($1::uuid[]) x WHERE NOT EXISTS (SELECT 1 FROM core.roles r WHERE r.id = x))`, roleIDs).Scan(&unknown); err != nil {
@@ -271,6 +306,9 @@ func (d decider) mark(list []Ticket) {
 	for i := range list {
 		t := &list[i]
 		t.CanAccept, t.CanReject = d.canAccept(t.OrderType), d.canReject(t.OrderType)
+		if t.OrderType == OrderFoodpanda { // accepted already, and only Foodpanda can cancel it
+			t.CanAccept, t.CanReject = false, false
+		}
 		t.AlertMinutes = d.settings.rule(t.OrderType).AlertMinutes
 	}
 }
@@ -339,6 +377,9 @@ func (s *Service) DecideTicket(ctx context.Context, ticketID uuid.UUID, in Decid
 		} else {
 			if !d.canReject(orderType) {
 				return apperr.Forbidden("reject_not_allowed", "your role cannot refuse this kind of order")
+			}
+			if orderType == OrderFoodpanda {
+				return errFoodpandaAccepted
 			}
 			lines, err := rejectLines(ctx, tx, id, ticketID, in)
 			if err != nil {
@@ -417,6 +458,9 @@ func rejectLines(ctx context.Context, tx pgx.Tx, id tenancy.Identity, ticketID u
 				return nil, err
 			}
 		}
+		if err := foodpandaSoldOut(ctx, tx, id); err != nil {
+			return nil, err
+		}
 	}
 	return done, nil
 }
@@ -469,6 +513,8 @@ type Board struct {
 	VoidReasons []string    `json:"void_reasons"`
 	// RejectReasons are for whoever refuses an order.
 	RejectReasons []string `json:"reject_reasons"`
+	// Foodpanda are its orders that wait, are being made, or were cancelled and not read yet.
+	Foodpanda []FoodpandaOrder `json:"foodpanda"`
 }
 
 // OrderBoard returns the board.
@@ -488,6 +534,9 @@ func (s *Service) OrderBoard(ctx context.Context) (Board, error) {
 		}
 		d.mark(out.Tickets)
 		out.VoidReasons, out.RejectReasons = d.settings.VoidReasons, d.settings.RejectReasons
+		if out.Foodpanda, err = loadFoodpandaOrders(ctx, tx, id.CompanyID, d, fpFilter{board: true}); err != nil {
+			return err
+		}
 		out.SoldOut, err = soldOut(ctx, tx, id.CompanyID)
 		return err
 	})
@@ -579,6 +628,9 @@ func (s *Service) SetSoldOut(ctx context.Context, in SoldOutInput) (SoldOutInput
 			_, err = tx.Exec(ctx, `DELETE FROM pos.sold_out WHERE company_id = $1 AND item_id = $2`, id.CompanyID, in.ItemID)
 		}
 		if err != nil {
+			return err
+		}
+		if err := foodpandaSoldOut(ctx, tx, id); err != nil {
 			return err
 		}
 		return record(ctx, tx, "inventory.item", in.ItemID, audit.ActionUpdate, EventSoldOut, map[string]any{"item_id": in.ItemID, "sold_out": in.SoldOut, "stays": in.Stays})

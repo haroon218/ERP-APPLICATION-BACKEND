@@ -455,6 +455,78 @@ func (s *Service) Routes() chi.Router {
 		return s.VoidKitchenLine(r.Context(), id, in)
 	}))
 
+	// Foodpanda.
+	manage := auth.Require(PermFoodpandaManage)
+	fpOrder := func(fn func(context.Context, uuid.UUID) (FoodpandaOrder, error)) http.HandlerFunc {
+		return post(http.StatusOK, func(r *http.Request, _ struct{}) (any, error) {
+			id, err := httpx.PathUUID(r, "id")
+			if err != nil {
+				return nil, err
+			}
+			return fn(r.Context(), id)
+		})
+	}
+	r.With(manage).Get("/foodpanda/settings", get(func(r *http.Request) (any, error) {
+		return s.GetFoodpanda(r.Context())
+	}))
+	r.With(manage).Put("/foodpanda/settings", post(http.StatusOK, func(r *http.Request, in FoodpandaSettingsInput) (any, error) {
+		return s.SaveFoodpanda(r.Context(), in)
+	}))
+	r.With(manage).Post("/foodpanda/check", post(http.StatusOK, func(r *http.Request, _ struct{}) (any, error) {
+		return s.CheckFoodpanda(r.Context())
+	}))
+	r.With(manage).Post("/foodpanda/outlets", post(http.StatusCreated, func(r *http.Request, in FoodpandaOutletInput) (any, error) {
+		return s.SaveFoodpandaOutlet(r.Context(), uuid.Nil, in)
+	}))
+	r.With(manage).Put("/foodpanda/outlets/{id}", post(http.StatusOK, func(r *http.Request, in FoodpandaOutletInput) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.SaveFoodpandaOutlet(r.Context(), id, in)
+	}))
+	r.With(manage).Get("/foodpanda/outlets/{id}/store", get(func(r *http.Request) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		items, err := s.GetFoodpandaStore(r.Context(), id)
+		return httpx.Page[FoodpandaStore]{Items: items}, err
+	}))
+	r.With(manage).Put("/foodpanda/outlets/{id}/store", post(http.StatusOK, func(r *http.Request, in FoodpandaStoreInput) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		items, err := s.SetFoodpandaStore(r.Context(), id, in)
+		return httpx.Page[FoodpandaStore]{Items: items}, err
+	}))
+	r.With(manage).Post("/foodpanda/payouts", post(http.StatusCreated, func(r *http.Request, in FoodpandaPayoutInput) (any, error) {
+		return s.FoodpandaPayout(r.Context(), in)
+	}))
+	fpDecide := auth.RequireAny(PermKitchenAccept, PermKitchenReject)
+	r.With(auth.RequireAny(PermFoodpandaManage, PermKitchenAccept)).Post("/foodpanda/match", post(http.StatusOK, func(r *http.Request, in FoodpandaMatchInput) (any, error) {
+		return s.MatchFoodpanda(r.Context(), in)
+	}))
+	r.With(auth.RequireAny(PermFoodpandaManage, PermKitchenView, PermKitchenPrepare, PermKitchenSend)).Get("/foodpanda/orders", get(func(r *http.Request) (any, error) {
+		limit, err := httpx.Limit(r, 50, 200)
+		if err != nil {
+			return nil, err
+		}
+		items, err := s.ListFoodpandaOrders(r.Context(), r.URL.Query().Get("status"), limit)
+		return httpx.Page[FoodpandaOrder]{Items: items}, err
+	}))
+	r.With(fpDecide).Post("/foodpanda/orders/{id}/decide", post(http.StatusOK, func(r *http.Request, in FoodpandaDecideInput) (any, error) {
+		id, err := httpx.PathUUID(r, "id")
+		if err != nil {
+			return nil, err
+		}
+		return s.DecideFoodpanda(r.Context(), id, in)
+	}))
+	r.With(auth.RequireAny(PermKitchenAccept, PermKitchenPrepare, PermKitchenSend)).Post("/foodpanda/orders/{id}/handed-over", fpOrder(s.HandOverFoodpanda))
+	r.With(kitchenSee).Post("/foodpanda/orders/{id}/seen", fpOrder(s.SeenFoodpanda))
+	r.With(auth.RequireAny(PermFoodpandaManage, PermKitchenAccept)).Post("/foodpanda/orders/{id}/send-again", fpOrder(s.RetellFoodpanda))
+
 	// Coupons (R5, ADR-0042).
 	r.With(auth.RequireAny(PermCouponManage, PermSaleCreate)).Get("/coupons", get(func(r *http.Request) (any, error) {
 		items, err := s.ListCoupons(r.Context())

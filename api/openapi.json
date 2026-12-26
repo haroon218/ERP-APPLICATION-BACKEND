@@ -99,6 +99,14 @@
       "description": "Chart of accounts, journals, receipts and payments, expenses, party ledgers, financial statements, banking, cheques, reconciliation and year-end close. Dates in query strings are YYYY-MM-DD."
     },
     {
+      "name": "foodpanda",
+      "description": "Orders from Foodpanda: the connection, outlets, orders and settlement."
+    },
+    {
+      "name": "foodpanda-link",
+      "description": "Addresses the Foodpanda middleware calls. Authorization: Bearer, a token signed (HS512) with the secret Foodpanda issued."
+    },
+    {
       "name": "api-keys",
       "description": "Keys for integrations: Authorization: Bearer erp_live_<prefix>_<secret>. A key acts for the user who created it, limited to its scopes, and is refused on routes that act for a person (key management, profile, inbox)."
     },
@@ -32994,6 +33002,772 @@
         }
       }
     },
+    "/api/v1/pos/foodpanda/settings": {
+      "get": {
+        "tags": [
+          "foodpanda"
+        ],
+        "summary": "The connection, outlets, and what Foodpanda owes",
+        "operationId": "getPosFoodpandaSettings",
+        "description": "Never returns the password or the secret.\n\nPermission: pos.foodpanda.manage.",
+        "x-permission": "pos.foodpanda.manage",
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.FoodpandaSettings"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "foodpanda"
+        ],
+        "summary": "Save the connection",
+        "operationId": "putPosFoodpandaSettings",
+        "description": "A password or secret left out stays as it is.\n\nPermission: pos.foodpanda.manage.",
+        "x-permission": "pos.foodpanda.manage",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/pos.FoodpandaSettingsInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.FoodpandaSettings"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/foodpanda/check": {
+      "post": {
+        "tags": [
+          "foodpanda"
+        ],
+        "summary": "Sign in at Foodpanda with the saved credentials",
+        "operationId": "postPosFoodpandaCheck",
+        "description": "Permission: pos.foodpanda.manage.",
+        "x-permission": "pos.foodpanda.manage",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/foodpanda.NoBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.FoodpandaCheck"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/foodpanda/outlets": {
+      "post": {
+        "tags": [
+          "foodpanda"
+        ],
+        "summary": "Add an outlet; its remote id is made here",
+        "operationId": "postPosFoodpandaOutlets",
+        "description": "Permission: pos.foodpanda.manage.",
+        "x-permission": "pos.foodpanda.manage",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/pos.FoodpandaOutletInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.FoodpandaSettings"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/foodpanda/outlets/{id}": {
+      "put": {
+        "tags": [
+          "foodpanda"
+        ],
+        "summary": "Edit an outlet",
+        "operationId": "putPosFoodpandaOutletsById",
+        "description": "Permission: pos.foodpanda.manage.",
+        "x-permission": "pos.foodpanda.manage",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/pos.FoodpandaOutletInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.FoodpandaSettings"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/foodpanda/outlets/{id}/store": {
+      "get": {
+        "tags": [
+          "foodpanda"
+        ],
+        "summary": "Whether the outlet is open on Foodpanda, asked now",
+        "operationId": "getPosFoodpandaOutletsByIdStore",
+        "description": "Permission: pos.foodpanda.manage.",
+        "x-permission": "pos.foodpanda.manage",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/pos.FoodpandaStore"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "foodpanda"
+        ],
+        "summary": "Open or pause the outlet on Foodpanda",
+        "operationId": "putPosFoodpandaOutletsByIdStore",
+        "description": "Permission: pos.foodpanda.manage.",
+        "x-permission": "pos.foodpanda.manage",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/pos.FoodpandaStoreInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/pos.FoodpandaStore"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/foodpanda/payouts": {
+      "post": {
+        "tags": [
+          "foodpanda"
+        ],
+        "summary": "Record a payout and the commission kept",
+        "operationId": "postPosFoodpandaPayouts",
+        "description": "Permission: pos.foodpanda.manage.",
+        "x-permission": "pos.foodpanda.manage",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/pos.FoodpandaPayoutInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Created.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.FoodpandaSettings"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/foodpanda/match": {
+      "post": {
+        "tags": [
+          "foodpanda"
+        ],
+        "summary": "Say which item a dish on Foodpanda's menu is",
+        "operationId": "postPosFoodpandaMatch",
+        "description": "Permission: pos.foodpanda.manage or pos.kitchen.accept.",
+        "x-permission": "pos.foodpanda.manage or pos.kitchen.accept",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/pos.FoodpandaMatchInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.FoodpandaMatchInput"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/foodpanda/orders": {
+      "get": {
+        "tags": [
+          "foodpanda"
+        ],
+        "summary": "Orders from Foodpanda, newest first",
+        "operationId": "getPosFoodpandaOrders",
+        "description": "Permission: pos.foodpanda.manage, pos.kitchen.view, pos.kitchen.prepare or pos.kitchen.send.",
+        "x-permission": "pos.foodpanda.manage, pos.kitchen.view, pos.kitchen.prepare or pos.kitchen.send",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/Limit"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "items"
+                  ],
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "#/components/schemas/pos.FoodpandaOrder"
+                      }
+                    },
+                    "next_cursor": {
+                      "$ref": "#/components/schemas/Cursor"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/foodpanda/orders/{id}/decide": {
+      "post": {
+        "tags": [
+          "foodpanda"
+        ],
+        "summary": "Accept or refuse a waiting order",
+        "operationId": "postPosFoodpandaOrdersByIdDecide",
+        "description": "Accepting sends it to the kitchen and posts the sale; the order's rule can narrow who may.\n\nPermission: pos.kitchen.accept or pos.kitchen.reject.",
+        "x-permission": "pos.kitchen.accept or pos.kitchen.reject",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/pos.FoodpandaDecideInput"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.FoodpandaOrder"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/foodpanda/orders/{id}/handed-over": {
+      "post": {
+        "tags": [
+          "foodpanda"
+        ],
+        "summary": "The order left the restaurant",
+        "operationId": "postPosFoodpandaOrdersByIdHandedOver",
+        "description": "Permission: pos.kitchen.accept, pos.kitchen.prepare or pos.kitchen.send.",
+        "x-permission": "pos.kitchen.accept, pos.kitchen.prepare or pos.kitchen.send",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/foodpanda.NoBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.FoodpandaOrder"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/foodpanda/orders/{id}/seen": {
+      "post": {
+        "tags": [
+          "foodpanda"
+        ],
+        "summary": "Take a cancelled order off the board",
+        "operationId": "postPosFoodpandaOrdersByIdSeen",
+        "description": "Permission: pos.kitchen.view, pos.kitchen.prepare or pos.kitchen.send.",
+        "x-permission": "pos.kitchen.view, pos.kitchen.prepare or pos.kitchen.send",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/foodpanda.NoBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.FoodpandaOrder"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/pos/foodpanda/orders/{id}/send-again": {
+      "post": {
+        "tags": [
+          "foodpanda"
+        ],
+        "summary": "Send an answer Foodpanda did not take once more",
+        "operationId": "postPosFoodpandaOrdersByIdSendAgain",
+        "description": "Permission: pos.foodpanda.manage or pos.kitchen.accept.",
+        "x-permission": "pos.foodpanda.manage or pos.kitchen.accept",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/foodpanda.NoBody"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "headers": {
+              "Idempotent-Replay": {
+                "$ref": "#/components/headers/IdempotentReplay"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/pos.FoodpandaOrder"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/foodpanda/order/{remoteId}": {
+      "post": {
+        "tags": [
+          "foodpanda-link"
+        ],
+        "summary": "A new order",
+        "operationId": "postFoodpandaOrderByRemoteId",
+        "description": "Sent again until answered; stored once.",
+        "security": [],
+        "parameters": [
+          {
+            "name": "remoteId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/foodpanda.Order"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/foodpanda.Received"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
+    "/api/v1/foodpanda/remoteId/{remoteId}/remoteOrder/{remoteOrderId}/posOrderStatus": {
+      "put": {
+        "tags": [
+          "foodpanda-link"
+        ],
+        "summary": "An update of an order (cancelled, picked up, courier arrived)",
+        "operationId": "putFoodpandaRemoteIdByRemoteIdRemoteOrderByRemoteOrderIdPosOrderStatus",
+        "security": [],
+        "parameters": [
+          {
+            "name": "remoteId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          },
+          {
+            "name": "remoteOrderId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "#/components/schemas/UUID"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/foodpanda.StatusUpdate"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "OK.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/foodpanda.Message"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        }
+      }
+    },
     "/api/v1/payroll/structures/preview": {
       "post": {
         "tags": [
@@ -40516,6 +41290,335 @@
           },
           "secret": {
             "type": "string"
+          }
+        }
+      },
+      "foodpanda.Address": {
+        "type": "object",
+        "properties": {
+          "street": {
+            "type": "string"
+          },
+          "number": {
+            "type": "string"
+          },
+          "building": {
+            "type": "string"
+          },
+          "entrance": {
+            "type": "string"
+          },
+          "floor": {
+            "type": "string"
+          },
+          "flatNumber": {
+            "type": "string"
+          },
+          "company": {
+            "type": "string"
+          },
+          "deliveryArea": {
+            "type": "string"
+          },
+          "deliveryMainArea": {
+            "type": "string"
+          },
+          "city": {
+            "type": "string"
+          },
+          "postcode": {
+            "type": "string"
+          },
+          "deliveryInstructions": {
+            "type": "string"
+          }
+        }
+      },
+      "foodpanda.CallbackURLs": {
+        "type": "object",
+        "properties": {
+          "orderAcceptedUrl": {
+            "type": "string"
+          },
+          "orderRejectedUrl": {
+            "type": "string"
+          },
+          "orderPickedUpUrl": {
+            "type": "string"
+          },
+          "orderPreparedUrl": {
+            "type": "string"
+          }
+        }
+      },
+      "foodpanda.Discount": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "amount": {},
+          "sponsorships": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "sponsor": {
+                  "type": "string"
+                },
+                "amount": {}
+              }
+            }
+          }
+        }
+      },
+      "foodpanda.Message": {
+        "type": "object",
+        "properties": {
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "foodpanda.NoBody": {
+        "type": "object"
+      },
+      "foodpanda.Order": {
+        "type": "object",
+        "properties": {
+          "token": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "shortCode": {
+            "type": "string"
+          },
+          "createdAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expiryDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "test": {
+            "type": "boolean"
+          },
+          "preOrder": {
+            "type": "boolean"
+          },
+          "comments": {
+            "type": "object",
+            "properties": {
+              "customerComment": {
+                "type": "string"
+              }
+            }
+          },
+          "customer": {
+            "type": "object",
+            "properties": {
+              "firstName": {
+                "type": "string"
+              },
+              "lastName": {
+                "type": "string"
+              },
+              "mobilePhone": {
+                "type": "string"
+              }
+            }
+          },
+          "expeditionType": {
+            "type": "string"
+          },
+          "delivery": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "address": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/foodpanda.Address"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "expectedDeliveryTime": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              },
+              "riderPickupTime": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              }
+            }
+          },
+          "pickup": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "pickupTime": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "format": "date-time"
+              },
+              "pickupCode": {
+                "type": "string"
+              }
+            }
+          },
+          "payment": {
+            "type": "object",
+            "properties": {
+              "status": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              }
+            }
+          },
+          "price": {
+            "type": "object",
+            "properties": {
+              "grandTotal": {},
+              "vatTotal": {},
+              "deliveryFees": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "value": {}
+                  }
+                }
+              },
+              "payRestaurant": {},
+              "collectFromCustomer": {
+                "anyOf": [
+                  {},
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          },
+          "discounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/foodpanda.Discount"
+            }
+          },
+          "products": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/foodpanda.Product"
+            }
+          },
+          "callbackUrls": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/foodpanda.CallbackURLs"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "foodpanda.Product": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "remoteCode": {
+            "type": "string"
+          },
+          "quantity": {},
+          "unitPrice": {},
+          "paidPrice": {},
+          "comment": {
+            "type": "string"
+          },
+          "selectedToppings": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/foodpanda.Topping"
+            }
+          }
+        }
+      },
+      "foodpanda.Received": {
+        "type": "object",
+        "properties": {
+          "remoteResponse": {
+            "type": "object",
+            "properties": {
+              "remoteOrderId": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "foodpanda.StatusUpdate": {
+        "type": "object",
+        "properties": {
+          "status": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "foodpanda.Topping": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "remoteCode": {
+            "type": "string"
+          },
+          "price": {},
+          "quantity": {},
+          "children": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/foodpanda.Topping"
+            }
           }
         }
       },
@@ -48719,6 +49822,12 @@
             "items": {
               "type": "string"
             }
+          },
+          "foodpanda": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/pos.FoodpandaOrder"
+            }
           }
         }
       },
@@ -50054,6 +51163,488 @@
               "null"
             ],
             "format": "date-time"
+          }
+        }
+      },
+      "pos.FoodpandaCheck": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          }
+        }
+      },
+      "pos.FoodpandaDecideInput": {
+        "type": "object",
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "prep_minutes": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "sold_out": {
+            "type": "boolean"
+          }
+        }
+      },
+      "pos.FoodpandaExtra": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "remote_key": {
+            "type": "string"
+          }
+        }
+      },
+      "pos.FoodpandaLine": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "qty": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "amount": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "remote_key": {
+            "type": "string"
+          },
+          "item_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "item_name": {
+            "type": "string"
+          },
+          "sold_out": {
+            "type": "boolean"
+          },
+          "extras": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/pos.FoodpandaExtra"
+            }
+          }
+        }
+      },
+      "pos.FoodpandaMatchInput": {
+        "type": "object",
+        "properties": {
+          "remote_key": {
+            "type": "string"
+          },
+          "item_id": {
+            "$ref": "#/components/schemas/UUID"
+          }
+        }
+      },
+      "pos.FoodpandaOrder": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "outlet_name": {
+            "type": "string"
+          },
+          "code": {
+            "type": "string"
+          },
+          "short_code": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "test": {
+            "type": "boolean"
+          },
+          "pre_order": {
+            "type": "boolean"
+          },
+          "received_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "wanted_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "customer": {
+            "type": "string"
+          },
+          "phone": {
+            "type": "string"
+          },
+          "address": {
+            "type": "string"
+          },
+          "comment": {
+            "type": "string"
+          },
+          "paid": {
+            "type": "boolean"
+          },
+          "total": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "own_discount": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "customer_pays": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "collect": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/pos.FoodpandaLine"
+            }
+          },
+          "can_accept": {
+            "type": "boolean"
+          },
+          "can_reject": {
+            "type": "boolean"
+          },
+          "reject_reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "reject_reason": {
+            "type": "string"
+          },
+          "ready_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "courier_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "picked_up_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "cancelled_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "ticket_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ticket_no": {
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "invoice_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "doc_no": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "told": {
+            "type": "string"
+          },
+          "told_error": {
+            "type": "string"
+          },
+          "unseen": {
+            "type": "boolean"
+          }
+        }
+      },
+      "pos.FoodpandaOutlet": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "name": {
+            "type": "string"
+          },
+          "remote_id": {
+            "type": "string"
+          },
+          "chain_code": {
+            "type": "string"
+          },
+          "vendor_code": {
+            "type": "string"
+          },
+          "global_entity_id": {
+            "type": "string"
+          },
+          "terminal_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "terminal_name": {
+            "type": "string"
+          },
+          "is_active": {
+            "type": "boolean"
+          }
+        }
+      },
+      "pos.FoodpandaOutletInput": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "chain_code": {
+            "type": "string"
+          },
+          "vendor_code": {
+            "type": "string"
+          },
+          "global_entity_id": {
+            "type": "string"
+          },
+          "terminal_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "is_active": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          }
+        }
+      },
+      "pos.FoodpandaPayoutInput": {
+        "type": "object",
+        "properties": {
+          "date": {
+            "type": "string"
+          },
+          "received": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "method": {
+            "type": "string"
+          },
+          "account_id": {
+            "$ref": "#/components/schemas/UUID"
+          },
+          "commission": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "reference": {
+            "type": "string"
+          }
+        }
+      },
+      "pos.FoodpandaSettings": {
+        "type": "object",
+        "properties": {
+          "is_active": {
+            "type": "boolean"
+          },
+          "api_url": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "has_password": {
+            "type": "boolean"
+          },
+          "has_secret": {
+            "type": "boolean"
+          },
+          "courier_pays": {
+            "type": "boolean"
+          },
+          "base_path": {
+            "type": "string"
+          },
+          "customer_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UUID"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "owes": {
+            "$ref": "#/components/schemas/Decimal"
+          },
+          "outlets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/pos.FoodpandaOutlet"
+            }
+          },
+          "version": {
+            "type": "integer"
+          }
+        }
+      },
+      "pos.FoodpandaSettingsInput": {
+        "type": "object",
+        "properties": {
+          "is_active": {
+            "type": "boolean"
+          },
+          "api_url": {
+            "type": "string"
+          },
+          "username": {
+            "type": "string"
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "secret": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "courier_pays": {
+            "type": "boolean"
+          },
+          "version": {
+            "type": "integer"
+          }
+        }
+      },
+      "pos.FoodpandaStore": {
+        "type": "object",
+        "properties": {
+          "availabilityState": {
+            "type": "string"
+          },
+          "availabilityStates": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "changeable": {
+            "type": "boolean"
+          },
+          "closedUntil": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "closedReason": {
+            "type": "string"
+          },
+          "closingReasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "closingMinutes": {
+            "type": "array",
+            "items": {
+              "type": "integer"
+            }
+          },
+          "platformKey": {
+            "type": "string"
+          },
+          "platformRestaurantId": {
+            "type": "string"
+          }
+        }
+      },
+      "pos.FoodpandaStoreInput": {
+        "type": "object",
+        "properties": {
+          "state": {
+            "type": "string"
+          },
+          "minutes": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
           }
         }
       },

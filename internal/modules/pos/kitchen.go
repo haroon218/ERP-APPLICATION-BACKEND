@@ -81,6 +81,10 @@ type TicketInput struct {
 	OrderType string             `json:"order_type"`
 	Covers    int                `json:"covers"`
 	Lines     []KitchenLineInput `json:"lines"`
+
+	// agreed and due are set for an order accepted already (Foodpanda): it does not wait, and has its own time.
+	agreed bool
+	due    *time.Time
 }
 
 // KitchenLine is a dish on a ticket.
@@ -243,6 +247,10 @@ func (s *Service) SendTicket(ctx context.Context, in TicketInput) (Ticket, error
 	}
 	switch in.OrderType {
 	case "", OrderDineIn, OrderTakeaway, OrderDelivery:
+	case OrderFoodpanda:
+		if !in.agreed {
+			return out, apperr.Validation("bad_order_type", "Foodpanda orders come from Foodpanda")
+		}
 	default:
 		return out, apperr.Validation("bad_order_type", "order type is dine_in, takeaway or delivery")
 	}
@@ -282,7 +290,9 @@ func (s *Service) SendTicket(ctx context.Context, in TicketInput) (Ticket, error
 		}
 		rule, state := settings.rule(in.OrderType), TicketAccepted
 		due := dueAt(rule.PrepMinutes)
-		if rule.Accept == AcceptManual {
+		if in.agreed {
+			due = in.due
+		} else if rule.Accept == AcceptManual {
 			state, due = TicketPending, nil
 		}
 		// One numbering per company and day: the lock keeps two tills from taking the same number.
@@ -507,10 +517,16 @@ func (s *Service) MoveLines(ctx context.Context, in LineStatusInput) ([]KitchenL
 			if err := record(ctx, tx, SrcKitchen, moved[0], audit.ActionUpdate, EventKitchenMoved, map[string]any{"line_ids": moved, "status": in.Status}); err != nil {
 				return err
 			}
+			if err := foodpandaReady(ctx, tx, id, moved); err != nil {
+				return err
+			}
 		}
 		out, err = linesByID(ctx, tx, in.LineIDs)
 		return err
 	})
+	if err == nil {
+		WakeFoodpanda()
+	}
 	return out, err
 }
 
@@ -550,6 +566,9 @@ func (s *Service) VoidKitchenLine(ctx context.Context, lineID uuid.UUID, in Kitc
 		}
 		if err != nil {
 			return err
+		}
+		if orderType == OrderFoodpanda {
+			return errFoodpandaAccepted
 		}
 		left := qty.Sub(voided)
 		take := dec.Qty(in.Qty)

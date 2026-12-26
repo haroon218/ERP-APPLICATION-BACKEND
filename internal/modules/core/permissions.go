@@ -117,6 +117,7 @@ var specialPermissions = []string{
 	// restaurant kitchens (R4, ADR-0041)
 	"pos.kitchen.view", "pos.kitchen.send", "pos.kitchen.prepare", "pos.kitchen.void", "pos.kitchen.setup",
 	"pos.kitchen.accept", "pos.kitchen.reject", "pos.kitchen.sold_out",
+	"pos.foodpanda.manage",
 	// coupons (R5, ADR-0042)
 	"pos.coupon.manage",
 	// projects (X11, ADR-0056)

@@ -549,7 +549,7 @@ func (s *Service) MoveDelivery(ctx context.Context, deliveryID uuid.UUID, in Del
 				return apperr.Validation("reason_required", "say why the order came back")
 			}
 			// The food and the money (cash on delivery included) come back with the receipt's void.
-			if err := s.voidTx(ctx, tx, VoidInput{InvoiceID: invoiceID, Reason: "Delivery returned: " + in.Reason, OverrideToken: in.OverrideToken}); err != nil {
+			if err := s.undoSaleTx(ctx, tx, VoidInput{InvoiceID: invoiceID, Reason: "Delivery returned: " + in.Reason, OverrideToken: in.OverrideToken}); err != nil {
 				return err
 			}
 			if _, err := tx.Exec(ctx, `UPDATE pos.deliveries SET status = 'returned', returned_at = now(), return_reason = $2, updated_at = now() WHERE id = $1`,
@@ -558,6 +558,9 @@ func (s *Service) MoveDelivery(ctx context.Context, deliveryID uuid.UUID, in Del
 			}
 		default:
 			return apperr.Validation("bad_action", "action is dispatch, delivered or returned")
+		}
+		if err := foodpandaDelivery(ctx, tx, id, invoiceID, in.Action); err != nil {
+			return err
 		}
 		rows, err := tx.Query(ctx, `SELECT `+deliveryCols+`
 			FROM pos.deliveries d LEFT JOIN pos.delivery_zones z ON z.id = d.zone_id LEFT JOIN pos.riders r ON r.id = d.rider_id

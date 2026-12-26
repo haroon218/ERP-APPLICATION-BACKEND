@@ -13,6 +13,8 @@ import (
 
 	"github.com/erp/erp/cmd/api/server"
 	"github.com/erp/erp/internal/modules/core"
+	"github.com/erp/erp/internal/modules/pos"
+	"github.com/erp/erp/internal/modules/pos/foodpanda"
 	"github.com/erp/erp/internal/platform/auth"
 	"github.com/erp/erp/internal/platform/cache"
 	"github.com/erp/erp/internal/platform/config"
@@ -146,6 +148,13 @@ func run(log *slog.Logger) error {
 		events.NewDispatcher(pool, bus, log).Run(ctx, cfg.OutboxInterval)
 	}()
 
+	foodpanda.AllowLocal = func() bool { return !cfg.Production() }
+	foodpandaDone := make(chan struct{})
+	go func() {
+		defer close(foodpandaDone)
+		pos.RunFoodpanda(ctx, pool, log, 5*time.Second)
+	}()
+
 	// Metrics: on the public listener behind a bearer token (or loopback only outside production),
 	// or on a separate internal listener when ERP_METRICS_ADDR is set.
 	var reg *metrics.Registry
@@ -196,6 +205,7 @@ func run(log *slog.Logger) error {
 	}
 	stop()
 	<-dispatcherDone
+	<-foodpandaDone
 	<-patchDone
 	return err
 }
