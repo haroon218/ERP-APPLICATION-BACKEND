@@ -1665,6 +1665,11 @@ paths:
           required: false
           schema:
             type: "boolean"
+        - name: "sold"
+          in: "query"
+          required: false
+          schema:
+            type: "boolean"
         - name: "category_id"
           in: "query"
           required: false
@@ -26825,6 +26830,10 @@ components:
           type: "array"
           items:
             "$ref": "#/components/schemas/inventory.AltUom"
+        is_sold:
+          type:
+            - "boolean"
+            - "null"
     inventory.CustomFieldDef:
       type: "object"
       properties:
@@ -27148,6 +27157,8 @@ components:
         features: {}
         status:
           type: "string"
+        is_sold:
+          type: "boolean"
         custom: {}
         season:
           type:
@@ -27222,6 +27233,10 @@ components:
         status:
           type:
             - "string"
+            - "null"
+        is_sold:
+          type:
+            - "boolean"
             - "null"
         season:
           type:

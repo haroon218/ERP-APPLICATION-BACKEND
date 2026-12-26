@@ -136,6 +136,7 @@ type (
 		StdQty2PerQty decimal.Decimal    `json:"std_qty2_per_qty"`
 		CountMethod   string             `json:"count_method"`
 		AltUoms       []inventory.AltUom `json:"alternate_units"`
+		IsSold        *bool              `json:"is_sold"`
 	}
 	inventory_FeatureRequest struct {
 		On bool `json:"on"`
@@ -404,7 +405,7 @@ func routeGroups() []group {
 
 		{tag: "inventory", tagDesc: "Items, units, prices, stock documents, stock queries, custom fields and CSV imports.", prefix: "/api/v1", sec: secCompany, ops: []op{
 			{m: "GET", p: "/inventory/items", sum: "List items", perm: "inventory.item.view",
-				q: append(qs("q", "type", "status", "deleted:bool", "category_id:uuid", "template_id:uuid"), paging...), out: inventory.ItemDetail{}, wrap: wrapItems},
+				q: append(qs("q", "type", "status", "deleted:bool", "sold:bool", "category_id:uuid", "template_id:uuid"), paging...), out: inventory.ItemDetail{}, wrap: wrapItems},
 			{m: "POST", p: "/inventory/items", sum: "Create an item", perm: "inventory.item.create", in: inventory_CreateItemRequest{}, out: inventory.ItemDetail{}},
 			{m: "GET", p: "/inventory/modifier-groups", sum: "List menu choice groups (sizes, toppings, add-ons)", perm: "inventory.item.view", q: qs("all:bool"), out: inventory.ModifierGroup{}, wrap: wrapItems},
 			{m: "POST", p: "/inventory/modifier-groups", sum: "Create a menu choice group", perm: "pos.menu.manage", in: inventory.GroupInput{}, out: inventory.ModifierGroup{}},

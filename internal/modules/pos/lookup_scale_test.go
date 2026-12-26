@@ -66,6 +66,11 @@ func TestLookupScaleBarcode(t *testing.T) {
 	_, err = sh.s.Lookup(f.Ctx, sh.term.ID, withCheckDigit("21"+"99999"+"01000"))
 	wantCode(t, err, "not_found")
 
+	// An ingredient is not offered at the till.
+	f.Item(inventory.ItemInput{Code: "FLOUR", Name: "Flour", Uom: "kg", NotSold: true})
+	_, err = sh.s.Lookup(f.Ctx, sh.term.ID, "FLOUR")
+	wantCode(t, err, "not_for_sale")
+
 	// Sell both labels: the weight line by qty, the price line by amount.
 	shift := sh.open(t, "0")
 	res := must(sh.s.Sell(f.Ctx, pos.SaleInput{ShiftID: shift.ID, ClientUUID: uuid.Must(uuid.NewV7()),

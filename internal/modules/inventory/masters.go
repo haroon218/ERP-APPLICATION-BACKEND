@@ -285,6 +285,8 @@ type ItemInput struct {
 	CategoryID   uuid.UUID
 	ItemType     string
 	ReorderLevel *dec.Decimal
+	// NotSold marks an ingredient or material: bought and used, never offered at the till.
+	NotSold bool
 
 	// Advanced options.
 	Lots          bool
@@ -398,11 +400,11 @@ func CreateItemTx(ctx context.Context, tx pgx.Tx, in ItemInput) (Item, error) {
 	if _, err := tx.Exec(ctx, `
 		INSERT INTO inventory.items (id, tenant_id, company_id, code, name, item_type, category_id, base_uom_id, tracking, has_expiry,
 			track_mode, secondary_uom_id, std_qty2_per_qty, count_method, valuation_method, cost_by_lot, last_cost, standard_cost, sale_price,
-			reorder_level, features, is_manufactured, created_by, updated_by)
-		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $17, $18, $19, $20, $21, $22, $22)`,
+			reorder_level, features, is_manufactured, created_by, updated_by, is_sold)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $17, $18, $19, $20, $21, $22, $22, $23)`,
 		itemID, id.TenantID, in.CompanyID, in.Code, in.Name, in.ItemType, nullUUID(in.CategoryID), baseUom, tracking, in.Expiry,
 		trackMode, secondary, std, countMethod, nullStr(in.Valuation), in.CostByLot, dec.Cost(in.CostPrice), dec.Cost(in.SalePrice),
-		in.ReorderLevel, featJSON, in.ItemType == "kit", nullUUID(id.UserID)); err != nil {
+		in.ReorderLevel, featJSON, in.ItemType == "kit", nullUUID(id.UserID), !in.NotSold); err != nil {
 		return Item{}, fmt.Errorf("inventory: insert item: %w", err)
 	}
 	if in.Barcode != "" {

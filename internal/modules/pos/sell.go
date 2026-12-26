@@ -103,7 +103,7 @@ const lookupSQL = `
 		SELECT i.id, NULL::uuid, NULL::text, 3 FROM inventory.items i WHERE i.company_id = $1 AND i.id = $4::uuid AND i.deleted_at IS NULL
 		ORDER BY prio LIMIT 1
 	)
-	SELECT i.id, i.code, i.name, i.item_type, i.status, coalesce(hit.barcode, ''), u.id, u.code, coalesce(iu.factor, 1), bu.code,
+	SELECT i.id, i.code, i.name, i.item_type, i.status, i.is_sold, coalesce(hit.barcode, ''), u.id, u.code, coalesce(iu.factor, 1), bu.code,
 		coalesce(iu.sale_price, i.sale_price * coalesce(iu.factor, 1)), i.min_price, t.warehouse_id,
 		coalesce((SELECT sum(sb.qty) FROM inventory.stock_balances sb
 		          WHERE sb.company_id = $1 AND sb.item_id = i.id AND sb.warehouse_id = t.warehouse_id AND sb.state = 'available'), 0),
@@ -220,14 +220,18 @@ func lookupTx(ctx context.Context, tx pgx.Tx, companyID, terminalID uuid.UUID, c
 	var warehouseID uuid.UUID
 	var minPrice *dec.Decimal
 	var tracking string
+	var sold bool
 	err := tx.QueryRow(ctx, lookupSQL, companyID, code, terminalID, itemID).
-		Scan(&out.ItemID, &out.Code, &out.Name, &out.ItemType, &out.Status, &out.Barcode, &out.UomID, &out.UomCode, &out.Factor,
+		Scan(&out.ItemID, &out.Code, &out.Name, &out.ItemType, &out.Status, &sold, &out.Barcode, &out.UomID, &out.UomCode, &out.Factor,
 			&out.BaseUomCode, &out.Price, &minPrice, &warehouseID, &out.Stock, &out.TrackMode, &out.SecondaryUom, &tracking, &out.KgPrice)
 	if err == pgx.ErrNoRows {
 		return out, apperr.NotFound("item with this barcode")
 	}
 	if err != nil {
 		return out, err
+	}
+	if !sold {
+		return out, apperr.Validation("not_for_sale", "%s is an ingredient or material, not something you sell", out.Name)
 	}
 	if minPrice != nil {
 		out.MinPrice = *minPrice

@@ -71,7 +71,7 @@ func (s *Service) mount(r chi.Router) {
 	r.Get("/inventory/items", h("inventory.item.view", func(w http.ResponseWriter, r *http.Request, id tenancy.Identity) (int, any, error) {
 		q := r.URL.Query()
 		f := ItemFilter{CompanyID: id.CompanyID, Query: q.Get("q"), ItemType: q.Get("type"), Status: q.Get("status"), Season: q.Get("season"),
-			Deleted: q.Get("deleted") == "true", Limit: queryInt(r, "limit"), Cursor: q.Get("cursor")}
+			Deleted: q.Get("deleted") == "true", Sold: q.Get("sold") == "true", Limit: queryInt(r, "limit"), Cursor: q.Get("cursor")}
 		var err error
 		if f.CategoryID, err = httpx.QueryUUID(r, "category_id"); err != nil {
 			return 0, nil, err
@@ -101,6 +101,7 @@ func (s *Service) mount(r chi.Router) {
 			StdQty2PerQty dec.Decimal  `json:"std_qty2_per_qty"`
 			CountMethod   string       `json:"count_method"`
 			AltUoms       []AltUom     `json:"alternate_units"`
+			IsSold        *bool        `json:"is_sold"` // left out: sold
 		}
 		if err := httpx.Decode(w, r, &body); err != nil {
 			return 0, nil, err
@@ -108,7 +109,8 @@ func (s *Service) mount(r chi.Router) {
 		d, err := s.AddItem(r.Context(), ItemInput{CompanyID: id.CompanyID, Code: body.Code, Name: body.Name, Barcode: body.Barcode, Uom: body.Unit,
 			CostPrice: body.CostPrice, SalePrice: body.SalePrice, CategoryID: body.CategoryID, ItemType: body.ItemType, ReorderLevel: body.ReorderLevel,
 			Lots: body.Lots, Expiry: body.Expiry, CostByLot: body.CostByLot, Valuation: body.Valuation, SecondaryUom: body.SecondaryUnit,
-			StdQty2PerQty: body.StdQty2PerQty, CountMethod: body.CountMethod, AltUoms: body.AltUoms})
+			StdQty2PerQty: body.StdQty2PerQty, CountMethod: body.CountMethod, AltUoms: body.AltUoms,
+			NotSold: body.IsSold != nil && !*body.IsSold})
 		return http.StatusCreated, d, err
 	}))
 	// ---- menu modifiers (R1, ADR-0038) ----

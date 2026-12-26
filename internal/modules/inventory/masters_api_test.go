@@ -652,3 +652,47 @@ func TestItemSearchOffersUnits(t *testing.T) {
 		t.Fatalf("search by code: %v %+v", err, page.Items)
 	}
 }
+
+// An ingredient is bought and used, not sold: it keeps its cost, needs no price and stays out of what the till lists.
+func TestIngredientIsNotListedForSale(t *testing.T) {
+	f := testkit.StandardCompany(t)
+	s := svc(f)
+	flour, err := s.AddItem(f.Ctx, inventory.ItemInput{CompanyID: f.CompanyID, Name: "Zz flour", Barcode: "7770001", Uom: "kg", CostPrice: dec.I(120), NotSold: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if flour.IsSold {
+		t.Fatal("an ingredient came back as sold")
+	}
+	naan, err := s.AddItem(f.Ctx, inventory.ItemInput{CompanyID: f.CompanyID, Name: "Zz naan", Uom: "pcs", SalePrice: dec.I(40)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := func(q string, sold bool) int {
+		t.Helper()
+		page, err := s.ListItems(f.Ctx, inventory.ItemFilter{CompanyID: f.CompanyID, Query: q, Sold: sold})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(page.Items)
+	}
+	if all, sold := count("Zz", false), count("Zz", true); all != 2 || sold != 1 {
+		t.Fatalf("listed %d, for sale %d; want 2 and 1", all, sold)
+	}
+	if n := count("7770001", true); n != 0 {
+		t.Fatalf("the barcode of an ingredient found %d items for sale", n)
+	}
+	no, yes := false, true
+	if got, err := s.UpdateItem(f.Ctx, naan.ID, inventory.ItemPatch{Version: naan.Version, IsSold: &no}); err != nil || got.IsSold {
+		t.Fatalf("switched off: %v, %v", got.IsSold, err)
+	}
+	got, err := s.UpdateItem(f.Ctx, flour.ID, inventory.ItemPatch{Version: flour.Version, IsSold: &yes})
+	if err != nil || !got.IsSold {
+		t.Fatalf("switched on: %v, %v", got.IsSold, err)
+	}
+	// A patch that does not name it leaves it alone.
+	name := "Zz flour fine"
+	if got, err = s.UpdateItem(f.Ctx, flour.ID, inventory.ItemPatch{Version: got.Version, Name: &name}); err != nil || !got.IsSold {
+		t.Fatalf("renamed: %v, %v", got.IsSold, err)
+	}
+}

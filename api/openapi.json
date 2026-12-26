@@ -2745,6 +2745,14 @@
             }
           },
           {
+            "name": "sold",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "category_id",
             "in": "query",
             "required": false,
@@ -43017,6 +43025,12 @@
             "items": {
               "$ref": "#/components/schemas/inventory.AltUom"
             }
+          },
+          "is_sold": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           }
         }
       },
@@ -43545,6 +43559,9 @@
           "status": {
             "type": "string"
           },
+          "is_sold": {
+            "type": "boolean"
+          },
           "custom": {},
           "season": {
             "type": [
@@ -43677,6 +43694,12 @@
           "status": {
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "is_sold": {
+            "type": [
+              "boolean",
               "null"
             ]
           },
